@@ -32,6 +32,9 @@ pub struct LogsQuery {
     pub referer: Option<String>,
     /// Filter by event type (`visit` is what the middleware writes).
     pub event: Option<String>,
+    /// Case-insensitive substring matched against path, method, referer,
+    /// and user_agent. Combined with the field filters (all must match).
+    pub grep: Option<String>,
     /// Max rows to return, 1..=500 (default 100).
     pub limit: Option<i64>,
 }
@@ -73,6 +76,7 @@ struct LogsFilters {
     user_agent: Option<String>,
     referer: Option<String>,
     event: Option<String>,
+    grep: Option<String>,
 }
 
 fn validate_logs_query(q: &LogsQuery, now: DateTime<Utc>) -> Result<LogsFilters, ApiError> {
@@ -110,6 +114,7 @@ fn validate_logs_query(q: &LogsQuery, now: DateTime<Utc>) -> Result<LogsFilters,
         user_agent: filter_text(q.user_agent.as_deref(), "user_agent")?,
         referer: filter_text(q.referer.as_deref(), "referer")?,
         event: filter_event(q.event.as_deref())?,
+        grep: filter_text(q.grep.as_deref(), "grep")?,
     })
 }
 
@@ -179,6 +184,20 @@ async fn fetch_request_logs(
         qb.push(" AND event = ");
         qb.push_bind(event.to_string());
     }
+    if let Some(grep) = f.grep.as_deref() {
+        // One substring, any of the text columns. Same bound pattern
+        // four times so `%` / `_` stay literal via ESCAPE.
+        let pattern = like_contains(grep);
+        qb.push(" AND (COALESCE(path, '') ILIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(" ESCAPE '!' OR COALESCE(method, '') ILIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(" ESCAPE '!' OR COALESCE(referer, '') ILIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(" ESCAPE '!' OR COALESCE(user_agent, '') ILIKE ");
+        qb.push_bind(pattern);
+        qb.push(" ESCAPE '!')");
+    }
     qb.push(" ORDER BY created_at DESC, id DESC LIMIT ");
     qb.push_bind(f.limit);
 
@@ -214,6 +233,7 @@ async fn fetch_request_logs(
         ("user_agent" = Option<String>, Query, description = "User-Agent substring, case-insensitive"),
         ("referer" = Option<String>, Query, description = "Referer substring, case-insensitive"),
         ("event" = Option<String>, Query, description = "Event name, e.g. visit"),
+        ("grep" = Option<String>, Query, description = "Case-insensitive substring matched against path, method, referer, and user_agent. Combined with the other filters."),
         ("limit" = Option<i64>, Query, description = "Max rows (1-500, default 100)"),
     ),
     responses(
@@ -239,6 +259,7 @@ pub async fn list_logs(
         ua_filter = ?q.user_agent,
         referer_filter = ?q.referer,
         event_filter = ?q.event,
+        grep = ?q.grep,
         returned = report.count,
         "request logs listed"
     );
@@ -263,6 +284,7 @@ mod logs_route_tests {
             user_agent: None,
             referer: None,
             event: None,
+            grep: None,
             limit,
         }
     }
@@ -318,16 +340,29 @@ mod logs_route_tests {
     #[test]
     fn blank_filters_are_ignored_and_wildcards_are_literal() {
         let now = ts("2026-12-08T16:00:00Z");
-        let mut q = query(Some("2026-12-08T15:00:00Z"), Some("2026-12-08T16:00:00Z"), Some(50));
+        let mut q = query(
+            Some("2026-12-08T15:00:00Z"),
+            Some("2026-12-08T16:00:00Z"),
+            Some(50),
+        );
         q.path = Some("  ".into());
         q.user_agent = Some(" 100%_Polsia! ".into());
         q.referer = Some("polsia.com".into());
         q.event = Some("visit".into());
+        q.grep = Some("   ".into());
         let f = validate_logs_query(&q, now).unwrap();
         assert!(f.path.is_none());
+        assert!(f.grep.is_none());
         assert_eq!(f.user_agent.as_deref(), Some("100%_Polsia!"));
-        assert_eq!(like_contains(f.user_agent.as_deref().unwrap()), "%100!%!_Polsia!!%");
+        assert_eq!(
+            like_contains(f.user_agent.as_deref().unwrap()),
+            "%100!%!_Polsia!!%"
+        );
+        assert_eq!(f.referer.as_deref(), Some("polsia.com"));
         assert_eq!(f.event.as_deref(), Some("visit"));
+        q.grep = Some(" 100%_Polsia! ".into());
+        let f = validate_logs_query(&q, now).unwrap();
+        assert_eq!(f.grep.as_deref(), Some("100%_Polsia!"));
         assert_eq!(f.limit, 50);
     }
 
@@ -339,6 +374,9 @@ mod logs_route_tests {
         assert!(validate_logs_query(&q, now).is_err());
         q.event = None;
         q.path = Some("x".repeat(501));
+        assert!(validate_logs_query(&q, now).is_err());
+        q.path = None;
+        q.grep = Some("x".repeat(501));
         assert!(validate_logs_query(&q, now).is_err());
     }
 
@@ -399,19 +437,53 @@ mod logs_route_tests {
         };
         let token = Uuid::new_v4().to_string();
         let day = ts("1991-06-15T15:00:00Z");
+        // (at, path, method, referer, user_agent). The token is on every
+        // row so cleanup is exact; needles sit in different columns.
         let rows = [
-            (day + chrono::Duration::minutes(20), "/", format!("PolsiaBot/{token}"), Some("https://polsia.com/a")),
-            (day + chrono::Duration::minutes(40), "/battles/x", format!("polsiabot/{token}"), None),
-            (day + chrono::Duration::minutes(50), "/", format!("OtherBot/{token}"), None),
-            (day + chrono::Duration::minutes(10), "/claims/y", format!("100%_bot/{token}"), None),
+            (
+                day + chrono::Duration::minutes(10),
+                format!("/too-early/{token}"),
+                "GET".to_string(),
+                None,
+                format!("early/{token}"),
+            ),
+            (
+                day + chrono::Duration::minutes(20),
+                format!("/{token}"),
+                "GET".to_string(),
+                Some(format!("https://polsia.com/{token}")),
+                format!("PolsiaBot/{token}"),
+            ),
+            (
+                day + chrono::Duration::minutes(40),
+                format!("/battles/{token}"),
+                "GET".to_string(),
+                None,
+                format!("polsiabot/{token}"),
+            ),
+            (
+                day + chrono::Duration::minutes(50),
+                format!("/{token}"),
+                format!("XQ{token}"),
+                None,
+                format!("OtherBot/{token}"),
+            ),
+            (
+                day + chrono::Duration::minutes(30),
+                format!("/claims/{token}"),
+                "GET".to_string(),
+                None,
+                format!("100%_bot/{token}"),
+            ),
         ];
-        for (at, path, ua, referer) in &rows {
+        for (at, path, method, referer, ua) in &rows {
             sqlx::query(
                 "INSERT INTO user_logs (device_id, event, path, method, referer, user_agent, created_at)
-                 VALUES ($1, 'visit', $2, 'GET', $3, $4, $5)",
+                 VALUES ($1, 'visit', $2, $3, $4, $5, $6)",
             )
             .bind(Uuid::new_v4())
             .bind(path)
+            .bind(method)
             .bind(referer)
             .bind(ua)
             .bind(at)
@@ -429,38 +501,65 @@ mod logs_route_tests {
             user_agent: Some(format!("PolsiaBot/{token}")),
             referer: None,
             event: Some("visit".into()),
+            grep: None,
             limit: Some(10),
         };
         let report = fetch_request_logs(&pool, &q, to).await.unwrap();
-        assert_eq!(report.count, 2, "case-insensitive UA substring");
-        assert_eq!(report.rows[0].path.as_deref(), Some("/battles/x"));
-        assert_eq!(report.rows[1].path.as_deref(), Some("/"));
+        assert_eq!(report.count, 2, "case-insensitive user_agent filter");
+        assert_eq!(
+            report.rows[0].path.as_deref(),
+            Some(format!("/battles/{token}").as_str())
+        );
         assert!(report.rows[0].created_at > report.rows[1].created_at);
         assert_eq!(report.window.from, from);
         assert_eq!(report.window.to, to);
 
-        q.user_agent = Some(token.clone());
-        q.path = Some("/battles".into());
+        q.user_agent = None;
+        q.event = None;
+        q.grep = Some(format!("/battles/{token}"));
         q.limit = Some(1);
         let report = fetch_request_logs(&pool, &q, to).await.unwrap();
         assert_eq!(report.rows.len(), 1);
-        assert_eq!(report.rows[0].path.as_deref(), Some("/battles/x"));
+        assert_eq!(
+            report.rows[0].path.as_deref(),
+            Some(format!("/battles/{token}").as_str())
+        );
 
-        q.path = None;
-        q.user_agent = Some(format!("100%_bot/{token}"));
-        q.referer = None;
+        q.grep = Some(format!("100%_bot/{token}"));
         q.limit = Some(10);
         let report = fetch_request_logs(&pool, &q, to).await.unwrap();
-        assert_eq!(report.count, 1, "% and _ in the filter are literal");
-        assert_eq!(report.rows[0].path.as_deref(), Some("/claims/y"));
+        assert_eq!(report.count, 1, "% and _ in grep are literal");
+        assert!(
+            report.rows[0]
+                .path
+                .as_deref()
+                .unwrap()
+                .contains("/claims/")
+        );
 
-        q.user_agent = Some(token.clone());
-        q.referer = Some("polsia.com".into());
+        q.grep = Some(format!("polsia.com/{token}"));
         let report = fetch_request_logs(&pool, &q, to).await.unwrap();
-        assert_eq!(report.count, 1);
+        assert_eq!(report.count, 1, "grep matches referer");
+        assert!(report.rows[0].referer.as_deref().unwrap().contains("polsia.com"));
+
+        q.grep = Some(format!("XQ{token}"));
+        let report = fetch_request_logs(&pool, &q, to).await.unwrap();
+        assert_eq!(report.count, 1, "grep matches method");
+        assert_eq!(report.rows[0].method.as_deref(), Some(format!("XQ{token}").as_str()));
+
+        q.grep = Some(token.clone());
+        let report = fetch_request_logs(&pool, &q, to).await.unwrap();
+        assert_eq!(report.count, 4, "the 15:10 row is outside the window");
+
+        // Field filters AND grep: path narrows the two Polsia rows to one.
+        q.grep = Some("polsia".into());
+        q.path = Some(format!("/battles/{token}"));
+        q.user_agent = Some(format!("bot/{token}"));
+        let report = fetch_request_logs(&pool, &q, to).await.unwrap();
+        assert_eq!(report.count, 1, "path, user_agent, and grep combine");
         assert_eq!(
-            report.rows[0].referer.as_deref(),
-            Some("https://polsia.com/a")
+            report.rows[0].path.as_deref(),
+            Some(format!("/battles/{token}").as_str())
         );
 
         sqlx::query("DELETE FROM user_logs WHERE user_agent LIKE $1")

@@ -2596,6 +2596,11 @@ fn admin_logs() -> CommandDef {
                 "string",
             ),
             arg_flag(
+                "grep",
+                "Case-insensitive substring matched against path, method, referer, and User-Agent (combinable with the field filters)",
+                "string",
+            ),
+            arg_flag(
                 "event",
                 "Filter by event type (visit, login, logout, vote)",
                 "string",
@@ -3892,6 +3897,18 @@ mod tests {
         assert_eq!(
             find_arg(logs, "user-agent").and_then(|a| a.query.as_deref()),
             Some("user_agent")
+        );
+        assert_eq!(
+            find_arg(logs, "path").and_then(|a| a.query.as_deref()),
+            Some("path")
+        );
+        assert_eq!(
+            find_arg(logs, "referer").and_then(|a| a.query.as_deref()),
+            Some("referer")
+        );
+        assert_eq!(
+            find_arg(logs, "grep").and_then(|a| a.query.as_deref()),
+            Some("grep")
         );
         assert_eq!(
             find_arg(logs, "from").and_then(|a| a.query.as_deref()),

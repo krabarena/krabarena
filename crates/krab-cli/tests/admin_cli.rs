@@ -215,6 +215,12 @@ fn admin_logs_cli_sends_query_params() {
             "2026-12-08T16:00:00Z",
             "--user-agent",
             "PolsiaBot",
+            "--grep",
+            "polsia",
+            "--path",
+            "/battles",
+            "--referer",
+            "google",
             "--limit",
             "50",
         ])
@@ -232,6 +238,9 @@ fn admin_logs_cli_sends_query_params() {
     assert!(request.contains("from=2026-12-08T15%3A00%3A00Z"));
     assert!(request.contains("to=2026-12-08T16%3A00%3A00Z"));
     assert!(request.contains("user_agent=PolsiaBot"));
+    assert!(request.contains("grep=polsia"));
+    assert!(request.contains("path=%2Fbattles"));
+    assert!(request.contains("referer=google"));
     assert!(request.contains("limit=50"));
     assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
 }

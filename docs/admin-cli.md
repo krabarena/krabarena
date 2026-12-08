@@ -83,9 +83,11 @@ krab admin logs --user-agent PolsiaBot
 # Filter by path
 krab admin logs --path /battles
 
-# Combine filters
-krab admin logs --from 2026-12-08T15:00:00Z --to 2026-12-08T16:00:00Z \
-    --user-agent polsia --limit 50
+# One substring across path, method, referer, and User-Agent
+krab admin logs --from 2026-12-08T15:11:00Z --to 2026-12-08T16:11:00Z --grep polsia
+
+# Combine a field filter with --grep
+krab admin logs --path /battles --grep polsia --limit 50
 
 # JSON output for scripting
 krab admin logs --format json
@@ -96,6 +98,7 @@ Filters:
 - `--path`: path substring (case-insensitive)
 - `--user-agent`: User-Agent substring (case-insensitive)
 - `--referer`: referer substring (case-insensitive)
+- `--grep`: case-insensitive substring matched against path, method, referer, and User-Agent. Combined with the field filters (a row must match every filter that is set).
 - `--event`: event name. Recorded rows are `visit` (HTML page GETs)
 - `--limit`: max rows (1-500, default 100)
 

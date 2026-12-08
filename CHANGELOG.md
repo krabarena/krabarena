@@ -4,7 +4,7 @@ Release notes for every version.
 
 ## 0.50.2 (2026-12-08) — **Admin HTTP request log viewer**
 - Admins can list individual HTTP request logs with `krab admin logs` to debug crawler visits, User-Agent audits, and similar forensic lookups
-- Filter by time window, path, User-Agent, referer, or event type; results are newest first
+- Filter by time window, path, User-Agent, or referer, or search path, method, referer, and User-Agent at once with `--grep`
 - Request logs cover HTML page views only. API calls, static files, and non-GET requests are not included, and no IP address is stored
 
 ## 0.50.1 (2026-11-22) — **Clearer CLI sign-in status**
