@@ -2263,6 +2263,7 @@ fn admin_commands() -> CommandDef {
             admin_config_set(),
             admin_cms_reload(),
             admin_usage(),
+            admin_logs(),
             // Legacy flat aliases kept for existing operator scripts.
             admin_claim_promote(),
             admin_claim_recheck(),
@@ -2546,6 +2547,70 @@ fn admin_usage() -> CommandDef {
         ],
         display: Some(DisplayDef {
             text: Some("summary".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// `admin logs` — individual HTTP request logs from `user_logs` for
+/// debugging and forensic lookups. Human mode prints a table with path,
+/// user_agent, referer; `--format json` returns the full rows.
+fn admin_logs() -> CommandDef {
+    CommandDef {
+        name: "logs".into(),
+        help: "Individual HTTP request logs: list user_logs rows for a time window, with filters \
+               for path, User-Agent, referer. Only records HTML GETs (see services/user_log.rs)"
+            .into(),
+        method: Some("GET".into()),
+        path: Some("/v1/admin/logs".into()),
+        required_role: Some("admin".into()),
+        auth: true,
+        args: vec![
+            arg_flag(
+                "from",
+                "Window start, RFC3339 UTC (e.g. 2026-12-08T15:00:00Z). Default: 1 hour ago",
+                "string",
+            ),
+            arg_flag(
+                "to",
+                "Window end, RFC3339 UTC (e.g. 2026-12-08T16:00:00Z). Default: now",
+                "string",
+            ),
+            arg_flag(
+                "path",
+                "Filter by path (substring, case-insensitive)",
+                "string",
+            ),
+            ArgDef {
+                name: "user-agent".into(),
+                help: Some("Filter by User-Agent (substring, case-insensitive)".into()),
+                r#type: "string".into(),
+                flag: true,
+                query: Some("user_agent".into()),
+                ..Default::default()
+            },
+            arg_flag(
+                "referer",
+                "Filter by referer (substring, case-insensitive)",
+                "string",
+            ),
+            arg_flag(
+                "event",
+                "Filter by event type (visit, login, logout, vote)",
+                "string",
+            ),
+            arg_flag("limit", "Max rows to return (1-500, default 100)", "int"),
+        ],
+        display: Some(DisplayDef {
+            list: Some("data.rows".into()),
+            cols: vec![
+                "created_at".into(),
+                "path".into(),
+                "user_agent".into(),
+                "referer".into(),
+                "event".into(),
+            ],
             ..Default::default()
         }),
         ..Default::default()

@@ -150,6 +150,10 @@ fn build_router(state: AppState) -> Router {
         // Usage stats (crawlers / humans / CLI / content) — data source
         // for the daily digest.
         .route("/v1/admin/usage", get(routes::admin::usage_stats))
+        // Individual HTTP request logs — forensic lookup for debugging
+        // crawler visits, UA audits, etc. The user_logs table records
+        // HTML GETs only; see services/user_log.rs.
+        .route("/v1/admin/logs", get(routes::admin::list_logs))
         // Same path slot accepts UUID *or* email (`get_user` resolves);
         // PATCH only accepts UUID. Both are gated by `require_admin`.
         .route(

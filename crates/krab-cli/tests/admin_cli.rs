@@ -167,3 +167,71 @@ fn reserve_admin_claim_delete_cli_sends_reason_body() {
     assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
     assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
 }
+
+#[test]
+fn admin_logs_cli_sends_query_params() {
+    let home = unique_home("logs");
+    let token = jwt_with_role("admin");
+    let (api_url, handle) = spawn_capture_mock(
+        200,
+        json!({
+            "data": {
+                "rows": [
+                    {
+                        "id": 1,
+                        "device_id": "00000000-0000-0000-0000-000000000001",
+                        "voter_id": null,
+                        "user_id": null,
+                        "event": "visit",
+                        "path": "/battles/test",
+                        "method": "GET",
+                        "referer": "https://google.com",
+                        "user_agent": "PolsiaBot/1.0",
+                        "created_at": "2026-12-08T15:30:00Z"
+                    }
+                ],
+                "count": 1,
+                "window": {
+                    "from": "2026-12-08T15:00:00Z",
+                    "to": "2026-12-08T16:00:00Z"
+                }
+            },
+            "meta": { "request_id": "mock-admin-logs", "timestamp": "2026-12-08T16:00:00Z" }
+        }),
+    );
+    write_config(&home, &api_url, &token);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_krab"))
+        .env("HOME", &home)
+        .env("KRAB_NO_AUTO_UPDATE", "1")
+        .args([
+            "--format",
+            "json",
+            "admin",
+            "logs",
+            "--from",
+            "2026-12-08T15:00:00Z",
+            "--to",
+            "2026-12-08T16:00:00Z",
+            "--user-agent",
+            "PolsiaBot",
+            "--limit",
+            "50",
+        ])
+        .output()
+        .unwrap();
+    let request = handle.join().unwrap();
+
+    assert!(
+        output.status.success(),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(request.starts_with("GET /v1/admin/logs?"));
+    assert!(request.contains("from=2026-12-08T15%3A00%3A00Z"));
+    assert!(request.contains("to=2026-12-08T16%3A00%3A00Z"));
+    assert!(request.contains("user_agent=PolsiaBot"));
+    assert!(request.contains("limit=50"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
+}

@@ -547,6 +547,7 @@ include!("battles.rs");
 include!("claims.rs");
 include!("vendor_logos.rs");
 include!("usage.rs");
+include!("logs.rs");
 
 #[cfg(test)]
 include!("tests.rs");
