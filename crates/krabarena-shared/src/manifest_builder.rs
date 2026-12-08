@@ -2559,8 +2559,8 @@ fn admin_usage() -> CommandDef {
 fn admin_logs() -> CommandDef {
     CommandDef {
         name: "logs".into(),
-        help: "Individual HTTP request logs: list user_logs rows for a time window, with filters \
-               for path, User-Agent, referer. Only records HTML GETs (see services/user_log.rs)"
+        help: "List individual HTML page requests (path, User-Agent, referer) for a UTC window. \
+               API calls and static files are not recorded"
             .into(),
         method: Some("GET".into()),
         path: Some("/v1/admin/logs".into()),
@@ -3879,6 +3879,32 @@ mod tests {
         ] {
             find_sub(&admin, legacy);
         }
+    }
+
+    #[test]
+    fn admin_logs_command_is_wired() {
+        let admin = admin_commands();
+        let logs = find_sub(&admin, "logs");
+        assert_eq!(logs.method.as_deref(), Some("GET"));
+        assert_eq!(logs.path.as_deref(), Some("/v1/admin/logs"));
+        assert_eq!(logs.required_role.as_deref(), Some("admin"));
+        assert!(logs.auth);
+        assert_eq!(
+            find_arg(logs, "user-agent").and_then(|a| a.query.as_deref()),
+            Some("user_agent")
+        );
+        assert_eq!(
+            find_arg(logs, "from").and_then(|a| a.query.as_deref()),
+            Some("from")
+        );
+        assert_eq!(
+            find_arg(logs, "limit").map(|a| a.r#type.as_str()),
+            Some("int")
+        );
+        assert_eq!(
+            logs.display.as_ref().and_then(|d| d.list.as_deref()),
+            Some("data.rows")
+        );
     }
 
     #[test]

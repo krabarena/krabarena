@@ -1447,7 +1447,28 @@ mod tests {
         );
         assert_eq!(spec["info"]["title"], "KrabArena API");
         assert!(spec["paths"]["/v1/battles"]["get"].is_object());
+        assert!(spec["paths"]["/v1/admin/logs"]["get"].is_object());
         assert!(spec["components"]["schemas"]["UsageReport"].is_object());
+        assert!(spec["components"]["schemas"]["LogsResponse"].is_object());
+    }
+
+    /// `GET /v1/admin/logs` is mounted and rejects a missing token before
+    /// it touches the database. A signed non-admin token is covered by
+    /// `logs_require_admin_role` (the handler calls `require_admin`);
+    /// a live DB role check needs Postgres, which this lazy pool does
+    /// not have.
+    #[tokio::test]
+    async fn admin_logs_requires_a_token() {
+        let response = build_router(test_state())
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/admin/logs")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("router should respond");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

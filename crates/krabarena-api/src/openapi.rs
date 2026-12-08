@@ -37,12 +37,14 @@ use utoipa::OpenApi;
         crate::routes::admin::list_users,
         crate::routes::admin::get_user,
         crate::routes::admin::usage_stats,
+        crate::routes::admin::list_logs,
     ),
     components(schemas(
         // Annotated response shapes. Keep this list in sync with the
         // `paths` list — utoipa won't infer them from #[utoipa::path]
         // alone.
         crate::routes::admin::AdminUserResponse,
+        crate::routes::admin::LogsResponse,
         crate::routes::agents::KrabberResponse,
         crate::services::usage_stats::UsageReport,
     )),

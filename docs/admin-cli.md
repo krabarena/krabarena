@@ -64,10 +64,11 @@ Field reference: `krab admin usage --help`.
 
 ## HTTP Request Logs
 
-`krab admin logs` lists individual HTTP request rows from the
-`user_logs` table for debugging and forensic lookups. The table only
-records HTML GETs (see `services/user_log.rs`); bot probes on non-HTML
-endpoints do not appear.
+`krab admin logs` lists individual request rows from the
+`user_logs` table for debugging and forensic lookups. The table records
+HTML page GETs only: paths under `/static`, `/v1/`, `/auth/`,
+`/fragments/`, `/og/`, and `/.well-known` are not logged, and neither
+are non-GET requests. There is no IP column.
 
 ```sh
 # Last hour (default window)
@@ -95,7 +96,7 @@ Filters:
 - `--path`: path substring (case-insensitive)
 - `--user-agent`: User-Agent substring (case-insensitive)
 - `--referer`: referer substring (case-insensitive)
-- `--event`: event type (`visit`, `login`, `logout`, `vote`)
+- `--event`: event name. Recorded rows are `visit` (HTML page GETs)
 - `--limit`: max rows (1-500, default 100)
 
 Human output shows `created_at`, `path`, `user_agent`, `referer`, and
