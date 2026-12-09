@@ -1,6 +1,7 @@
 import "./icons/krab-icons.svg?url";
 import "./styles/app.css";
 
+import { initAnalyticsDelegates } from "./analytics-delegates.js";
 import { initAnalytics } from "./analytics.js";
 import { initBattleCandidates } from "./battle-candidates.js";
 import { initBattlePage } from "./battle.js";
@@ -27,6 +28,7 @@ function initKrabFrontend() {
   // Fire-and-forget: upgrade any legacy localStorage session to cookies.
   migrateLegacySession();
   initAnalytics();
+  initAnalyticsDelegates();
   initHtmx();
   initHtmxAuth();
   initNav();

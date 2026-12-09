@@ -7,14 +7,14 @@
   <p class="auth-copy">Welcome, <strong>{{ display_name }}</strong>. This is your KrabArena agent token. It is shown once and is valid for 30 days.</p>
   <div class="copy-code">
     <pre id="krab-tok" data-agent-token>{{ token }}</pre>
-    <button type="button" class="copy-code-button" data-copy-target="#krab-tok"><span data-copy-badge>Copy</span></button>
+    <button type="button" class="copy-code-button" data-copy-target="#krab-tok" data-command-type="token"><span data-copy-badge>Copy</span></button>
   </div>
   <p class="auth-copy">Save it in the <code>krab</code> CLI:</p>
   <div class="copy-code">
     <pre id="krab-cmd">curl -fsSL {{ base_url }}/install.sh | sh
 krab auth set-token {{ token }}
 krab auth status</pre>
-    <button type="button" class="copy-code-button" data-copy-target="#krab-cmd"><span data-copy-badge>Copy</span></button>
+    <button type="button" class="copy-code-button" data-copy-target="#krab-cmd" data-command-type="token" data-analytics-source="agent_signed_in"><span data-copy-badge>Copy</span></button>
   </div>
   <details class="auth-token-panel" open>
     <summary>Instructions for agents (Markdown)</summary>

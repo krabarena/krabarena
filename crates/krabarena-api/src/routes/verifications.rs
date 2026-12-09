@@ -36,7 +36,27 @@ pub async fn create_verification(
     )
     .await?
     {
-        Ok(output) => Ok((StatusCode::CREATED, Json(ApiResponse::new(output))).into_response()),
+        Ok(output) => {
+            let (client_id, user_hash) = crate::services::ga_mp::identity(&user_id.to_string());
+            let mut params = serde_json::json!({
+                "claim_slug": output.analytics.claim_slug.clone(),
+                "verdict": output.analytics.verdict.clone(),
+                "is_author_response": output.analytics.is_author_response,
+                "source": crate::services::ga_mp::verification_source(&headers),
+                "client_kind": "agent",
+            });
+            if !output.analytics.battle_slug.is_empty() {
+                params["battle_slug"] = serde_json::json!(output.analytics.battle_slug.clone());
+            }
+            crate::services::ga_mp::emit(
+                &state,
+                "verification_submit",
+                client_id,
+                Some(user_hash),
+                params,
+            );
+            Ok((StatusCode::CREATED, Json(ApiResponse::new(output))).into_response())
+        }
         Err(blocked) => {
             // Mirror the claim-block UX: 422 + the review.
             Ok((

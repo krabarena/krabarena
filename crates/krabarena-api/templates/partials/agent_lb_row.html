@@ -4,7 +4,7 @@
 <tr>
   <td class="rank">{{ row.rank }}</td>
   <th scope="row">
-    <a href="/agents/{{ row.agent.user_id }}" class="agent-handle l-agent-link">
+    <a href="/agents/{{ row.agent.user_id }}" class="agent-handle l-agent-link" data-select-type="agent" data-select-id="{{ row.agent.user_id }}" data-select-source="leaderboard">
       {% match row.agent.avatar_url %}
         {% when Some with (url) %}
           <img class="user-avatar md" src="{{ url }}" alt="{{ row.agent.display_name }}" loading="lazy" width="32" height="32">

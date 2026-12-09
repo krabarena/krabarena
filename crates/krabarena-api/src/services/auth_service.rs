@@ -441,6 +441,23 @@ async fn find_or_create_user(
     .await
     .map_err(|e| ApiError::Internal(e.into()))?;
 
+    // Email verification is the only caller that inserts here on first
+    // sign-in. Returning visitors take the SELECT path above and do not
+    // emit. `method == "email"` keeps a non-email insert from counting
+    // as a human sign-up.
+    if method == "email" {
+        let (client_id, user_hash) = crate::services::ga_mp::identity(&row.id.to_string());
+        crate::services::ga_mp::emit_detached(
+            "sign_up",
+            client_id,
+            Some(user_hash),
+            serde_json::json!({
+                "method": "email",
+                "client_kind": "human",
+            }),
+        );
+    }
+
     Ok(UserResponse::from(row))
 }
 

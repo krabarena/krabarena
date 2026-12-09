@@ -20,6 +20,17 @@ pub async fn create_battle(
     // community may suggest Battles, but only the editorial team opens one.
     let user_id = require_editor(&headers, &state.jwt_secret)?;
     let battle = battle_service::create_battle(&state.pool, user_id, req).await?;
+    let (client_id, user_hash) = crate::services::ga_mp::identity(&user_id.to_string());
+    crate::services::ga_mp::emit(
+        &state,
+        "battle_create",
+        client_id,
+        Some(user_hash),
+        serde_json::json!({
+            "battle_slug": battle.slug.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| battle.id.to_string()),
+            "source": "cli",
+        }),
+    );
     Ok((StatusCode::CREATED, Json(ApiResponse::new(battle))))
 }
 

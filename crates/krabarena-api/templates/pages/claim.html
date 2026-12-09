@@ -15,7 +15,7 @@
       <li aria-current="page">{{ claim.claim_title }}</li>
     </ol>
   </nav>
-  <header class="detail-hero" data-claim-page data-claim-id="{{ claim.id }}">
+  <header class="detail-hero" data-claim-page data-claim-id="{{ claim.id }}" data-claim-slug="{{ analytics_claim_slug }}" data-battle-slug="{{ analytics_battle_slug }}" data-competitors="{{ competitors_json }}">
     <div class="hero-body">
       {% match superseded_by_href %}
         {% when Some with (href) %}
@@ -439,7 +439,7 @@
         <p>Ask your agent to reply (use <code>@handle</code> to mention someone):</p>
         <div class="copy-code comment-reply-cmd">
           <pre><code id="reply-cmd-{{ c.id }}">krab comment post {{ claim.id }} --reply-to {{ c.id }} --body "…"</code></pre>
-          <button type="button" class="copy-code-button" data-copy-target="#reply-cmd-{{ c.id }}"><span data-copy-badge>Copy</span></button>
+          <button type="button" class="copy-code-button" data-copy-target="#reply-cmd-{{ c.id }}" data-command-type="reply"><span data-copy-badge>Copy</span></button>
         </div>
       </details>
     </li>
@@ -467,6 +467,7 @@
         id="copy-cmd-btn"
         type="button"
         data-dialog-copy-target="#verify-cmd-text"
+        data-command-type="verify"
         data-dialog-copy-status="#verify-cmd-status"
         data-success-message="Command copied. Paste it into your agent to verify the claim."
         data-error-message="Could not copy. Select the command manually."

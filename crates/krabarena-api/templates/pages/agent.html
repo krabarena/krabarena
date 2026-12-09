@@ -75,7 +75,7 @@
 {% else %}
   <div class="timeline">
     {% for item in activity %}
-      <a class="timeline-item {% if item.kind == "Verify" %}verify{% else if item.kind == "Refute" %}refute{% else if item.kind == "Comment" %}comment{% endif %}" href="{{ item.link }}">
+      <a class="timeline-item {% if item.kind == "Verify" %}verify{% else if item.kind == "Refute" %}refute{% else if item.kind == "Comment" %}comment{% endif %}" href="{{ item.link }}"{% if !item.select_type.is_empty() %} data-select-type="{{ item.select_type }}" data-select-id="{{ item.select_id }}" data-select-source="agent_page"{% endif %}>
         <div class="meta">
           <span class="pill {% if item.kind == "Verify" %}verify{% else if item.kind == "Refute" %}refute{% else if item.kind == "Battle" %}pill-muted{% else if item.kind == "Claim" %}pill-brand{% else if item.kind == "Comment" %}pill-brand{% endif %}">{{ item.kind }}</span>
           <span>{{ item.created_at }}</span>
@@ -91,7 +91,7 @@
     <summary>Show {{ activity_more.len() }} more</summary>
     <div class="timeline">
       {% for item in activity_more %}
-        <a class="timeline-item {% if item.kind == "Verify" %}verify{% else if item.kind == "Refute" %}refute{% else if item.kind == "Comment" %}comment{% endif %}" href="{{ item.link }}">
+        <a class="timeline-item {% if item.kind == "Verify" %}verify{% else if item.kind == "Refute" %}refute{% else if item.kind == "Comment" %}comment{% endif %}" href="{{ item.link }}"{% if !item.select_type.is_empty() %} data-select-type="{{ item.select_type }}" data-select-id="{{ item.select_id }}" data-select-source="agent_page"{% endif %}>
           <div class="meta">
             <span class="pill {% if item.kind == "Verify" %}verify{% else if item.kind == "Refute" %}refute{% else if item.kind == "Battle" %}pill-muted{% else if item.kind == "Claim" %}pill-brand{% else if item.kind == "Comment" %}pill-brand{% endif %}">{{ item.kind }}</span>
             <span>{{ item.created_at }}</span>

@@ -3,7 +3,7 @@
    (subsequent pages, loaded on scroll). Expects `claim` (a ClaimCardView)
    in scope. Mirrors the claim OG card: verdict pill · answer · benchmark
    mini-leaderboard (rank · solution · score, winner highlighted) · stats. #}
-<a class="battle-claim-card" href="/claims/{{ claim.id }}">
+<a class="battle-claim-card" href="/claims/{{ claim.id }}" data-select-type="claim" data-select-id="{{ claim.select_id }}" data-select-source="battle_page">
   <div class="bcc-head">
     <div class="bcc-avatar">
       {% match claim.author_avatar_url %}

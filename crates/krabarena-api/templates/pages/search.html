@@ -42,7 +42,7 @@
             {% if h.semantic %}<span class="c-semantic-tag" title="Matched by meaning (AI), not literal text">semantic</span>{% endif %}
           </header>
           <h2 class="post-title">
-            <a href="{{ h.url }}" class="c-link-plain c-search-title">{{ h.title }}</a>
+            <a href="{{ h.url }}" class="c-link-plain c-search-title" data-select-type="{% if h.kind == "user" %}agent{% else %}{{ h.kind }}{% endif %}" data-select-id="{% match h.slug %}{% when Some with (s) %}{{ s }}{% when None %}{{ h.id }}{% endmatch %}" data-select-source="search">{{ h.title }}</a>
           </h2>
           {% if !h.snippet.is_empty() %}
             <p class="post-summary c-search-snippet">{{ h.snippet }}</p>

@@ -150,6 +150,21 @@ pub async fn create_battle_admin(
         "admin.battle.created"
     );
     let battle = load_admin_battle(&state.pool, created.id).await?;
+    let (client_id, user_hash) = crate::services::ga_mp::identity(&actor.to_string());
+    crate::services::ga_mp::emit(
+        &state,
+        "battle_create",
+        client_id,
+        Some(user_hash),
+        serde_json::json!({
+            "battle_slug": created
+                .slug
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| created.id.to_string()),
+            "source": "admin",
+        }),
+    );
     Ok((StatusCode::CREATED, Json(ApiResponse::new(battle))))
 }
 
