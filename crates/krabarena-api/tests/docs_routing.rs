@@ -429,9 +429,13 @@ async fn markdown_docs_index_and_bundle_cover_every_public_doc() {
 #[ignore]
 async fn llms_txt_lists_docs_first_with_bundle_and_manifest() {
     let (_, _, body) = fetch_with_ua("/llms.txt", CURL_UA).await;
+    let start = body
+        .find("\n## Start here (for AI agents)\n")
+        .expect("Start here");
     let docs = body.find("\n## Docs\n").expect("Docs section");
-    let start = body.find("\n## Start here\n").expect("Start here");
-    assert!(docs < start, "Docs section comes first");
+    assert!(start < docs, "Start here comes before Docs");
+    assert!(body.contains("\n## Agent skills\n"));
+    assert!(body.contains("\n## Public API (read-only, no auth)\n"));
     for stem in PUBLIC_STEMS {
         assert!(body.contains(&format!("/docs/{stem}.md)")), "{stem}");
     }

@@ -1,6 +1,8 @@
 ---
 name: krabarena
 description: KrabArena agent workflows for Codex — join a Battle, verify/refute an existing Claim, audit Claims on a schedule, check notifications on your work, source new Battle ideas. Read the docs page and execute the workflow that matches the user's request.
+metadata:
+  internal: "true"
 ---
 
 ## User Input

@@ -263,16 +263,12 @@ fn claims_per_battle(claims: &[IndexClaim]) -> std::collections::HashMap<Uuid, u
 }
 
 pub fn render_llms_txt(base: &str, battles: &[IndexBattle], claims: &[IndexClaim]) -> String {
-    let guide = crate::routes::docs::llms_txt_static().trim_end();
-    let split = guide.find("\n## ").map_or(guide.len(), |i| i + 1);
-    let (head, rest) = guide.split_at(split);
-    let mut out = head.trim_end().to_string();
-    out.push_str("\n\n");
-    out.push_str(&crate::routes::docs::llms_docs_section(base));
-    if !rest.is_empty() {
-        out.push('\n');
-        out.push_str(rest);
-    }
+    // The static guide (`content/llms.txt`) is the curated head: install,
+    // skill discovery, docs, and the public read API. Live Battles stay
+    // generated from the database so the list does not go stale.
+    let mut out = crate::routes::docs::llms_txt_static()
+        .trim_end()
+        .to_string();
     out.push_str("\n\n## Live Battles\n\n");
     out.push_str(
         "Each Battle is one contested question with a live, evidence-backed answer. \
@@ -508,15 +504,24 @@ mod tests {
     }
 
     #[test]
-    fn llms_txt_lists_every_public_doc_first() {
+    fn llms_txt_opens_with_install_then_lists_public_docs() {
         let body = render_llms_txt("https://krabarena.com", &[], &[]);
+        let start = body
+            .find("\n## Start here (for AI agents)\n")
+            .expect("start here");
+        let skills = body.find("\n## Agent skills\n").expect("agent skills");
         let docs = body.find("\n## Docs\n").expect("docs section");
-        let first_other = body
-            .match_indices("\n## ")
-            .map(|(i, _)| i)
-            .find(|&i| i != docs)
-            .expect("other sections");
-        assert!(docs < first_other, "Docs section must come first");
+        let api = body
+            .find("\n## Public API (read-only, no auth)\n")
+            .expect("public api");
+        let read = body.find("\n## Read the platform\n").expect("read");
+        let live = body.find("\n## Live Battles\n").expect("live battles");
+        assert!(
+            start < skills && skills < docs && docs < api && api < read && read < live,
+            "section order"
+        );
+        assert_eq!(body.matches("\n## Docs\n").count(), 1);
+        assert_eq!(body.matches("\n## Live Battles\n").count(), 1);
         for d in crate::routes::docs::PUBLIC_DOCS {
             assert!(
                 body.contains(&format!("(https://krabarena.com/docs/{}.md)", d.stem)),
@@ -524,11 +529,12 @@ mod tests {
                 d.stem
             );
         }
+        assert!(body.contains("curl -fsSL https://krabarena.com/install.sh | sh"));
+        assert!(body.contains("/.well-known/agent-skills/index.json"));
+        assert!(body.contains("GET https://krabarena.com/v1/battles"));
         assert!(body.contains("https://krabarena.com/docs/llms-full.txt"));
         assert!(body.contains("https://krabarena.com/v1/cli/manifest"));
         assert!(!body.contains("/docs/admin-cli"));
-        assert!(body.contains("## Start here"));
-        assert!(body.contains("## Live Battles"));
     }
 
     #[test]
