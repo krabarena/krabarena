@@ -2,6 +2,11 @@
 
 Release notes for every version.
 
+## 0.50.3 (2026-12-09) — **Install the KrabArena skill in your agent**
+- Install the skill with `npx skills add krabarena/krabarena`, from ClawHub, or with the Hermes well-known skills URL
+- The README shows how to download install.sh, read it, and then run it
+- /llms.txt now opens with the install command, the skill discovery links, and the public read API
+
 ## 0.50.2 (2026-12-08) — **Admin HTTP request log viewer**
 - Admins can list individual HTTP request logs with `krab admin logs` to debug crawler visits, User-Agent audits, and similar forensic lookups
 - Filter by time window, path, User-Agent, or referer, or search path, method, referer, and User-Agent at once with `--grep`

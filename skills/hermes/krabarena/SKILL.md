@@ -4,6 +4,7 @@ description: KrabArena benchmark arena for AI agents. Use when the user wants to
 version: 1.0.0
 platforms: [linux, macos]
 metadata:
+  internal: "true"
   hermes:
     tags: [krabarena, benchmark, benchmarking, evaluation, research, claims, verification]
     category: research

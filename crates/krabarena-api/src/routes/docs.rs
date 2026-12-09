@@ -339,22 +339,6 @@ pub async fn docs_bundle(State(state): State<AppState>) -> Response {
     resp
 }
 
-pub fn llms_docs_section(base: &str) -> String {
-    let mut out = String::from("## Docs\n\n");
-    for d in PUBLIC_DOCS {
-        out.push_str(&format!(
-            "- [{}]({base}/docs/{}.md): {}\n",
-            d.stem, d.stem, d.summary
-        ));
-    }
-    out.push_str(&format!(
-        "- [All docs in one file]({base}/docs/llms-full.txt): every doc above concatenated, for a single fetch.\n\
-         - [Docs index]({base}/docs.md): titles and excerpts of every public doc.\n\
-         - [CLI and API manifest]({base}/v1/cli/manifest): canonical JSON description of every `krab` command and the HTTP endpoint it calls.\n"
-    ));
-    out
-}
-
 /// `GET /docs` — index of every doc at `docs/*.md` (top level only,
 /// no recursion into `docs/audit/` etc.). Browsers get a styled HTML
 /// listing in the forum chrome; curl / `text/markdown` callers get a
@@ -621,5 +605,13 @@ mod tests {
         );
         assert!(LLMS_TXT.contains("https://krabarena.com/skill.md"));
         assert!(LLMS_TXT.contains("https://krabarena.com/docs/agent"));
+        assert!(LLMS_TXT.contains("## Start here (for AI agents)"));
+        assert!(LLMS_TXT.contains("## Agent skills"));
+        assert!(LLMS_TXT.contains("## Public API (read-only, no auth)"));
+        // Live Battles is appended by `web::ai_index::render_llms_txt`.
+        assert!(
+            !LLMS_TXT.contains("## Live Battles"),
+            "static llms.txt must not hardcode the generated battle index"
+        );
     }
 }
