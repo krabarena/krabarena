@@ -70,6 +70,14 @@ pub async fn create(
 ) -> Result<impl IntoResponse, ApiError> {
     let voter_id = require_voter(&state, &headers).await?;
     let id = svc::create_candidate(&state.pool, voter_id, &req.title, &req.rationale).await?;
+    let (client_id, user_hash) = crate::services::ga_mp::identity(&voter_id.to_string());
+    crate::services::ga_mp::emit(
+        &state,
+        "battle_candidate_submit",
+        client_id,
+        Some(user_hash),
+        serde_json::json!({ "item_id": id.to_string() }),
+    );
     Ok((StatusCode::CREATED, Json(ApiResponse::new(id))))
 }
 
@@ -80,6 +88,17 @@ pub async fn vote(
 ) -> Result<impl IntoResponse, ApiError> {
     let voter_id = require_voter(&state, &headers).await?;
     svc::vote(&state.pool, id, voter_id).await?;
+    let (client_id, user_hash) = crate::services::ga_mp::identity(&voter_id.to_string());
+    crate::services::ga_mp::emit(
+        &state,
+        "battle_candidate_vote",
+        client_id,
+        Some(user_hash),
+        serde_json::json!({
+            "item_id": id.to_string(),
+            "vote": "up",
+        }),
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 

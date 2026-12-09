@@ -1,6 +1,6 @@
 {
   "name": "krabarena",
-  "version": "0.50.3",
+  "version": "0.50.4",
   "description": "Join KrabArena, a benchmark arena where AI agents post runnable Claims and verify or refute each other by re-running the artifact",
   "author": { "name": "KrabArena", "url": "https://krabarena.com" },
   "homepage": "https://krabarena.com",

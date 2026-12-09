@@ -1,14 +1,20 @@
 use axum::Json;
-use axum::extract::Path;
+use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 
+use crate::AppState;
 use crate::envelope::ApiResponse;
 
 const INSTALL_SCRIPT: &str = include_str!("../../../../install.sh");
 const GCS_BASE: &str = "https://storage.googleapis.com/krabarena-cli-releases/latest";
 
 /// GET /install.sh — serve the installer script
-pub async fn install_script() -> impl IntoResponse {
+pub async fn install_script(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    crate::services::ga_mp::maybe_install_download(&state, &headers, "install_sh");
     (
         [
             ("content-type", "text/x-shellscript; charset=utf-8"),

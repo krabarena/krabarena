@@ -1,5 +1,5 @@
 import { copyText } from "./clipboard.js";
-import { track } from "./analytics.js";
+import { pageContext, track } from "./analytics.js";
 import { showToast } from "./toast.js";
 
 const COPY_RESET_DELAY_MS = 2400;
@@ -70,8 +70,23 @@ export function initDialogs() {
     const dialog = copy.closest("dialog");
     const target = document.querySelector(copy.getAttribute("data-dialog-copy-target"));
     const status = dialogCopyStatus(copy);
+    const ctx = pageContext();
     const source = copy.getAttribute("data-analytics-source");
-    if (source) track("cli_install_click", { source });
+    if (source) {
+      track("cli_install_click", {
+        source,
+        battle_slug: ctx.battle_slug,
+        claim_slug: ctx.claim_slug
+      });
+    }
+    const commandType = copy.getAttribute("data-command-type");
+    if (commandType) {
+      track("cli_command_copy", {
+        command_type: commandType,
+        battle_slug: ctx.battle_slug,
+        claim_slug: ctx.claim_slug
+      });
+    }
     setDialogCopyFeedback(copy, status, dialogCopyFeedbackState("copying"));
     try {
       await copyText(target ? target.textContent : "");

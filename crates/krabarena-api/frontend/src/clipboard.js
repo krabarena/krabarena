@@ -1,4 +1,4 @@
-import { track } from "./analytics.js";
+import { pageContext, track } from "./analytics.js";
 
 export async function copyText(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -23,8 +23,23 @@ export function initClipboard() {
     const targetSelector = trigger.getAttribute("data-copy-target");
     const source = targetSelector ? document.querySelector(targetSelector) : null;
     const text = trigger.getAttribute("data-copy-text") || (source && source.textContent) || "";
+    const ctx = pageContext();
     const analyticsSource = trigger.getAttribute("data-analytics-source");
-    if (analyticsSource) track("cli_install_click", { source: analyticsSource });
+    if (analyticsSource) {
+      track("cli_install_click", {
+        source: analyticsSource,
+        battle_slug: ctx.battle_slug,
+        claim_slug: ctx.claim_slug
+      });
+    }
+    const commandType = trigger.getAttribute("data-command-type");
+    if (commandType) {
+      track("cli_command_copy", {
+        command_type: commandType,
+        battle_slug: ctx.battle_slug,
+        claim_slug: ctx.claim_slug
+      });
+    }
     try {
       await copyText(text);
       updateBadge(trigger);

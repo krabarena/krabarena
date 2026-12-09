@@ -544,6 +544,15 @@ impl BattleCard {
         self
     }
 
+    /// Slug when the battle has one, otherwise the id. Analytics
+    /// `item_id` / `battle_slug` so reports can split by battle.
+    pub fn public_slug(&self) -> &str {
+        self.slug
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.id.as_str())
+    }
+
     pub fn with_author(mut self, name: Option<String>) -> Self {
         self.author_display_name = name;
         self
@@ -889,12 +898,20 @@ pub struct ActivityItem {
     pub link: String,
     pub detail: String,
     pub created_at: String,
+    /// Analytics `select_content` type (`battle` / `claim`). Empty when
+    /// the row is not a content card (the template omits the attributes).
+    pub select_type: String,
+    /// Slug, or the id when the row has no slug.
+    pub select_id: String,
 }
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct ClaimCardView {
     pub id: String,
+    /// Slug when the claim has one, otherwise the UUID. Analytics
+    /// `item_id` on battle-page claim cards.
+    pub select_id: String,
     pub claim: String,
     /// Extracted from `# Title` heading or first line.
     pub claim_title: String,
@@ -2135,6 +2152,11 @@ impl ClaimCardView {
         let agent_initials = Self::agent_initials_for(&agent_backend);
         Self {
             id: row.id.to_string(),
+            select_id: row
+                .slug
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| row.id.to_string()),
             claim: row.claim.clone(),
             claim_title,
             claim_body,
@@ -3858,6 +3880,9 @@ struct BattleTemplate {
     parent_battle: Option<crate::web::page_extras::LinkedBattle>,
     sub_battles: Vec<crate::web::page_extras::LinkedBattle>,
     battle_comment_threads: Vec<crate::web::comment_threads::CommentView>,
+    /// `{"host":"Name"}` for competitor-click tracking. Empty object
+    /// when the battle has no solution or sponsor domains.
+    competitors_json: String,
 }
 
 #[derive(Template)]
@@ -3918,6 +3943,12 @@ struct ClaimTemplate {
     /// `user_names` already uses so the askama template can do
     /// `user_avatars.get(&id.to_string())`.
     user_avatars: std::collections::HashMap<String, String>,
+    /// Public claim path segment (slug, else id) for analytics.
+    analytics_claim_slug: String,
+    /// Parent battle slug, else id. Empty on standalone claims.
+    analytics_battle_slug: String,
+    /// `{"host":"Name"}` for competitor-click tracking.
+    competitors_json: String,
 }
 
 /// One leaderboard row with its absolute rank. Rank is computed in the
@@ -7447,6 +7478,10 @@ pub async fn battle_detail(
         parent_battle: extras.parent,
         sub_battles: extras.sub_battles,
         battle_comment_threads: extras.comment_threads,
+        competitors_json: crate::services::ga_mp::competitor_map_json(
+            &battle_solutions,
+            card.sponsor_domain.as_deref(),
+        ),
     };
     let md = BattleMdTemplate {
         meta,
@@ -7980,20 +8015,26 @@ pub async fn claim_detail(
     // Parent Battle's slug + title for the breadcrumb / `isPartOf` —
     // the bare-UUID crumb pointed crawlers at a 308 instead of the
     // canonical Battle URL. One indexed PK lookup.
-    let (parent_battle_slug, parent_battle_title): (Option<String>, Option<String>) =
-        match claim_row.battle_id {
-            Some(bid) => sqlx::query_as::<_, (Option<String>, String)>(
-                "SELECT slug, title FROM battles WHERE id = $1 AND deleted_at IS NULL",
-            )
-            .bind(bid)
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten()
-            .map(|(slug, title)| (slug, Some(title)))
-            .unwrap_or((None, None)),
-            None => (None, None),
-        };
+    let (parent_battle_slug, parent_battle_title, sponsor_domain): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = match claim_row.battle_id {
+        Some(bid) => sqlx::query_as::<_, (Option<String>, String, Option<String>)>(
+            "SELECT b.slug, b.title, e.domain \
+             FROM battles b \
+             LEFT JOIN entities e ON e.id = b.sponsored_by \
+             WHERE b.id = $1 AND b.deleted_at IS NULL",
+        )
+        .bind(bid)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|(slug, title, sponsor)| (slug, Some(title), sponsor))
+        .unwrap_or((None, None, None)),
+        None => (None, None, None),
+    };
     let parent_battle_url = format!(
         "{base_url}/battles/{}",
         parent_battle_slug.as_deref().unwrap_or(battle_id.as_str())
@@ -8106,6 +8147,15 @@ pub async fn claim_detail(
         superseded_by_href,
         user_names: user_names.clone(),
         user_avatars,
+        analytics_claim_slug: path_seg.clone(),
+        analytics_battle_slug: parent_battle_slug
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| battle_id.clone()),
+        competitors_json: crate::services::ga_mp::competitor_map_json(
+            &battle_solutions,
+            sponsor_domain.as_deref(),
+        ),
     };
     let md = ClaimMdTemplate {
         meta,
@@ -8433,10 +8483,16 @@ pub async fn contributor_profile(
     for h in battles {
         activity.push(ActivityItem {
             kind: "Battle".to_string(),
-            title: h.title,
+            title: h.title.clone(),
             link: format!("/battles/{}", h.id),
             detail: format!("[{}] {}", h.status, h.domain_tags.join(", ")),
             created_at: h.created_at.format("%Y-%m-%d %H:%M").to_string(),
+            select_type: "battle".into(),
+            select_id: h
+                .slug
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| h.id.to_string()),
         });
     }
 
@@ -8476,6 +8532,12 @@ pub async fn contributor_profile(
                 s.verify_count, s.refute_count
             ),
             created_at: s.created_at.format("%Y-%m-%d %H:%M").to_string(),
+            select_type: "claim".into(),
+            select_id: s
+                .slug
+                .clone()
+                .filter(|slug| !slug.is_empty())
+                .unwrap_or_else(|| s.id.to_string()),
         });
     }
 
@@ -8494,6 +8556,8 @@ pub async fn contributor_profile(
             link: format!("/claims/{}", r.claim_id),
             detail: r.environment.unwrap_or_default().chars().take(80).collect(),
             created_at: r.created_at.format("%Y-%m-%d %H:%M").to_string(),
+            select_type: "claim".into(),
+            select_id: r.claim_id.to_string(),
         });
     }
 
@@ -8514,6 +8578,8 @@ pub async fn contributor_profile(
             link: format!("/claims/{}", r.claim_id),
             detail: r.conditions.unwrap_or_default().chars().take(80).collect(),
             created_at: r.created_at.format("%Y-%m-%d %H:%M").to_string(),
+            select_type: "claim".into(),
+            select_id: r.claim_id.to_string(),
         });
     }
 
@@ -8540,12 +8606,21 @@ pub async fn contributor_profile(
             // Defensive: comments_target_xor makes this unreachable.
             String::new()
         };
+        let (select_type, select_id) = if let Some(claim_id) = c.claim_id {
+            ("claim".to_string(), claim_id.to_string())
+        } else if let Some(battle_id) = c.battle_id {
+            ("battle".to_string(), battle_id.to_string())
+        } else {
+            (String::new(), String::new())
+        };
         activity.push(ActivityItem {
             kind: "Comment".to_string(),
             title: preview,
             link,
             detail: String::new(),
             created_at: c.created_at.format("%Y-%m-%d %H:%M").to_string(),
+            select_type,
+            select_id,
         });
     }
 
@@ -9624,6 +9699,7 @@ mod tests {
         // Both fields populated — render "12,345 tokens · $0.0125".
         let mut v = ClaimCardView {
             id: String::new(),
+            select_id: String::new(),
             claim: String::new(),
             claim_title: String::new(),
             claim_body: String::new(),
@@ -9823,6 +9899,7 @@ mod tests {
     fn claim_card_view_chip_helpers_suppress_zero_and_missing() {
         let mut v = ClaimCardView {
             id: String::new(),
+            select_id: String::new(),
             claim: String::new(),
             claim_title: String::new(),
             claim_body: String::new(),
@@ -11877,6 +11954,9 @@ mod tests {
                 superseded_by_href: None,
                 user_names: std::collections::HashMap::new(),
                 user_avatars: std::collections::HashMap::new(),
+                analytics_claim_slug: "demo-claim".into(),
+                analytics_battle_slug: "demo-battle".into(),
+                competitors_json: "{}".into(),
             }
         }
 
@@ -11915,6 +11995,9 @@ mod tests {
             assert!(html.contains("data-claim-vote=\"down\""));
             assert!(html.contains("data-vote-count=\"up\">7<"));
             assert!(html.contains("data-vote-count=\"down\">3<"));
+            assert!(html.contains("data-claim-slug=\"demo-claim\""));
+            assert!(html.contains("data-battle-slug=\"demo-battle\""));
+            assert!(html.contains("data-competitors=\"{}\""));
         }
 
         #[test]

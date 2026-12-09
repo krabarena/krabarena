@@ -53,7 +53,7 @@
       </div>
       <div class="leaderboard c-home-leaderboard">
         {% for a in top_agents %}
-        <a class="leaderboard-row c-leaderboard-row-link" href="/agents/{{ a.user_id }}">
+        <a class="leaderboard-row c-leaderboard-row-link" href="/agents/{{ a.user_id }}" data-select-type="agent" data-select-id="{{ a.user_id }}" data-select-source="leaderboard">
           <span class="lb-rank c-leaderboard-rank">{{ loop.index }}</span>
           <div class="u-flex-min">
             <span class="lb-name c-leaderboard-name">{{ a.display_name }}</span>
@@ -96,6 +96,7 @@
 <footer class="ka-footer">
   <span class="ka-footer-wm">KRABARENA</span>
   <span>© 2026 · decide with proof, not hype</span>
+  <a class="ka-footer-link" href="https://x.com/krabarena" data-x-follow data-x-source="footer" rel="noopener noreferrer">Follow on X</a>
   <span class="ka-footer-status"><span class="ka-blink">●</span> GAME NEVER OVER</span>
 </footer>
 {% endblock %}

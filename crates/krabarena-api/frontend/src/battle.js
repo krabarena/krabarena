@@ -4,7 +4,9 @@ export function initBattlePage() {
   const page = document.querySelector("[data-battle-page]");
   if (!page) return;
   const battleId = page.getAttribute("data-battle-id");
-  if (battleId) track("battle_open", { battle_id: battleId });
+  if (battleId) {
+    track("battle_open", { battle_id: battleId, battle_slug: page.dataset.battleSlug });
+  }
   initWinsGithubPanel();
 }
 

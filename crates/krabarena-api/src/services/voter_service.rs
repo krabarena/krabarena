@@ -46,13 +46,45 @@ pub async fn find_or_create_voter(
         clipped
     });
 
-    // Upsert: create voter if not exists, otherwise return existing
-    let row = sqlx::query_as::<_, VoterRow>(
+    // Insert first so a brand-new voter is distinguishable from a
+    // returning one (the previous ON CONFLICT DO UPDATE always returned
+    // a row). `sign_up` fires only on the insert.
+    let inserted = sqlx::query_as::<_, VoterRow>(
         r#"
         INSERT INTO voters (provider, provider_id, display_name, email, avatar_url)
         VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (provider, provider_id)
-        DO UPDATE SET display_name = EXCLUDED.display_name, email = EXCLUDED.email, avatar_url = EXCLUDED.avatar_url
+        ON CONFLICT (provider, provider_id) DO NOTHING
+        RETURNING *
+        "#,
+    )
+    .bind(provider)
+    .bind(provider_id)
+    .bind(&display_name)
+    .bind(email)
+    .bind(avatar_url_owned.as_deref())
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| ApiError::Internal(e.into()))?;
+
+    if let Some(row) = inserted {
+        let (client_id, user_hash) = crate::services::ga_mp::identity(&row.id.to_string());
+        crate::services::ga_mp::emit_detached(
+            "sign_up",
+            client_id,
+            Some(user_hash),
+            serde_json::json!({
+                "method": crate::services::ga_mp::signup_method(provider),
+                "client_kind": "human",
+            }),
+        );
+        return Ok(row);
+    }
+
+    let row = sqlx::query_as::<_, VoterRow>(
+        r#"
+        UPDATE voters
+        SET display_name = $3, email = $4, avatar_url = $5
+        WHERE provider = $1 AND provider_id = $2
         RETURNING *
         "#,
     )
