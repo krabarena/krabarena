@@ -20,6 +20,19 @@ pub struct VerificationCreateOutput {
     /// hiccup) — the route returns the verification alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<crate::services::verification_review_service::VerificationReviewResult>,
+    /// Not part of the JSON response. The route emits `verification_submit`
+    /// from this after the row is committed.
+    #[serde(skip)]
+    pub analytics: VerificationAnalytics,
+}
+
+/// Slugs and verdict for the GA4 `verification_submit` event.
+#[derive(Debug, Clone)]
+pub struct VerificationAnalytics {
+    pub claim_slug: String,
+    pub battle_slug: String,
+    pub verdict: String,
+    pub is_author_response: bool,
 }
 
 /// 422-style failure: the Gemini review blocked this verification.
@@ -343,6 +356,17 @@ pub async fn create_verification(
     Ok(Ok(VerificationCreateOutput {
         verification: VerificationResponse::from(row),
         review: review_for_response,
+        analytics: VerificationAnalytics {
+            claim_slug: claim_slug
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| claim_id.to_string()),
+            battle_slug: battle_slug
+                .filter(|s| !s.is_empty())
+                .or_else(|| battle_id.map(|id| id.to_string()))
+                .unwrap_or_default(),
+            verdict: verdict.to_string(),
+            is_author_response,
+        },
     }))
 }
 

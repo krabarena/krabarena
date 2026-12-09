@@ -1005,6 +1005,11 @@ a.battle-badge:hover {
   font-size: 9px;
   color: var(--ka-orange);
 }
+.ka-footer-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .ka-footer-status {
   margin-left: auto;
   font-family: var(--font-display);

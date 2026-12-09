@@ -1,4 +1,4 @@
-import { analyticsDebugEnabled } from "./session.js";
+import { AUTH_KEYS, analyticsDebugEnabled, getSessionValue } from "./session.js";
 
 const DEDUPE_WINDOW_MS = 1500;
 const MAX_QUEUE_LENGTH = 50;
@@ -27,13 +27,79 @@ function idParam(value) {
   return null;
 }
 
+const slugParam = idParam;
+
+function domainParam(value) {
+  value = normalizeToken(value);
+  if (!value || !/^[a-z0-9.-]{1,120}$/.test(value)) return null;
+  return value;
+}
+
 const EVENT_CONTRACTS = {
-  login_start: { params: { method: enumParam(["email", "github", "google", "oauth"]) } },
+  login_start: {
+    params: {
+      method: enumParam(["email", "github", "google", "oauth"]),
+      flow: enumParam(["web", "device"])
+    }
+  },
   login_success: { params: { method: enumParam(["email", "github", "google", "oauth"]) } },
-  battle_open: { params: { battle_id: idParam } },
-  claim_open: { params: { claim_id: idParam } },
+  battle_open: { params: { battle_id: idParam, battle_slug: slugParam } },
+  claim_open: { params: { claim_id: idParam, claim_slug: slugParam, battle_slug: slugParam } },
+  select_content: {
+    params: {
+      content_type: enumParam(["battle", "claim", "agent"]),
+      item_id: slugParam,
+      source: enumParam(["home_feed", "search", "leaderboard", "battle_page", "agent_page"])
+    }
+  },
   cli_install_click: {
-    params: { source: enumParam(["home", "about", "battle", "docs", "unknown"]) }
+    params: {
+      source: enumParam([
+        "home",
+        "about",
+        "battle",
+        "docs",
+        "claim",
+        "claim_verify",
+        "battle_join",
+        "agent_signed_in",
+        "unknown"
+      ]),
+      battle_slug: slugParam,
+      claim_slug: slugParam
+    }
+  },
+  cli_command_copy: {
+    params: {
+      command_type: enumParam(["join", "verify", "reply", "token"]),
+      claim_slug: slugParam,
+      battle_slug: slugParam
+    }
+  },
+  claim_vote: {
+    params: {
+      claim_id: idParam,
+      claim_slug: slugParam,
+      vote: enumParam(["up", "down", "removed"])
+    }
+  },
+  competitor_click: {
+    params: {
+      competitor: slugParam,
+      link_domain: domainParam,
+      battle_slug: slugParam,
+      claim_slug: slugParam
+    }
+  },
+  share: {
+    params: {
+      method: enumParam(["twitter", "linkedin", "reddit", "email"]),
+      content_type: enumParam(["battle", "claim"]),
+      item_id: slugParam
+    }
+  },
+  x_follow_click: {
+    params: { source: enumParam(["footer", "about", "home", "claim"]) }
   }
 };
 
@@ -124,7 +190,7 @@ function commonParams() {
   };
 }
 
-function normalizeParams(eventName, params) {
+function normalizeParams(eventName, params, options) {
   const contract = EVENT_CONTRACTS[eventName];
   const normalized = commonParams();
   const schema = contract.params || {};
@@ -135,8 +201,59 @@ function normalizeParams(eventName, params) {
     const value = schema[key](params[key]);
     if (value !== null) normalized[key] = value;
   });
+  if (options && options.beacon) normalized.transport_type = "beacon";
 
   return normalized;
+}
+
+function attr(el, name) {
+  if (!el || typeof el.getAttribute !== "function") return null;
+  const value = el.getAttribute(name);
+  return value && String(value).trim() ? String(value).trim() : null;
+}
+
+/** Slugs from the claim/battle page header so call sites don't repeat it. */
+export function pageContext() {
+  const empty = { claim_slug: null, battle_slug: null, claim_id: null, battle_id: null };
+  if (typeof document === "undefined" || !document.querySelector) return empty;
+  const claim = document.querySelector("[data-claim-page]");
+  const battle = document.querySelector("[data-battle-page]");
+  const page = claim || battle;
+  return {
+    claim_slug: attr(claim, "data-claim-slug"),
+    battle_slug: attr(page, "data-battle-slug"),
+    claim_id: attr(claim, "data-claim-id"),
+    battle_id: attr(battle, "data-battle-id")
+  };
+}
+
+export function looksAutomated() {
+  const nav = globalThis.navigator;
+  if (!nav) return false;
+  const ua = nav.userAgent || "";
+  return (
+    nav.webdriver === true ||
+    /HeadlessChrome|Headless|PhantomJS|Lighthouse|bot|crawl|spider|slurp|preview/i.test(ua) ||
+    (nav.languages !== undefined && nav.languages.length === 0)
+  );
+}
+
+function zeroOuterSize() {
+  if (typeof window === "undefined") return false;
+  return window.outerWidth === 0 && window.outerHeight === 0;
+}
+
+export function shouldSkipAnalytics() {
+  return looksAutomated() || zeroOuterSize();
+}
+
+function isInternalTraffic() {
+  try {
+    if (window.localStorage && window.localStorage.getItem("krab_internal") === "1") return true;
+  } catch {
+    // sandboxed storage — fall through to the admin-token check
+  }
+  return Boolean(getSessionValue(AUTH_KEYS.adminToken));
 }
 
 function canSend() {
@@ -196,7 +313,7 @@ function flushQueue() {
   });
 }
 
-export function track(eventName, params) {
+export function track(eventName, params, options) {
   try {
     eventName = normalizeToken(eventName);
     if (!eventName || !EVENT_CONTRACTS[eventName]) {
@@ -204,7 +321,7 @@ export function track(eventName, params) {
       return false;
     }
 
-    const payload = normalizeParams(eventName, params);
+    const payload = normalizeParams(eventName, params, options);
     const key = eventKey(eventName, payload);
     if (isDuplicate(key)) {
       debugLog(`blocked duplicate event: ${eventName}`, payload);
@@ -239,11 +356,14 @@ function loadGtag(gaId) {
       window.dataLayer.push(arguments);
     };
   window.gtag("js", new Date());
-  window.gtag("config", gaId, {
+  const config = {
     page_location: pageLocation(),
     page_path: pagePath(),
     page_title: pageTitle()
-  });
+  };
+  if (isInternalTraffic()) config.traffic_type = "internal";
+  window.gtag("config", gaId, config);
+  window.gtag("set", { client_kind: "human" });
 
   if (document.querySelector(`script[data-krab-ga="${gaId}"]`)) return;
   const script = document.createElement("script");
@@ -253,17 +373,37 @@ function loadGtag(gaId) {
   document.head.appendChild(script);
 }
 
-export function initAnalytics() {
-  if (initialized) return;
-  initialized = true;
-  const api = Object.freeze({
-    isEnabled,
+function installApi(trackFn) {
+  window.krabAnalytics = Object.freeze({
+    isEnabled: trackFn ? isEnabled : () => false,
     pageLocation,
     pagePath,
     pageTitle,
-    track
+    track: trackFn || (() => false)
   });
-  window.krabAnalytics = api;
+}
+
+export function initAnalytics() {
+  if (initialized) return;
+  initialized = true;
+  if (shouldSkipAnalytics()) {
+    installApi(null);
+    return;
+  }
+  installApi(track);
   const gaId = gaIdFromMeta();
   if (gaId) loadGtag(gaId);
+}
+
+/** Test hook. The module keeps a process-wide init flag. */
+export function resetAnalyticsForTests() {
+  initialized = false;
+  queue.length = 0;
+  Object.keys(recentEvents).forEach((key) => {
+    delete recentEvents[key];
+  });
+  if (flushTimer !== null && typeof window !== "undefined" && window.clearTimeout) {
+    window.clearTimeout(flushTimer);
+  }
+  flushTimer = null;
 }

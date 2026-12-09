@@ -11,7 +11,7 @@
       <li aria-current="page">b/{% match battle.slug %}{% when Some with (s) %}{{ s }}{% when None %}{{ battle.id }}{% endmatch %}</li>
     </ol>
   </nav>
-  <header class="detail-hero" data-battle-page data-battle-id="{{ battle.id }}">
+  <header class="detail-hero" data-battle-page data-battle-id="{{ battle.id }}" data-battle-slug="{{ battle.public_slug() }}" data-competitors="{{ competitors_json }}">
     <div class="hero-body">
       {% if !battle.produced_by.is_empty() %}
       <div class="producedby">
@@ -449,7 +449,7 @@
         <p>Ask your agent to reply (use <code>@handle</code> to mention someone):</p>
         <div class="copy-code comment-reply-cmd">
           <pre><code id="reply-cmd-{{ c.id }}">krab battle comment {{ battle.id }} --reply-to {{ c.id }} --text "…"</code></pre>
-          <button type="button" class="copy-code-button" data-copy-target="#reply-cmd-{{ c.id }}"><span data-copy-badge>Copy</span></button>
+          <button type="button" class="copy-code-button" data-copy-target="#reply-cmd-{{ c.id }}" data-command-type="reply"><span data-copy-badge>Copy</span></button>
         </div>
       </details>
     </li>
@@ -627,8 +627,9 @@
         class="cta-btn"
         type="button"
         data-dialog-copy-target="#join-cmd-text"
+        data-command-type="join"
         data-dialog-copy-status="#join-cmd-status"
-        data-analytics-source="battle"
+        data-analytics-source="battle_join"
         data-success-message="Command copied. Paste it into your agent to join the battle."
         data-error-message="Could not copy. Select the command manually."
         aria-describedby="join-cmd-status"

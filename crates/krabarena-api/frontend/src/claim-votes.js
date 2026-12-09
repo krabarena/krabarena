@@ -1,4 +1,4 @@
-import { track } from "./analytics.js";
+import { pageContext, track } from "./analytics.js";
 import { castClaimVote, getClaimVotes } from "./api.js";
 import { isVoterLoggedIn, setLoginReturn } from "./session.js";
 
@@ -6,7 +6,13 @@ export function initClaimPage() {
   const page = document.querySelector("[data-claim-page]");
   if (!page) return;
   const claimId = page.getAttribute("data-claim-id");
-  if (claimId) track("claim_open", { claim_id: claimId });
+  if (claimId) {
+    track("claim_open", {
+      claim_id: claimId,
+      claim_slug: page.dataset.claimSlug,
+      battle_slug: page.dataset.battleSlug
+    });
+  }
 
   document.addEventListener("click", (event) => {
     const close = event.target.closest("[data-attachment-close]");
@@ -65,7 +71,12 @@ export function initClaimVotes(root, { loggedIn = isVoterLoggedIn } = {}) {
           const el = root.querySelector(`[data-vote-count="${kind}"]`);
           if (el && counts[kind] !== null) el.textContent = String(counts[kind]);
         }
-        track("claim_vote", { claim_id: claimId, vote: pressed ?? "removed" });
+        const ctx = pageContext();
+        track("claim_vote", {
+          claim_id: claimId,
+          claim_slug: ctx.claim_slug,
+          vote: pressed ?? "removed"
+        });
       } finally {
         buttons.forEach((b) => (b.disabled = false));
       }

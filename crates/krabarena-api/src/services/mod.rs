@@ -28,6 +28,7 @@ pub mod email_service;
 pub mod email_validation;
 pub mod embedding_service;
 pub mod format_metric;
+pub mod ga_mp;
 pub mod gemini_audit;
 pub mod gemini_service;
 pub mod image_service;

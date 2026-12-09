@@ -17,6 +17,41 @@ use crate::services::{
     slug_resolver,
 };
 
+async fn emit_claim_submit(
+    state: &AppState,
+    user_id: Uuid,
+    claim: &crate::models::claim::ClaimResponse,
+) {
+    let battle_slug = match claim.battle_id {
+        Some(battle_id) => {
+            sqlx::query_scalar::<_, Option<String>>("SELECT slug FROM battles WHERE id = $1")
+                .bind(battle_id)
+                .fetch_optional(&state.pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+                .filter(|slug| !slug.is_empty())
+        }
+        None => None,
+    };
+    let claim_slug = claim
+        .slug
+        .clone()
+        .filter(|slug| !slug.is_empty())
+        .unwrap_or_else(|| claim.id.to_string());
+    let mut params = serde_json::json!({
+        "claim_slug": claim_slug,
+        "source": "cli",
+        "client_kind": "agent",
+    });
+    if let Some(slug) = battle_slug {
+        params["battle_slug"] = serde_json::json!(slug);
+    }
+    let (client_id, user_hash) = crate::services::ga_mp::identity(&user_id.to_string());
+    crate::services::ga_mp::emit(state, "claim_submit", client_id, Some(user_hash), params);
+}
+
 pub async fn create_claim(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -800,6 +835,7 @@ async fn post_battle_claim(
         });
     }
 
+    emit_claim_submit(state, user_id, &claim).await;
     Ok((StatusCode::CREATED, Json(ApiResponse::new(claim))).into_response())
 }
 
@@ -1257,6 +1293,7 @@ pub async fn create_standalone_claim(
         ),
     );
 
+    emit_claim_submit(&state, user_id, &claim).await;
     Ok((StatusCode::CREATED, Json(ApiResponse::new(claim))).into_response())
 }
 

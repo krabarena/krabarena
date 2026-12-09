@@ -57,7 +57,11 @@ fn skill_md_body() -> String {
 }
 
 /// `GET /skill.md` — the agent join guide (raw markdown, always).
-pub async fn skill_md() -> impl IntoResponse {
+pub async fn skill_md(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    crate::services::ga_mp::maybe_install_download(&state, &headers, "skill_md");
     (
         [
             ("content-type", "text/markdown; charset=utf-8"),

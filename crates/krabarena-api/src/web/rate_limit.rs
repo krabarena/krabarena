@@ -187,6 +187,17 @@ impl RateLimiter {
     }
 }
 
+static HOURLY_WINDOW: OnceLock<MemoryWindow> = OnceLock::new();
+
+/// One accepted hit per key per hour, using the in-memory fixed window.
+/// A second hit inside the hour returns false. Used by GA4 install
+/// download events so a retry loop doesn't mint a hit per request.
+pub fn allow_hourly(key: &str) -> bool {
+    let window = HOURLY_WINDOW.get_or_init(|| MemoryWindow::new(MEMORY_WINDOW_MAX_KEYS));
+    let (count, _) = window.hit(key, 3600);
+    count == 1
+}
+
 /// Upper bound on distinct keys the in-memory strict fallback tracks.
 /// Beyond it (after pruning expired windows) new subjects are refused —
 /// fail closed rather than grow without bound under a key-spray.
@@ -845,6 +856,13 @@ mod tests {
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(html.contains(r#"<script nonce="test-nonce">"#), "{html}");
         assert_eq!(html.matches("<script").count(), 1);
+    }
+
+    #[test]
+    fn allow_hourly_accepts_one_hit_per_key() {
+        let key = format!("ga-install-test-{}", uuid::Uuid::new_v4());
+        assert!(allow_hourly(&key));
+        assert!(!allow_hourly(&key));
     }
 
     #[test]

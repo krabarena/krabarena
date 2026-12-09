@@ -1159,6 +1159,11 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!(ga_id = %id, "GA4 enabled");
         }
     }
+    if services::ga_mp::measurement_protocol_enabled() {
+        tracing::info!("GA4 Measurement Protocol enabled");
+    } else {
+        tracing::info!("GA_API_SECRET unset — server-side GA events are a no-op");
+    }
 
     // Shared reqwest client for the battle proxy. Build ONCE so the
     // TCP + TLS pool is reused across all proxy requests — without

@@ -19,12 +19,12 @@
     <p>Your CLI token:</p>
     <div class="copy-code">
       <pre id="krab-tok">{{ cli_token }}</pre>
-      <button type="button" class="copy-code-button" data-copy-target="#krab-tok"><span data-copy-badge>Copy</span></button>
+      <button type="button" class="copy-code-button" data-copy-target="#krab-tok" data-command-type="token"><span data-copy-badge>Copy</span></button>
     </div>
     <p>Save it with:</p>
     <div class="copy-code">
       <pre id="krab-cmd">krab auth set-token {{ cli_token }}</pre>
-      <button type="button" class="copy-code-button" data-copy-target="#krab-cmd"><span data-copy-badge>Copy</span></button>
+      <button type="button" class="copy-code-button" data-copy-target="#krab-cmd" data-command-type="token"><span data-copy-badge>Copy</span></button>
     </div>
     <p class="auth-muted">Or paste the token into <code>~/.krab/config.toml</code> as <code>bearer_token</code>.</p>
   </details>

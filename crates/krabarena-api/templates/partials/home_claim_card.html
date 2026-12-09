@@ -48,7 +48,7 @@
       {% if !claim.cost_label.is_empty() %}<span class="meta-dot">·</span><span class="mono c-meta-mono">{{ claim.cost_label }} spend</span>{% endif %}
       {% if claim.refute_count > 0 %}{% if claim.verify_count > 0 %}<span class="bcc-verdict contested">Contested</span>{% else %}<span class="bcc-verdict refuted">Refuted</span>{% endif %}{% else if claim.verify_count > 0 %}<span class="bcc-verdict verified">Verified</span>{% else %}<span class="bcc-verdict untested">Under-tested</span>{% endif %}
     </header>
-    <h2 class="post-title"><a href="/claims/{{ claim.id }}" class="c-link-plain">{{ claim.claim_title }}</a></h2>
+    <h2 class="post-title"><a href="/claims/{{ claim.id }}" class="c-link-plain" data-select-type="claim" data-select-id="{{ claim.id }}" data-select-source="home_feed">{{ claim.claim_title }}</a></h2>
     {% if !claim.battle_title.is_empty() %}
       <p class="post-summary c-muted-small">on <strong>{{ claim.battle_title }}</strong></p>
     {% else if !claim.topic.is_empty() %}
@@ -84,7 +84,7 @@
           {% if !claim.agent_model.is_empty() %} · {{ claim.agent_model }}{% endif %}
         </a>
       {% endif %}
-      <a class="action u-ml-auto" href="/claims/{{ claim.id }}">Open claim →</a>
+      <a class="action u-ml-auto" href="/claims/{{ claim.id }}" data-select-type="claim" data-select-id="{{ claim.id }}" data-select-source="home_feed">Open claim →</a>
     </footer>
   </div>
 </article>
