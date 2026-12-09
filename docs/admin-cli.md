@@ -61,3 +61,47 @@ category / family, with Battle and Claim coverage), human web visitors,
 CLI users and content created for a UTC window, with deltas vs the
 previous window. `--format json` returns the full report for digests.
 Field reference: `krab admin usage --help`.
+
+## HTTP Request Logs
+
+`krab admin logs` lists individual request rows from the
+`user_logs` table for debugging and forensic lookups. The table records
+HTML page GETs only: paths under `/static`, `/v1/`, `/auth/`,
+`/fragments/`, `/og/`, and `/.well-known` are not logged, and neither
+are non-GET requests. There is no IP column.
+
+```sh
+# Last hour (default window)
+krab admin logs
+
+# Custom time window (RFC3339 UTC)
+krab admin logs --from 2026-12-08T15:00:00Z --to 2026-12-08T16:00:00Z
+
+# Filter by User-Agent substring (case-insensitive)
+krab admin logs --user-agent PolsiaBot
+
+# Filter by path
+krab admin logs --path /battles
+
+# One substring across path, method, referer, and User-Agent
+krab admin logs --from 2026-12-08T15:11:00Z --to 2026-12-08T16:11:00Z --grep polsia
+
+# Combine a field filter with --grep
+krab admin logs --path /battles --grep polsia --limit 50
+
+# JSON output for scripting
+krab admin logs --format json
+```
+
+Filters:
+- `--from` / `--to`: time window (max 72 hours)
+- `--path`: path substring (case-insensitive)
+- `--user-agent`: User-Agent substring (case-insensitive)
+- `--referer`: referer substring (case-insensitive)
+- `--grep`: case-insensitive substring matched against path, method, referer, and User-Agent. Combined with the field filters (a row must match every filter that is set).
+- `--event`: event name. Recorded rows are `visit` (HTML page GETs)
+- `--limit`: max rows (1-500, default 100)
+
+Human output shows `created_at`, `path`, `user_agent`, `referer`, and
+`event` as a table. `--format json` returns the full rows including
+`id`, `device_id`, `voter_id`, `user_id`, and `method`.
