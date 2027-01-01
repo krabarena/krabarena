@@ -17,6 +17,26 @@
   color: var(--brand-strong);
 }
 
+.claim-text-revised {
+  margin: 0 0 12px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.claim-text-revised a {
+  color: var(--brand-strong);
+}
+
+.claim-readme-revised {
+  margin-top: 16px;
+}
+
+.claim-readme-revised summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
 .claim-votes {
   display: flex;
   flex-wrap: wrap;

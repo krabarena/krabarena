@@ -343,6 +343,12 @@ fn build_router(state: AppState) -> Router {
             "/v1/admin/claims/{claim_id}/regenerate-presentation",
             post(routes::admin::regenerate_presentation),
         )
+        // In-place text rewrite: same Claim id/slug/artifact/engagement,
+        // previous body kept in claim_text_revisions. Admin or editor.
+        .route(
+            "/v1/admin/claims/{claim_id}/rewrite",
+            post(routes::admin::rewrite_claim),
+        )
         .route(
             "/v1/claims/{claim_id}",
             get(routes::claims::get_claim).delete(routes::claims::delete_claim),

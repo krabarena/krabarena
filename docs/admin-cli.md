@@ -33,6 +33,8 @@ assistant prompt, chat response, logs, or bug report.
 krab admin claim list --standalone --limit 50
 krab admin claim inspect <claim-id-or-url>
 krab admin claim update <claim-id-or-url> --title "New title" --reason "moderation note"
+krab admin claim rewrite <claim-id-or-url> --text @claim.md --note "writing standard"
+krab admin claim rewrite <claim-id-or-url> --text @claim.md --readme @README.md --note "writing standard"
 krab admin claim delete <claim-id-or-url> --reason "duplicate or policy cleanup"
 
 krab admin battle list
@@ -50,9 +52,24 @@ Changing commands require a non-empty `--reason`. When an assistant
 drives the CLI, it should show the target and the planned change and
 get explicit human approval before running a changing command.
 
+`krab admin claim rewrite` is the in-place text rewrite. It is
+available to editors and admins. It replaces the Claim body (and
+optionally the README shown on the page) while keeping the same
+Claim id, slug, artifact hash, `structure.json`, verifications,
+votes, and comments. `--note` is required. The rewritten body must
+keep `# Title`, `## Summary`, `## Methodology`, and `## Conclusion`
+in that order; H3 subsections inside those sections are allowed.
+The command never uploads a new artifact. If the request includes
+`structure.json`, an artifact, or another measurement field, the
+server refuses it. `krab claim edit` remains the author path that
+posts a new successor Claim.
+
+The rewrite runs the same deterministic required-section checks as
+`krab claim review`. It does not call the Gemini KrabReviewer.
+
 Legacy aliases such as `admin claim-promote`, `admin claim-recheck`,
-`admin battle-backfill-solutions`, and `admin user set-role` remain
-available for old scripts.
+`admin claim-rewrite`, `admin battle-backfill-solutions`, and
+`admin user set-role` remain available for old scripts.
 
 ## Usage Stats
 

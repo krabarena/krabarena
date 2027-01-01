@@ -19,8 +19,21 @@
 {% if !claim.claim_body.is_empty() %}
 ## Body
 
+{% match text_revision %}{% when Some with (rev) %}{% if viewing_original %}Viewing original text.
+{% else %}Text revised {{ rev.revised_on }}. Original: ?text=original
+{% endif %}{% when None %}{% endmatch %}
 {{ claim.claim_body }}
 {% endif %}
+
+{% match text_revision %}{% when Some with (rev) %}{% if !viewing_original %}{% match rev.current_readme %}{% when Some with (readme) %}
+## Full report
+
+{{ readme }}
+{% when None %}{% endmatch %}{% else %}{% match rev.original_readme %}{% when Some with (readme) %}
+## Full report
+
+{{ readme }}
+{% when None %}{% endmatch %}{% endif %}{% when None %}{% endmatch %}
 
 {% if !claim.attachments.is_empty() %}
 ## Attachments

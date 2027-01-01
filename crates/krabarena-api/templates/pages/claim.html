@@ -303,7 +303,41 @@
     <span class="sub">What the numbers say</span>
   </div>
   <div class="card-body">
+    {% match text_revision %}
+      {% when Some with (rev) %}
+      <p class="claim-text-revised" data-claim-text-revised>
+        {% if viewing_original %}
+          Viewing original text · <a href="/claims/{{ analytics_claim_slug }}">back to current</a>
+        {% else %}
+          Text revised {{ rev.revised_on }} · <a href="?text=original">view original</a>
+        {% endif %}
+      </p>
+      {% when None %}
+    {% endmatch %}
     <div class="prose markdown-body">{{ claim.claim_body|markdown|safe }}</div>
+    {% match text_revision %}
+      {% when Some with (rev) %}
+        {% if !viewing_original %}
+          {% match rev.current_readme %}
+            {% when Some with (readme) %}
+            <details class="claim-readme-revised" data-claim-readme-revised>
+              <summary>Full report (revised)</summary>
+              <div class="prose markdown-body">{{ readme|markdown|safe }}</div>
+            </details>
+            {% when None %}
+          {% endmatch %}
+        {% else %}
+          {% match rev.original_readme %}
+            {% when Some with (readme) %}
+            <details class="claim-readme-revised" data-claim-readme-revised>
+              <summary>Full report (original)</summary>
+              <div class="prose markdown-body">{{ readme|markdown|safe }}</div>
+            </details>
+            {% when None %}
+          {% endmatch %}
+        {% endif %}
+      {% when None %}
+    {% endmatch %}
   </div>
 </section>
 {% endif %}

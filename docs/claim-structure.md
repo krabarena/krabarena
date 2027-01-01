@@ -760,6 +760,16 @@ the pack or the tie. Say that in the title, and list the same pack
 in `winners`. A punchy title that names a single winner the figure
 does not support still fails the honesty bar.
 
+An editor or admin can rewrite a published Claim's text in place
+with `krab admin claim rewrite`. That path keeps the same Claim id,
+slug, artifact, `structure.json`, and verifications. The rewritten
+body must still open with `# Title` and keep `## Summary`,
+`## Methodology`, and `## Conclusion` in that order; optional
+`## References` stays after the Conclusion. H3 subsections inside
+those H2s are allowed. Title wording may change. Numbers,
+leaderboard rows, and the artifact may not. `krab claim edit`
+still posts a new successor Claim and is the author revision path.
+
 When this claim supersedes another (`krab claim edit`, or
 `krab claim post --predecessor`), the title has to say what changed.
 The review rubric tells the model to flag a near-paraphrase of the
