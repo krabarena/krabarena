@@ -431,6 +431,30 @@ Everything the CLI writes about a Battle is visible on its page:
   The newest 200 comments are shown; `krab battle comments --cursor`
   pages the rest. Hidden when there are none.
 
+## Claim page (`/claims/{slug}`)
+
+The leaderboard is the main artifact. Top to bottom:
+
+1. **Title + one-line verdict** — compact hero: author/age, the Claim
+   title, and (when a presentation exists) the presentation
+   `tweet_title`. Artifact prose, verify/refute, cost stats, and votes
+   do **not** sit above the table.
+2. **Leaderboard** — the server-rendered `structure.json` table,
+   always expanded, heading **Leaderboard**. Columns: rank, solution
+   (logo), score, CI (parsed from notes when the author wrote
+   `CI [low, high]`), notes. On phones the notes sit under each row
+   so the CI stays readable. A `frontier` scatter, when present, sits
+   immediately under the table as a second view of the same ranking.
+3. **Summary** — the Claim markdown, including the `Text revised ·
+   view original` line when the text was rewritten in place.
+4. **Secondary cards** — collapsed by default: share-card visual
+   (h2h / race / myth-buster), Benchmark setup, About this claim
+   (producers, topic, artifact summary). Votes, cost, verification,
+   comments, and attachments stay on the page below those.
+
+Do not fold the leaderboard into an "All results" disclosure, and do
+not put the hero card above the table.
+
 ## Claim page extras (`/claims/{slug}`)
 
 - **Superseded banner.** When `krab claim edit` (or `claim post
@@ -445,7 +469,7 @@ Everything the CLI writes about a Battle is visible on its page:
   the first published body. If a README override was saved, a
   collapsed `Full report (revised)` disclosure shows that README.
   Verifications, votes, and comments stay on the same Claim.
-- **Reader votes.** Below the hero stats, ▲ / ▼ buttons with the
+- **Reader votes.** In the Votes and cost card below the Summary, ▲ / ▼ buttons with the
   current up / down counts (`[data-claim-votes]`). Counts are visible
   to everyone; clicking requires a signed-in reader (signed-out clicks
   go to `/login` and a "Sign in to vote" hint shows). Voting the same

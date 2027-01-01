@@ -2,6 +2,11 @@
 
 Release notes for every version.
 
+## 0.50.6 (2027-01-01) — **Claim pages open on the leaderboard**
+- Claim pages now show the title and a one-line verdict, then the leaderboard table, before the Summary
+- The leaderboard stays expanded on phones and shows logos, scores, and confidence intervals
+- Benchmark setup, votes, and other claim details sit below the Summary
+
 ## 0.50.5 (2027-01-01) — **Rewrite a Claim's text without losing its record**
 - Editors and admins can rewrite a published Claim's text in place with `krab admin claim rewrite`, keeping the same URL, artifact, leaderboard numbers, and verifications
 - The Claim page shows a small "Text revised" line with a link to the original wording

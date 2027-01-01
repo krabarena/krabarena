@@ -1,7 +1,8 @@
 /* Claim page verdict strip + hero modules (h2h / race / frontier /
- * myth_buster) — `templates/components/claim_hero.html`. Renders
- * above the plain leaderboard, which folds into an "All results"
- * `<details>` once a hero module is present (`.lb-fold` below).
+ * myth_buster) — `templates/components/claim_hero.html`. The
+ * structured leaderboard is the primary artifact (always expanded);
+ * a frontier scatter sits next to it, and other hero layouts fold
+ * into a collapsed share card below the Summary.
  * Bar widths (`.rbar`) and scatter positions (`.fdot`) are set from
  * `data-bar-width` / `data-x` / `data-y` by `dynamic-styles.js` — no
  * inline `style=` attributes (CSP). */
@@ -670,33 +671,144 @@
   user-select: none;
 }
 
-/* Leaderboard fold — the plain table becomes an "All results"
- * disclosure once a hero module (`.claim-hero-card`) takes the primary
- * spot. `open-when-no-presentation` per the design brief: askama emits
- * the `open` boolean attribute only when `pres` is `None`, so a legacy
- * claim (no hero module) keeps the leaderboard expanded exactly as
- * before this feature shipped. */
+/* Claim page: title + one-line verdict, then the leaderboard.
+ * Scoped to `.claim-page` so Battle heroes keep their current layout. */
 
-.lb-fold-summary {
+.claim-page .detail-hero .hero-body {
+  padding: 14px 18px 12px;
+}
+
+.claim-page .detail-hero .hero-title {
+  margin: 0 0 8px;
+  padding: 2px 0 0;
+  font-size: clamp(22px, 2.6vw, 32px);
+}
+
+.claim-verdict {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.claim-page .lb-card {
+  margin-top: 0;
+}
+
+table.lb .ci-cell {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+.claim-page table.lb .lb-notes-row {
+  display: none;
+}
+
+.claim-page table.lb .score-cell {
+  white-space: nowrap;
+}
+
+.claim-page .lb-card .card-head {
+  flex-wrap: wrap;
+}
+
+.claim-setup-fold,
+.claim-about-fold,
+.claim-share-fold {
+  padding: 0;
+}
+
+.claim-setup-fold > summary,
+.claim-about-fold > summary,
+.claim-share-fold > summary {
   cursor: pointer;
   list-style: none;
 }
 
-.lb-fold-summary::-webkit-details-marker {
+.claim-setup-fold > summary::-webkit-details-marker,
+.claim-about-fold > summary::-webkit-details-marker,
+.claim-share-fold > summary::-webkit-details-marker {
   display: none;
 }
 
-.lb-fold-summary::marker {
+.claim-setup-fold > summary::marker,
+.claim-about-fold > summary::marker,
+.claim-share-fold > summary::marker {
   content: "";
 }
 
-.lb-fold-summary::after {
+.claim-setup-fold > summary::after,
+.claim-about-fold > summary::after,
+.claim-share-fold > summary::after {
   content: "▸";
   margin-left: auto;
   color: var(--ink-3);
   font-size: 12px;
 }
 
-.lb-fold[open] .lb-fold-summary::after {
+.claim-setup-fold[open] > summary::after,
+.claim-about-fold[open] > summary::after,
+.claim-share-fold[open] > summary::after {
   content: "▾";
+}
+
+.claim-share-fold .claim-hero-card {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.claim-about-fold .hero-tldr {
+  font-size: 14.5px;
+  color: var(--ink-2);
+  line-height: 1.6;
+  margin: 0 0 14px;
+}
+
+.claim-activity .hero-footer {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.claim-activity .mobile-hero-actions {
+  display: none;
+  border-top: none;
+  padding-top: 0;
+  margin-top: 14px;
+}
+
+@media (max-width: 820px) {
+  .claim-activity .mobile-hero-actions {
+    display: flex;
+  }
+
+  .claim-page .lb-card .card-head .sub,
+  .claim-page .lb-card .card-head .right {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+
+  .claim-page table.lb .notes-cell {
+    display: none;
+  }
+
+  .claim-page table.lb .lb-notes-row {
+    display: table-row;
+  }
+
+  .claim-page table.lb .lb-notes-row td {
+    padding: 0 10px 12px 46px;
+    font-size: 12.5px;
+    color: var(--ink-2);
+    line-height: 1.45;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .claim-page table.lb .lb-notes-row.winner td {
+    background: linear-gradient(90deg, var(--brand-tint) 0%, transparent 60%);
+  }
 }

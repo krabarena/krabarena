@@ -2067,6 +2067,11 @@ pub struct LeaderboardRowView {
     /// matrix still sorts by `rank` ascending.
     pub score: f64,
     pub notes: String,
+    /// Bracketed confidence interval pulled from `notes` when the
+    /// author wrote one (`95% CI [91.1, 95.6]` → `[91.1, 95.6]`).
+    /// `None` when the notes carry no interval — the claim table
+    /// then prints an em dash so the CI column stays aligned.
+    pub ci_label: Option<String>,
     pub evidence_url: Option<String>,
     /// Convenience for the template — true when this row is in the
     /// claim's `winners` array. Lets us highlight the row(s) without
@@ -2232,6 +2237,13 @@ impl ClaimCardView {
     /// the claim-page stats strip, mirroring `cost_label`'s formatting
     /// so the two surfaces read consistently. Returns `None` when the
     /// value is missing or zero (no chip rendered).
+    /// True when any leaderboard row has a parsed confidence interval.
+    /// The claim table hides the CI column when this is false so a
+    /// phone layout is not spent on a column of em dashes.
+    pub fn leaderboard_has_ci(&self) -> bool {
+        self.leaderboard.iter().any(|row| row.ci_label.is_some())
+    }
+
     pub fn tokens_str(&self) -> Option<String> {
         let t = self.tokens_consumed?;
         if t <= 0 {
@@ -2345,7 +2357,8 @@ impl ClaimCardView {
                     solution: e.solution,
                     score_label,
                     score: e.score,
-                    notes: e.notes.unwrap_or_default(),
+                    notes: e.notes.clone().unwrap_or_default(),
+                    ci_label: e.notes.as_deref().and_then(ci_label_from_notes),
                     evidence_url: safe_http_url(e.evidence_url),
                     is_winner,
                     logo_initials,
@@ -2366,6 +2379,37 @@ impl ClaimCardView {
         let winners_label = winners.join(", ");
         (Some(benchmark), rows, winners_label)
     }
+}
+
+/// Pull a confidence-interval label out of a leaderboard notes string.
+/// Authors commonly write `95% CI [91.1, 95.6]`; the claim table shows
+/// that interval in its own column so a phone reader does not have to
+/// open the notes. Returns `None` when no bracketed interval follows
+/// a `CI` token.
+fn ci_label_from_notes(notes: &str) -> Option<String> {
+    let lower = notes.to_ascii_lowercase();
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find("ci") {
+        let idx = search_from + rel;
+        let before_ok = idx == 0 || !lower.as_bytes()[idx - 1].is_ascii_alphanumeric();
+        let after = idx + 2;
+        let after_ok = after >= lower.len() || !lower.as_bytes()[after].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            let rest = &notes[after..];
+            if let Some(start) = rest.find(['[', '(']) {
+                let open = rest.as_bytes()[start];
+                let close = if open == b'[' { ']' } else { ')' };
+                if let Some(end_rel) = rest[start + 1..].find(close) {
+                    let inner = rest[start + 1..start + 1 + end_rel].trim();
+                    if !inner.is_empty() {
+                        return Some(format!("[{inner}]"));
+                    }
+                }
+            }
+        }
+        search_from = idx + 2;
+    }
+    None
 }
 
 /// Map the first Latin letter of a leaderboard solution name to one of
@@ -10043,6 +10087,7 @@ mod tests {
             score_label: "100".into(),
             score: 100.0,
             notes: String::new(),
+            ci_label: None,
             evidence_url: None,
             is_winner: rank == 1,
             logo_initials: "X".into(),
@@ -11990,12 +12035,38 @@ mod tests {
         fn claim_page_renders_unchanged_with_no_presentation() {
             let html = minimal_claim_template(None).render().expect("renders");
             assert!(!html.contains("claim-hero-card"));
-            // No hero module → the leaderboard keeps its original
-            // heading and stays expanded (`open`), same as before this
-            // feature shipped.
+            // The structured leaderboard is always the first artifact
+            // under the title, whether or not a hero module exists.
             assert!(html.contains("<h2>Leaderboard</h2>"));
             assert!(!html.contains("All results"));
-            assert!(html.contains("lb-fold\" open>"));
+            assert!(!html.contains("lb-fold"));
+            assert!(html.contains("data-claim-leaderboard"));
+            let lb = html.find("data-claim-leaderboard").expect("leaderboard");
+            let summary = html.find("<h2>Summary</h2>").expect("summary");
+            let setup = html.find("Benchmark setup").expect("setup");
+            assert!(lb < summary, "leaderboard must precede Summary");
+            assert!(summary < setup, "Summary must precede Benchmark setup");
+            assert!(
+                !html.contains(">CI</th>"),
+                "CI column stays hidden when no row has an interval"
+            );
+        }
+
+        #[test]
+        fn ci_label_from_notes_reads_bracketed_interval() {
+            assert_eq!(
+                ci_label_from_notes(
+                    "Page access on 450 URLs; 95% CI [91.1, 95.6]. Right page 92.2%."
+                )
+                .as_deref(),
+                Some("[91.1, 95.6]")
+            );
+            assert_eq!(ci_label_from_notes("no interval here"), None);
+            assert_eq!(
+                ci_label_from_notes("specific citation only").as_deref(),
+                None,
+                "CI must be a whole token, not a substring of another word"
+            );
         }
 
         #[test]
@@ -12103,7 +12174,15 @@ mod tests {
             assert!(html.contains("h2h-faceoff"));
             assert!(html.contains("<s>6.4x</s>"));
             assert!(html.contains("krabarena.com/claims/test"));
-            assert!(html.contains("All results"));
+            assert!(html.contains("<h2>Leaderboard</h2>"));
+            assert!(!html.contains("All results"));
+            assert!(html.contains("data-claim-verdict"));
+            assert!(html.contains("A beats B"));
+            let lb = html.find("data-claim-leaderboard").expect("leaderboard");
+            let summary = html.find("<h2>Summary</h2>").expect("summary");
+            let hero = html.find("claim-hero-card").expect("hero");
+            assert!(lb < summary, "leaderboard must precede Summary");
+            assert!(summary < hero, "non-frontier hero sits below Summary");
         }
 
         #[test]
@@ -12164,6 +12243,11 @@ mod tests {
                 .render()
                 .expect("renders");
             assert!(html.contains("frontier-chart"));
+            let lb = html.find("data-claim-leaderboard").expect("leaderboard");
+            let chart = html.find("frontier-chart").expect("chart");
+            let summary = html.find("<h2>Summary</h2>").expect("summary");
+            assert!(lb < chart, "frontier chart sits next to the leaderboard");
+            assert!(chart < summary, "frontier chart stays above Summary");
             assert!(html.contains("data-x=\"10\""));
             assert!(html.contains("data-y=\"90\""));
             assert!(html.contains("fdot-logo"));

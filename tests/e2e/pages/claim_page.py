@@ -44,6 +44,11 @@ class ClaimPage(LoadableComponent):
         return self.page.locator('.hero-stats[aria-label="Claim stats"]')
 
     @property
+    def leaderboard(self):
+        """Structured leaderboard card; absent on legacy Claims."""
+        return self.page.locator("[data-claim-leaderboard]")
+
+    @property
     def body(self):
         return self.page.locator(".markdown-body").first
 
@@ -101,6 +106,9 @@ class ClaimPage(LoadableComponent):
         self._expect_page_health()
         expect(self.root).to_be_visible()
         expect(self.title).to_be_visible()
+        if self.leaderboard.count() > 0:
+            expect(self.leaderboard).to_be_visible()
+            expect(self.leaderboard.locator("table.lb")).to_be_visible()
         expect(self.verification_status).to_be_visible()
         expect(self.stats).to_be_visible()
         expect(self.body).to_be_visible()

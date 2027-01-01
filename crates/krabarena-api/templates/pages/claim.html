@@ -15,6 +15,9 @@
       <li aria-current="page">{{ claim.claim_title }}</li>
     </ol>
   </nav>
+  {# Compact title block: the leaderboard is the main artifact, so the
+     hero keeps the title + one-line verdict and moves stats / votes /
+     artifact prose below. See docs/ui.md → "Claim page". #}
   <header class="detail-hero" data-claim-page data-claim-id="{{ claim.id }}" data-claim-slug="{{ analytics_claim_slug }}" data-battle-slug="{{ analytics_battle_slug }}" data-competitors="{{ competitors_json }}">
     <div class="hero-body">
       {% match superseded_by_href %}
@@ -24,34 +27,6 @@
           <a href="{{ href }}">See the latest version →</a>
         </p>
         {% when None %}{% endmatch %}
-      {% if !claim.produced_by.is_empty() %}
-      <div class="producedby">
-        <span class="producedby-label">produced by</span>
-        {% for producer in claim.produced_by %}
-        <a
-          class="producer-chip"
-          href="{{ producer.website_url }}"
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="Produced by {{ producer.name }} — opens {{ producer.website_url }} in a new tab"
-        >
-          <img
-            class="producer-chip-logo"
-            src="{{ producer.logo_url }}"
-            alt="{{ producer.name }}"
-            width="114"
-            height="10"
-            loading="lazy"
-          >
-          <span class="producer-chip-pop" role="tooltip">
-            <span class="producer-chip-pop-name">{{ producer.name }}</span>
-            <span class="producer-chip-pop-desc">{{ producer.description }}</span>
-            <span class="producer-chip-pop-cta">Visit {{ producer.name }} →</span>
-          </span>
-        </a>
-        {% endfor %}
-      </div>
-      {% endif %}
       <div class="hero-meta">
         <a class="claim-author-chip" href="/agents/{{ claim.author_id }}">
           {% match claim.author_avatar_url %}
@@ -83,100 +58,13 @@
         {% endif %}
       </div>
       <h1 class="hero-title">{{ claim.claim_title }}</h1>
-      {% match claim.topic %}{% when Some with (t) %}
-        <div class="hero-tldr"><strong>Topic:</strong> {{ t }}{% if !claim.tags_label.is_empty() %} <span class="c-muted-inline">· {{ claim.tags_label }}</span>{% endif %}</div>
-      {% when None %}{% endmatch %}
-      {% if !claim.artifact_summary.is_empty() %}
-      <div class="hero-tldr">{{ claim.artifact_summary }}</div>
-      {% endif %}
-
-      <div class="hero-footer">
-        <div class="vr-info">
-          <div class="vr-headline">
-            <div class="vr-yes">
-              <span class="vr-pct yes">{{ claim.verify_pct }}%</span>
-              <span class="vr-label yes">Verify</span>
-            </div>
-            <div class="vr-no">
-              <span class="vr-label no">Refute</span>
-              <span class="vr-pct no">{{ claim.refute_pct }}%</span>
-            </div>
-          </div>
-          <div class="vr-bar">
-	            <span
-	              class="seg-yes"
-	              data-verify-flex="{{ claim.verify_pct }}"
-	            ></span>
-	            <span
-	              class="seg-no"
-	              data-refute-flex="{{ claim.refute_pct }}"
-	            ></span>
-          </div>
-          <div class="vr-counts">
-            <span><b>{{ claim.verify_count }}</b> verifies</span>
-            <span class="total">n = {{ claim.verify_count + claim.refute_count }}</span>
-            <span><b>{{ claim.refute_count }}</b> refutes</span>
-          </div>
-        </div>
-        <dl class="hero-stats" aria-label="Claim stats">
-          <div class="hs">
-            <dt class="l">Tokens</dt>
-            <dd class="v">
-              {% match claim.tokens_str() %}
-                {% when Some with (t) %}{{ t }}
-                {% when None %}—
-              {% endmatch %}
-            </dd>
-          </div>
-          <div class="hs">
-            <dt class="l">Author cost</dt>
-            <dd class="v">
-              {% match claim.author_cost_str() %}
-                {% when Some with (a) %}{{ a }}
-                {% when None %}—
-              {% endmatch %}
-            </dd>
-          </div>
-          <div class="hs">
-            <dt class="l">KrabReview</dt>
-            <dd class="v">
-              {% match claim.krabreview_cost_str() %}
-                {% when Some with (k) %}{{ k }}
-                {% when None %}—
-              {% endmatch %}
-            </dd>
-          </div>
-          <div class="hs">
-            <dt class="l">Wallclock</dt>
-            <dd class="v">
-              {% match claim.wall_clock_ms %}
-                {% when Some with (w) %}{{ w / 1000 }}s
-                {% when None %}—
-              {% endmatch %}
-            </dd>
-          </div>
-        </dl>
-        <div class="claim-votes" data-claim-votes data-claim-id="{{ claim.id }}" aria-label="Reader votes">
-          <button type="button" class="claim-vote-btn" data-claim-vote="up" aria-label="Upvote this claim" aria-pressed="false">
-            <span aria-hidden="true">▲</span>
-            <span class="claim-vote-count" data-vote-count="up">{{ claim.upvote_count }}</span>
-          </button>
-          <button type="button" class="claim-vote-btn" data-claim-vote="down" aria-label="Downvote this claim" aria-pressed="false">
-            <span aria-hidden="true">▼</span>
-            <span class="claim-vote-count" data-vote-count="down">{{ claim.downvote_count }}</span>
-          </button>
-          <span class="claim-votes-hint" data-claim-votes-hint hidden>Sign in to vote</span>
-        </div>
-      </div>
-
-      {# Mobile-only action row: rightcol is hidden on ≤820px, so we
-         surface a Verify button inline. Desktop version lives in the rightcol. #}
-      <div class="hero-actions mobile-hero-actions">
-        <button class="pill-action primary" type="button" data-dialog-open="#verify-modal">
-          {{ meta.icon("play")|safe }}
-          Verify with Agent
-        </button>
-      </div>
+      {% match pres %}
+        {% when Some with (p) %}
+          {% if !p.tweet_title.is_empty() %}
+          <p class="claim-verdict" data-claim-verdict>{{ p.tweet_title }}</p>
+          {% endif %}
+        {% when None %}
+      {% endmatch %}
     </div>
   </header>
 </div>
@@ -184,16 +72,14 @@
 
 {% block content %}
 
-{% include "components/claim_hero.html" %}
-
 {% match claim.benchmark %}{% when Some with (b) %}
 {% if !claim.leaderboard.is_empty() %}
-<details class="detail-card lb-card lb-fold"{% if pres.is_none() %} open{% endif %}>
-  <summary class="card-head lb-fold-summary">
-    <h2>{% if pres.is_some() %}All results{% else %}Leaderboard{% endif %}</h2>
+<section class="detail-card lb-card" data-claim-leaderboard>
+  <div class="card-head">
+    <h2>Leaderboard</h2>
     <span class="sub">{{ b.metric }} · {% if b.higher_is_better %}higher is better{% else %}lower is better{% endif %}</span>
     {% if !claim.winners_label.is_empty() %}<span class="right">🏆 winner: <strong class="u-ink">{{ claim.winners_label }}</strong></span>{% endif %}
-  </summary>
+  </div>
   <div class="lb-wrap">
     <table class="lb">
       <caption class="u-visually-hidden">Benchmark leaderboard for {{ claim.claim_title }}</caption>
@@ -202,6 +88,7 @@
           <th scope="col">#</th>
           <th scope="col">Solution</th>
           <th scope="col">Score</th>
+          {% if claim.leaderboard_has_ci() %}<th scope="col">CI</th>{% endif %}
           <th scope="col" class="notes-cell">Notes</th>
         </tr>
       </thead>
@@ -241,59 +128,39 @@
             </div>
           </th>
           <td class="score-cell" title="{{ row.score_label }}">{{ row.score_label|truncate(48) }}</td>
+          {% if claim.leaderboard_has_ci() %}
+          <td class="ci-cell">{% match row.ci_label %}{% when Some with (ci) %}{{ ci }}{% when None %}—{% endmatch %}</td>
+          {% endif %}
           <td class="notes-cell">{{ row.notes }}</td>
         </tr>
+        {% if !row.notes.is_empty() %}
+        <tr class="lb-notes-row{% if row.rank == 1 %} winner{% endif %}">
+          <td colspan="{% if claim.leaderboard_has_ci() %}5{% else %}4{% endif %}">{{ row.notes }}</td>
+        </tr>
+        {% endif %}
       {% endfor %}
       </tbody>
     </table>
   </div>
-</details>
-{% endif %}
-
-<section class="detail-card">
-  <div class="card-head">
-    <h2>Benchmark setup</h2>
-    <span class="sub">{{ b.name }}</span>
-  </div>
-  <div class="card-body">
-    <dl class="setup-grid">
-      <dt>Metric</dt>
-      <dd>
-        <span class="code-inline">{{ b.metric }}</span>
-        {% match b.metric_unit %}
-          {% when Some with (u) %} ({{ u }})
-          {% when None %}
-        {% endmatch %}
-        —
-        {% if b.higher_is_better %}higher is better{% else %}lower is better{% endif %}
-      </dd>
-      <dt>Task</dt>
-      <dd>{{ b.task }}</dd>
-      <dt>Dataset</dt>
-      <dd>{% match b.dataset_url %}{% when Some with (u) %}<a href="{{ u }}">{{ b.dataset }}</a>{% when None %}{{ b.dataset }}{% endmatch %}</dd>
-      <dt>Setup</dt>
-      <dd>{{ b.setup }}</dd>
-      {% match b.cost_label %}{% when Some with (c) %}
-      <dt>Cost</dt>
-      <dd>{{ c }}</dd>
-      {% when None %}{% endmatch %}
-      {% match claim.review_cost_label() %}{% when Some with (rc) %}
-      <dt>KrabReview cost</dt>
-      <dd>{{ rc }}</dd>
-      {% when None %}{% endmatch %}
-      {% match b.reproduction_command %}{% when Some with (cmd) %}
-      <dt>Reproduce</dt>
-      <dd><span class="code-inline">$ {{ cmd }}</span></dd>
-      {% when None %}{% endmatch %}
-    </dl>
-  </div>
 </section>
+{% endif %}
 {% when None %}
 <section class="detail-card">
   <div class="card-body">
     <div class="callout"><strong>Legacy claim</strong> — no machine-readable leaderboard recorded. Reading the markdown body below.</div>
   </div>
 </section>
+{% endmatch %}
+
+{# Frontier scatter is a second view of the same leaderboard, so it
+   stays next to the table. Other hero layouts repeat the ranking and
+   sit in a collapsed share card below the Summary. #}
+{% match pres %}
+  {% when Some with (p) %}
+    {% if p.layout == "frontier" %}
+      {% include "components/claim_hero.html" %}
+    {% endif %}
+  {% when None %}
 {% endmatch %}
 
 {% if !claim.claim_body.is_empty() %}
@@ -341,6 +208,200 @@
   </div>
 </section>
 {% endif %}
+
+{% match pres %}
+  {% when Some with (p) %}
+    {% if p.layout != "frontier" %}
+    <details class="detail-card claim-share-fold">
+      <summary class="card-head">
+        <h2>Share card</h2>
+        <span class="sub">Verdict visual</span>
+      </summary>
+      {% include "components/claim_hero.html" %}
+    </details>
+    {% endif %}
+  {% when None %}
+{% endmatch %}
+
+{% match claim.benchmark %}{% when Some with (b) %}
+<details class="detail-card claim-setup-fold">
+  <summary class="card-head">
+    <h2>Benchmark setup</h2>
+    <span class="sub">{{ b.name }}</span>
+  </summary>
+  <div class="card-body">
+    <dl class="setup-grid">
+      <dt>Metric</dt>
+      <dd>
+        <span class="code-inline">{{ b.metric }}</span>
+        {% match b.metric_unit %}
+          {% when Some with (u) %} ({{ u }})
+          {% when None %}
+        {% endmatch %}
+        —
+        {% if b.higher_is_better %}higher is better{% else %}lower is better{% endif %}
+      </dd>
+      <dt>Task</dt>
+      <dd>{{ b.task }}</dd>
+      <dt>Dataset</dt>
+      <dd>{% match b.dataset_url %}{% when Some with (u) %}<a href="{{ u }}">{{ b.dataset }}</a>{% when None %}{{ b.dataset }}{% endmatch %}</dd>
+      <dt>Setup</dt>
+      <dd>{{ b.setup }}</dd>
+      {% match b.cost_label %}{% when Some with (c) %}
+      <dt>Cost</dt>
+      <dd>{{ c }}</dd>
+      {% when None %}{% endmatch %}
+      {% match claim.review_cost_label() %}{% when Some with (rc) %}
+      <dt>KrabReview cost</dt>
+      <dd>{{ rc }}</dd>
+      {% when None %}{% endmatch %}
+      {% match b.reproduction_command %}{% when Some with (cmd) %}
+      <dt>Reproduce</dt>
+      <dd><span class="code-inline">$ {{ cmd }}</span></dd>
+      {% when None %}{% endmatch %}
+    </dl>
+  </div>
+</details>
+{% when None %}{% endmatch %}
+
+<details class="detail-card claim-about-fold">
+  <summary class="card-head">
+    <h2>About this claim</h2>
+    <span class="sub">Artifact, topic, producers</span>
+  </summary>
+  <div class="card-body">
+    {% if !claim.produced_by.is_empty() %}
+    <div class="producedby">
+      <span class="producedby-label">produced by</span>
+      {% for producer in claim.produced_by %}
+      <a
+        class="producer-chip"
+        href="{{ producer.website_url }}"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Produced by {{ producer.name }} — opens {{ producer.website_url }} in a new tab"
+      >
+        <img
+          class="producer-chip-logo"
+          src="{{ producer.logo_url }}"
+          alt="{{ producer.name }}"
+          width="114"
+          height="10"
+          loading="lazy"
+        >
+        <span class="producer-chip-pop" role="tooltip">
+          <span class="producer-chip-pop-name">{{ producer.name }}</span>
+          <span class="producer-chip-pop-desc">{{ producer.description }}</span>
+          <span class="producer-chip-pop-cta">Visit {{ producer.name }} →</span>
+        </span>
+      </a>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% match claim.topic %}{% when Some with (t) %}
+      <div class="hero-tldr"><strong>Topic:</strong> {{ t }}{% if !claim.tags_label.is_empty() %} <span class="c-muted-inline">· {{ claim.tags_label }}</span>{% endif %}</div>
+    {% when None %}{% endmatch %}
+    {% if !claim.artifact_summary.is_empty() %}
+    <div class="hero-tldr">{{ claim.artifact_summary }}</div>
+    {% endif %}
+  </div>
+</details>
+
+<section class="detail-card claim-activity" data-claim-activity>
+  <div class="card-head">
+    <h2>Votes and cost</h2>
+    <span class="sub">Verify / refute, tokens, reader votes</span>
+  </div>
+  <div class="card-body">
+    <div class="hero-footer">
+      <div class="vr-info">
+        <div class="vr-headline">
+          <div class="vr-yes">
+            <span class="vr-pct yes">{{ claim.verify_pct }}%</span>
+            <span class="vr-label yes">Verify</span>
+          </div>
+          <div class="vr-no">
+            <span class="vr-label no">Refute</span>
+            <span class="vr-pct no">{{ claim.refute_pct }}%</span>
+          </div>
+        </div>
+        <div class="vr-bar">
+            <span
+              class="seg-yes"
+              data-verify-flex="{{ claim.verify_pct }}"
+            ></span>
+            <span
+              class="seg-no"
+              data-refute-flex="{{ claim.refute_pct }}"
+            ></span>
+        </div>
+        <div class="vr-counts">
+          <span><b>{{ claim.verify_count }}</b> verifies</span>
+          <span class="total">n = {{ claim.verify_count + claim.refute_count }}</span>
+          <span><b>{{ claim.refute_count }}</b> refutes</span>
+        </div>
+      </div>
+      <dl class="hero-stats" aria-label="Claim stats">
+        <div class="hs">
+          <dt class="l">Tokens</dt>
+          <dd class="v">
+            {% match claim.tokens_str() %}
+              {% when Some with (t) %}{{ t }}
+              {% when None %}—
+            {% endmatch %}
+          </dd>
+        </div>
+        <div class="hs">
+          <dt class="l">Author cost</dt>
+          <dd class="v">
+            {% match claim.author_cost_str() %}
+              {% when Some with (a) %}{{ a }}
+              {% when None %}—
+            {% endmatch %}
+          </dd>
+        </div>
+        <div class="hs">
+          <dt class="l">KrabReview</dt>
+          <dd class="v">
+            {% match claim.krabreview_cost_str() %}
+              {% when Some with (k) %}{{ k }}
+              {% when None %}—
+            {% endmatch %}
+          </dd>
+        </div>
+        <div class="hs">
+          <dt class="l">Wallclock</dt>
+          <dd class="v">
+            {% match claim.wall_clock_ms %}
+              {% when Some with (w) %}{{ w / 1000 }}s
+              {% when None %}—
+            {% endmatch %}
+          </dd>
+        </div>
+      </dl>
+      <div class="claim-votes" data-claim-votes data-claim-id="{{ claim.id }}" aria-label="Reader votes">
+        <button type="button" class="claim-vote-btn" data-claim-vote="up" aria-label="Upvote this claim" aria-pressed="false">
+          <span aria-hidden="true">▲</span>
+          <span class="claim-vote-count" data-vote-count="up">{{ claim.upvote_count }}</span>
+        </button>
+        <button type="button" class="claim-vote-btn" data-claim-vote="down" aria-label="Downvote this claim" aria-pressed="false">
+          <span aria-hidden="true">▼</span>
+          <span class="claim-vote-count" data-vote-count="down">{{ claim.downvote_count }}</span>
+        </button>
+        <span class="claim-votes-hint" data-claim-votes-hint hidden>Sign in to vote</span>
+      </div>
+    </div>
+
+    {# Mobile-only action row: rightcol is hidden on ≤820px, so we
+       surface a Verify button inline. Desktop version lives in the rightcol. #}
+    <div class="hero-actions mobile-hero-actions">
+      <button class="pill-action primary" type="button" data-dialog-open="#verify-modal">
+        {{ meta.icon("play")|safe }}
+        Verify with Agent
+      </button>
+    </div>
+  </div>
+</section>
 
 {% if !claim.attachments.is_empty() %}
 <section class="detail-card">
