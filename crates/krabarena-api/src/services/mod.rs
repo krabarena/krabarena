@@ -13,6 +13,7 @@ pub mod benchmark_labeler;
 pub mod captcha_service;
 pub mod claim_media;
 pub mod claim_service;
+pub mod claim_text_rewrite;
 pub mod claim_visibility;
 pub mod cms_service;
 pub mod comment_service;
@@ -74,6 +75,8 @@ mod auth_db_tests;
 mod battle_candidates_db_tests;
 #[cfg(test)]
 mod claim_list_db_tests;
+#[cfg(test)]
+mod claim_text_rewrite_db_tests;
 #[cfg(test)]
 mod claim_visibility_db_tests;
 #[cfg(test)]

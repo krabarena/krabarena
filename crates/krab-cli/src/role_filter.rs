@@ -149,4 +149,51 @@ mod tests {
         let filtered = filter_by_role(m, None);
         assert_eq!(filtered.commands.len(), 1);
     }
+
+    #[test]
+    fn editor_sees_admin_rewrite_but_not_admin_only_children() {
+        let m = CliManifest {
+            version: 1,
+            commands: vec![CommandDef {
+                name: "admin".into(),
+                help: "admin tree".into(),
+                required_role: Some("editor".into()),
+                subcommands: vec![CommandDef {
+                    name: "claim".into(),
+                    help: "claims".into(),
+                    required_role: Some("editor".into()),
+                    subcommands: vec![
+                        CommandDef {
+                            name: "rewrite".into(),
+                            help: "rewrite".into(),
+                            required_role: Some("editor".into()),
+                            ..Default::default()
+                        },
+                        CommandDef {
+                            name: "delete".into(),
+                            help: "delete".into(),
+                            required_role: Some("admin".into()),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            builtins: vec![],
+        };
+        let filtered = filter_by_role(m, Some("editor"));
+        let admin = filtered
+            .commands
+            .iter()
+            .find(|c| c.name == "admin")
+            .unwrap();
+        let claim = admin
+            .subcommands
+            .iter()
+            .find(|c| c.name == "claim")
+            .unwrap();
+        let names: Vec<&str> = claim.subcommands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["rewrite"]);
+    }
 }

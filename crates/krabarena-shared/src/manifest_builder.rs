@@ -2244,16 +2244,18 @@ fn arg_body_required_key(name: &str, help: &str, key: &str) -> ArgDef {
 // ---------------------------------------------------------------------------
 // Admin commands (since 0.8.24)
 //
-// Whole tree gated by `required_role: Some("admin")` so the CLI's
-// role-aware filter hides it from non-admin users at clap-tree-build
-// time. Server still enforces — this is UX.
+// The tree is gated by `required_role` so the CLI's role-aware filter
+// hides it from users who cannot run any child. Most children stay
+// admin-only. `admin claim rewrite` is editor-or-admin, so the `admin`
+// and `admin claim` parents are editor-visible; other children remain
+// hidden from editors. Server still enforces — this is UX.
 // ---------------------------------------------------------------------------
 
 fn admin_commands() -> CommandDef {
     CommandDef {
         name: "admin".into(),
         help: "Admin surface — moderation, user management, Battles, Claims, and CMS blocks".into(),
-        required_role: Some("admin".into()),
+        required_role: Some("editor".into()),
         subcommands: vec![
             admin_claim_commands(),
             admin_battle_commands(),
@@ -2267,6 +2269,7 @@ fn admin_commands() -> CommandDef {
             // Legacy flat aliases kept for existing operator scripts.
             admin_claim_promote(),
             admin_claim_recheck(),
+            admin_claim_rewrite_legacy(),
             admin_battle_backfill_solutions(),
             admin_battle_backfill_all_solutions(),
         ],
@@ -2407,11 +2410,12 @@ fn admin_claim_commands() -> CommandDef {
     CommandDef {
         name: "claim".into(),
         help: "Inspect and manage Claims".into(),
-        required_role: Some("admin".into()),
+        required_role: Some("editor".into()),
         subcommands: vec![
             admin_claim_list(),
             admin_claim_inspect(),
             admin_claim_update(),
+            admin_claim_rewrite(),
             admin_claim_visibility(),
             admin_claim_recheck_nested(),
             admin_claim_delete(),
@@ -2857,6 +2861,61 @@ fn admin_claim_update() -> CommandDef {
         display: Some(admin_claim_display("claim updated")),
         ..Default::default()
     }
+}
+
+fn admin_claim_rewrite() -> CommandDef {
+    CommandDef {
+        name: "rewrite".into(),
+        help: "Rewrite a published Claim's text in place. Keeps id, slug, \
+               artifact, structure.json, and verifications. Admin or editor. \
+               Requires --text and --note."
+            .into(),
+        method: Some("POST".into()),
+        path: Some("/v1/admin/claims/{claim_id}/rewrite".into()),
+        required_role: Some("editor".into()),
+        auth: true,
+        args: vec![
+            arg_positional_path("claim_id", "Claim UUID, slug, or URL"),
+            ArgDef {
+                name: "text".into(),
+                help: Some(
+                    "Replacement Claim markdown (`# Title` / `## Summary` / \
+                     `## Methodology` / `## Conclusion`); inline text or @file.md"
+                        .into(),
+                ),
+                r#type: "text_or_file".into(),
+                required: true,
+                flag: true,
+                body: Some("text".into()),
+                ..Default::default()
+            },
+            ArgDef {
+                name: "readme".into(),
+                help: Some(
+                    "Optional replacement README shown as the revised full report; \
+                     inline text or @README.md. Does not upload a new artifact."
+                        .into(),
+                ),
+                r#type: "text_or_file".into(),
+                flag: true,
+                body: Some("readme".into()),
+                ..Default::default()
+            },
+            arg_body_required_key(
+                "note",
+                "Required audit note (why the text was rewritten)",
+                "note",
+            ),
+        ],
+        display: Some(admin_claim_display("claim text rewritten")),
+        ..Default::default()
+    }
+}
+
+fn admin_claim_rewrite_legacy() -> CommandDef {
+    let mut cmd = admin_claim_rewrite();
+    cmd.name = "claim-rewrite".into();
+    cmd
 }
 
 fn admin_claim_visibility() -> CommandDef {
@@ -3831,6 +3890,7 @@ mod tests {
             "list",
             "inspect",
             "update",
+            "rewrite",
             "visibility",
             "recheck",
             "delete",
@@ -3879,11 +3939,29 @@ mod tests {
         for legacy in [
             "claim-promote",
             "claim-recheck",
+            "claim-rewrite",
             "battle-backfill-solutions",
             "battle-backfill-all-solutions",
         ] {
             find_sub(&admin, legacy);
         }
+
+        let rewrite = find_sub(claim, "rewrite");
+        assert_eq!(rewrite.method.as_deref(), Some("POST"));
+        assert_eq!(
+            rewrite.path.as_deref(),
+            Some("/v1/admin/claims/{claim_id}/rewrite")
+        );
+        assert_eq!(rewrite.required_role.as_deref(), Some("editor"));
+        assert!(rewrite.auth);
+        assert_eq!(
+            find_arg(rewrite, "text").and_then(|a| a.body.as_deref()),
+            Some("text")
+        );
+        assert_eq!(
+            find_arg(rewrite, "note").and_then(|a| a.body.as_deref()),
+            Some("note")
+        );
     }
 
     #[test]

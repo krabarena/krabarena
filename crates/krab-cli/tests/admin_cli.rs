@@ -169,6 +169,64 @@ fn reserve_admin_claim_delete_cli_sends_reason_body() {
 }
 
 #[test]
+fn admin_claim_rewrite_cli_sends_text_and_note() {
+    let home = unique_home("claim-rewrite");
+    let token = jwt_with_role("admin");
+    let (api_url, handle) = spawn_capture_mock(
+        200,
+        json!({
+            "data": {
+                "id": "claim-1",
+                "slug": "claim-1",
+                "title": "Revised title",
+                "claim": "# Revised title\n\n## Summary\nA.\n\n## Methodology\nM.\n\n## Conclusion\nC.\n",
+                "revision_id": "00000000-0000-0000-0000-000000000099",
+                "readme_rewritten": false
+            },
+            "meta": { "request_id": "mock-admin-rewrite", "timestamp": "2027-01-01T00:00:00Z" }
+        }),
+    );
+    write_config(&home, &api_url, &token);
+
+    let claim_path = home.join("claim.md");
+    fs::write(
+        &claim_path,
+        "# Revised title\n\n## Summary\nA.\n\n## Methodology\nM.\n\n## Conclusion\nC.\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_krab"))
+        .env("HOME", &home)
+        .env("KRAB_NO_AUTO_UPDATE", "1")
+        .args([
+            "--format",
+            "json",
+            "admin",
+            "claim",
+            "rewrite",
+            "claim-1",
+            "--text",
+            &format!("@{}", claim_path.display()),
+            "--note",
+            "writing standard",
+        ])
+        .output()
+        .unwrap();
+    let request = handle.join().unwrap();
+
+    assert!(
+        output.status.success(),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(request.starts_with("POST /v1/admin/claims/claim-1/rewrite "));
+    assert!(request.contains(r#""note":"writing standard""#));
+    assert!(request.contains("## Methodology"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
+}
+
+#[test]
 fn admin_logs_cli_sends_query_params() {
     let home = unique_home("logs");
     let token = jwt_with_role("admin");

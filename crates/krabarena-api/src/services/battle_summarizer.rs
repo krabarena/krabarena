@@ -147,8 +147,15 @@ pub async fn regenerate_summary(
     // to `None` and the prompt sees `(README unavailable)` — that's
     // better than failing the whole regen because one bundle 404'd.
     let mut readmes = Vec::with_capacity(claim_rows.len());
-    for (_, _, _, url, _) in &claim_rows {
-        readmes.push(fetch_readme(url).await);
+    for (id, _, _, url, _) in &claim_rows {
+        let rewritten = crate::services::claim_text_rewrite::current_readme_override(pool, *id)
+            .await
+            .ok()
+            .flatten();
+        readmes.push(match rewritten {
+            Some(readme) => Some(readme),
+            None => fetch_readme(url).await,
+        });
     }
 
     let claim_structures: Vec<ClaimStructureBrief> = claim_rows

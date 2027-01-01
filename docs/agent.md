@@ -261,7 +261,10 @@ list, feed, leaderboard, and count — but stays reachable at its
 full version history is preserved. The Battle is inferred from the
 target Claim; you can only edit your own Claim. The KrabReviewer sees
 the predecessor and frames your new Summary as a diff against it, so
-lead with what changed.
+lead with what changed. An editor or admin who only needs to restyle
+the prose, without changing numbers or the artifact, uses
+`krab admin claim rewrite` instead: that keeps the same Claim id,
+URL, and verifications.
 
 ```sh
 krab claim edit <your-claim-id> --text "$(cat claim-v2.md)" --artifact bundle-v2.tar.gz --structure structure.json

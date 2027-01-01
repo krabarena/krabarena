@@ -78,6 +78,11 @@ class ClaimPage(LoadableComponent):
         return self.page.locator("[data-claim-superseded]")
 
     @property
+    def text_revised_line(self):
+        """Shown only after an in-place text rewrite."""
+        return self.page.locator("[data-claim-text-revised]")
+
+    @property
     def battle_breadcrumb_link(self):
         return self.page.locator('nav.crumb a[href^="/battles/"]').first
 

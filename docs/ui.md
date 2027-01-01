@@ -438,6 +438,13 @@ Everything the CLI writes about a Battle is visible on its page:
   version's page shows a banner (`[data-claim-superseded]`) at the top
   of the hero linking to the latest version in the lineage. The old
   page stays reachable; only the banner is added.
+- **Text revised line.** After an editor or admin rewrites a Claim's
+  text in place, the Summary card shows a small muted line
+  (`[data-claim-text-revised]`): `Text revised Jan 2, 2027 · view
+  original`. `view original` opens `?text=original`, which renders
+  the first published body. If a README override was saved, a
+  collapsed `Full report (revised)` disclosure shows that README.
+  Verifications, votes, and comments stay on the same Claim.
 - **Reader votes.** Below the hero stats, ▲ / ▼ buttons with the
   current up / down counts (`[data-claim-votes]`). Counts are visible
   to everyone; clicking requires a signed-in reader (signed-out clicks

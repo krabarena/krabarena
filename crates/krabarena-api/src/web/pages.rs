@@ -3934,6 +3934,11 @@ struct ClaimTemplate {
     /// followed by its replies oldest first) — see `web::comment_threads`.
     comment_threads: Vec<crate::web::comment_threads::CommentView>,
     superseded_by_href: Option<String>,
+    /// Present after an in-place text rewrite. The page shows a small
+    /// "Text revised … · view original" line; `viewing_original` swaps
+    /// the body to the first published text.
+    text_revision: Option<crate::services::claim_text_rewrite::ClaimTextRevisionView>,
+    viewing_original: bool,
     user_names: std::collections::HashMap<String, String>,
     /// `user_id (string) → avatar URL` for every author touching this
     /// claim (the claim author plus every verifier / refuter /
@@ -4534,6 +4539,8 @@ struct ClaimMdTemplate {
     refutes: Vec<VerificationRow>,
     comment_threads: Vec<crate::web::comment_threads::CommentView>,
     user_names: std::collections::HashMap<String, String>,
+    text_revision: Option<crate::services::claim_text_rewrite::ClaimTextRevisionView>,
+    viewing_original: bool,
 }
 
 #[derive(Template)]
@@ -7990,6 +7997,19 @@ pub async fn claim_detail(
         .unwrap_or_else(|| claim_row.id.to_string());
     let share_url = format!("{}/claims/{}", state.public_base_url, path_seg);
     let canonical_link_url = share_url.clone();
+    let viewing_original = raw_query
+        .as_deref()
+        .is_some_and(|q| q.split('&').any(|pair| pair == "text=original"));
+    let text_revision =
+        crate::services::claim_text_rewrite::load_revision_view(&state.pool, claim_row.id)
+            .await
+            .ok()
+            .flatten();
+    if viewing_original && let Some(rev) = text_revision.as_ref() {
+        claim_view.claim_title = rev.original_title.clone();
+        claim_view.claim_body = rev.original_body.clone();
+        claim_view.claim = rev.original_claim.clone();
+    }
     let share_title = format!("{} — KrabArena Claim", claim_view.claim_title);
 
     // Prefer the claim's review-generated og_summary, fall back to
@@ -8145,6 +8165,8 @@ pub async fn claim_detail(
         verification_timeline,
         comment_threads: comment_threads.clone(),
         superseded_by_href,
+        text_revision: text_revision.clone(),
+        viewing_original,
         user_names: user_names.clone(),
         user_avatars,
         analytics_claim_slug: path_seg.clone(),
@@ -8167,6 +8189,8 @@ pub async fn claim_detail(
         refutes,
         comment_threads,
         user_names,
+        text_revision,
+        viewing_original,
     };
     let resp = render_negotiated(
         &state.public_base_url,
@@ -11952,6 +11976,8 @@ mod tests {
                 verification_timeline: Vec::new(),
                 comment_threads: Vec::new(),
                 superseded_by_href: None,
+                text_revision: None,
+                viewing_original: false,
                 user_names: std::collections::HashMap::new(),
                 user_avatars: std::collections::HashMap::new(),
                 analytics_claim_slug: "demo-claim".into(),

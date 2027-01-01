@@ -1098,7 +1098,7 @@ fn bundle_structure_raw(files: &FileMap) -> Option<String> {
 /// code — the UI renders it verbatim); `## Summary`, `## Methodology`,
 /// `## Conclusion` must each exist with non-empty content. One flag per
 /// missing/empty/malformed item.
-fn check_required_sections(body: &str) -> Vec<ModerationFlag> {
+pub(crate) fn check_required_sections(body: &str) -> Vec<ModerationFlag> {
     let mut flags = Vec::new();
     let lines: Vec<&str> = body.lines().collect();
     let headings = heading_levels(&lines);
@@ -1137,6 +1137,82 @@ fn check_required_sections(body: &str) -> Vec<ModerationFlag> {
     }
 
     flags
+}
+
+/// Required heading order for a rewrite: `# Title`, then `## Summary`,
+/// `## Methodology`, `## Conclusion`, then optional `## References`.
+/// H3 subsections inside those H2s are ignored. Returns a human-readable
+/// error when a required heading is missing or appears out of order.
+pub(crate) fn check_required_section_order(body: &str) -> Option<String> {
+    let lines: Vec<&str> = body.lines().collect();
+    let headings = heading_levels(&lines);
+
+    let mut title_at: Option<usize> = None;
+    let mut positions: [Option<usize>; 4] = [None, None, None, None];
+    const REQUIRED_H2: [&str; 3] = ["Summary", "Methodology", "Conclusion"];
+
+    for (i, heading) in headings.iter().enumerate() {
+        let Some((level, title)) = heading else {
+            continue;
+        };
+        if *level == 1 && title_at.is_none() {
+            title_at = Some(i);
+            continue;
+        }
+        if *level != 2 {
+            continue;
+        }
+        for (slot, name) in REQUIRED_H2.iter().enumerate() {
+            if positions[slot].is_none() && heading_names_section(title, name) {
+                positions[slot] = Some(i);
+            }
+        }
+        if positions[3].is_none() && heading_names_section(title, "References") {
+            positions[3] = Some(i);
+        }
+    }
+
+    let Some(title_at) = title_at else {
+        return Some(
+            "the claim body must open with a level-1 `# Title` line before `## Summary`".into(),
+        );
+    };
+    let Some(summary_at) = positions[0] else {
+        return Some("the claim body must include `## Summary`".into());
+    };
+    let Some(methodology_at) = positions[1] else {
+        return Some("the claim body must include `## Methodology`".into());
+    };
+    let Some(conclusion_at) = positions[2] else {
+        return Some("the claim body must include `## Conclusion`".into());
+    };
+
+    if title_at > summary_at {
+        return Some(
+            "required headings are out of order: `# Title` must come before `## Summary`".into(),
+        );
+    }
+    if summary_at > methodology_at {
+        return Some(
+            "required headings are out of order: `## Summary` must come before `## Methodology`"
+                .into(),
+        );
+    }
+    if methodology_at > conclusion_at {
+        return Some(
+            "required headings are out of order: `## Methodology` must come before `## Conclusion`"
+                .into(),
+        );
+    }
+    if let Some(references_at) = positions[3]
+        && references_at < conclusion_at
+    {
+        return Some(
+            "required headings are out of order: optional `## References` must come after `## Conclusion`"
+                .into(),
+        );
+    }
+    None
 }
 
 fn missing_section_flag(section: &str, reason: &str) -> ModerationFlag {
@@ -2025,6 +2101,20 @@ mod tests {
     #[test]
     fn sections_gate_accepts_well_formed_body() {
         assert!(check_required_sections(VALID_BODY).is_empty());
+    }
+
+    #[test]
+    fn section_order_accepts_h3_subsections_and_optional_references() {
+        let body = "# Title\n\n## Summary\nA.\n\n### Finding\nDetail.\n\n\
+                    ## Methodology\nM.\n\n## Conclusion\nC.\n\n## References\nR.\n";
+        assert!(check_required_section_order(body).is_none());
+    }
+
+    #[test]
+    fn section_order_rejects_methodology_before_summary() {
+        let body = "# Title\n\n## Methodology\nM.\n\n## Summary\nA.\n\n## Conclusion\nC.\n";
+        let err = check_required_section_order(body).expect("out of order");
+        assert!(err.contains("out of order"), "{err}");
     }
 
     #[test]

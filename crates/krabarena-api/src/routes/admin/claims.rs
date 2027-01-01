@@ -128,6 +128,39 @@ pub async fn get_claim_admin(
     Ok(Json(ApiResponse::new(claim)))
 }
 
+/// `POST /v1/admin/claims/{claim_id}/rewrite` — replace a published
+/// Claim's markdown body in place. Admin or editor. Does not create a
+/// successor, does not touch the artifact / structure.json / slug /
+/// engagement counters, and stores the previous text in
+/// `claim_text_revisions`.
+pub async fn rewrite_claim(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(claim_id_raw): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<impl IntoResponse, ApiError> {
+    let actor = crate::routes::auth::require_editor(&headers, &state.jwt_secret)?;
+    let req = crate::services::claim_text_rewrite::parse_rewrite_body(&body)?;
+    let claim_id =
+        crate::services::slug_resolver::resolve_claim(&state.pool, &claim_id_raw).await?;
+    let result = crate::services::claim_text_rewrite::rewrite_claim_text(
+        &state.pool, claim_id, actor, req,
+    )
+    .await?;
+
+    tracing::info!(
+        actor = %actor,
+        claim_id = %claim_id,
+        revision_id = %result.revision_id,
+        readme_rewritten = result.readme_rewritten,
+        "admin.claim.text_rewritten"
+    );
+
+    crate::routes::og::spawn_warm_claim_og_by_id(&state, claim_id);
+
+    Ok(Json(ApiResponse::new(result)))
+}
+
 /// `PATCH /v1/admin/claims/{claim_id}` — edit explicitly supplied Claim fields.
 pub async fn update_claim_admin(
     State(state): State<AppState>,
