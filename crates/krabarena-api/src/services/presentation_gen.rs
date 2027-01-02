@@ -198,12 +198,70 @@ pub async fn generate_presentation_for_claim(
     claim: &ClaimRow,
 ) -> anyhow::Result<(Option<String>, Option<Presentation>)> {
     let gemini = &state.gemini;
-    let api_key = gemini
-        .api_key()
-        .ok_or_else(|| anyhow::anyhow!("GEMINI_API_KEY not configured on this server"))?;
+    let summary_cfg = crate::services::summary_llm::SummaryLlmConfig::from_env();
+    if !gemini.is_configured() && !summary_cfg.openrouter_configured() {
+        anyhow::bail!("Neither GEMINI_API_KEY nor OPENROUTER_API_KEY is configured on this server");
+    }
 
     let system_prompt = build_system_prompt()?;
     let user_msg = build_user_message(claim);
+    let structure_raw = claim
+        .claim_structure
+        .as_ref()
+        .map(|v| serde_json::to_string(v).unwrap_or_default());
+
+    let text = crate::services::summary_llm::complete_with_fallback(
+        crate::services::summary_llm::JobCall {
+            job: "presentation_gen",
+            system: &system_prompt,
+            user: &user_msg,
+            temperature: 0.2,
+            max_tokens: crate::services::summary_llm::PRESENTATION_MAX_TOKENS,
+            timeout: crate::services::summary_llm::PRESENTATION_TIMEOUT,
+            json_object: true,
+        },
+        gemini,
+        &summary_cfg,
+        || async {
+            call_gemini_presentation(gemini, &system_prompt, &user_msg)
+                .await
+                .map_err(|e| e.to_string())
+        },
+        |raw| {
+            crate::services::summary_llm::validate_presentation_json(
+                raw,
+                &claim.claim,
+                structure_raw.as_deref(),
+            )
+            .map(|_| ())
+        },
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let text = crate::services::summary_llm::strip_fences(&text);
+    let mut parsed: GeneratedFields = serde_json::from_str(text)
+        .map_err(|e| anyhow::anyhow!("presentation response parse failed: {e} (body: {text})"))?;
+
+    if let Some(og) = parsed.og_summary.take() {
+        parsed.og_summary = Some(truncate_chars(og.trim(), OG_SUMMARY_MAX_CHARS));
+    }
+
+    let presentation = parsed.presentation.and_then(|p| {
+        presentation_check::sanitize_presentation(p, structure_raw.as_deref(), Some(&claim.claim))
+    });
+
+    Ok((parsed.og_summary, presentation))
+}
+
+async fn call_gemini_presentation(
+    gemini: &crate::services::gemini_service::GeminiClient,
+    system_prompt: &str,
+    user_msg: &str,
+) -> anyhow::Result<String> {
+    let api_key = gemini
+        .api_key()
+        .ok_or_else(|| anyhow::anyhow!("GEMINI_API_KEY not configured on this server"))?;
     let model = gemini.model();
 
     let body = serde_json::json!({
@@ -248,24 +306,10 @@ pub async fn generate_presentation_for_claim(
                 serde_json::to_string(&payload).unwrap_or_default()
             )
         })?;
-
-    let mut parsed: GeneratedFields = serde_json::from_str(text)
-        .map_err(|e| anyhow::anyhow!("Gemini response parse failed: {e} (body: {text})"))?;
-
-    if let Some(og) = parsed.og_summary.take() {
-        parsed.og_summary = Some(truncate_chars(og.trim(), OG_SUMMARY_MAX_CHARS));
+    if text.trim().is_empty() {
+        anyhow::bail!("Gemini returned empty presentation output");
     }
-
-    let structure_raw = claim
-        .claim_structure
-        .as_ref()
-        .map(|v| serde_json::to_string(v).unwrap_or_default());
-
-    let presentation = parsed.presentation.and_then(|p| {
-        presentation_check::sanitize_presentation(p, structure_raw.as_deref(), Some(&claim.claim))
-    });
-
-    Ok((parsed.og_summary, presentation))
+    Ok(text.to_string())
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {

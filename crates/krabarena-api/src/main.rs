@@ -1190,6 +1190,7 @@ async fn main() -> anyhow::Result<()> {
         );
     }
     let gemini = services::gemini_service::GeminiClient::new(gemini_api_key);
+    services::summary_llm::log_startup(&services::summary_llm::SummaryLlmConfig::from_env());
 
     // GA4 — only emit the gtag.js snippet when the env is set. Dev
     // and test envs leave `GA_MEASUREMENT_ID` unset so localhost /

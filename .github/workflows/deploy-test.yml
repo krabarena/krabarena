@@ -117,7 +117,7 @@ jobs:
           BOOTSTRAP: ${{ github.event.inputs.bootstrap_migrations == 'true' && 'true' || 'false' }}
         run: |
           IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ env.REPO_PROJECT }}/${{ steps.tag.outputs.repo }}/krabarena-api:${{ steps.tag.outputs.tag }}"
-          REMOVE_VARS="DATABASE_URL,JWT_SECRET,TEST_AUTH_SECRET,GEMINI_API_KEY,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY"
+          REMOVE_VARS="DATABASE_URL,JWT_SECRET,TEST_AUTH_SECRET,GEMINI_API_KEY,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY,OPENROUTER_API_KEY"
           if [ "$BOOTSTRAP" = "true" ]; then
             MIGRATE_VARS=",BOOTSTRAP_SQLX_MIGRATIONS=true,SQLX_AUTO_MIGRATE=true"
           else
@@ -142,6 +142,12 @@ jobs:
             echo "Mounting SEMANTIC_SCHOLAR_API_KEY from Secret Manager secret semantic-scholar-api-key"
           else
             echo "Secret semantic-scholar-api-key is absent; Semantic Scholar lookups stay unauthenticated"
+          fi
+          if gcloud secrets describe openrouter-api-key --project "${{ env.TEST_PROJECT }}" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},OPENROUTER_API_KEY=openrouter-api-key:latest"
+            echo "Mounting OPENROUTER_API_KEY from Secret Manager secret openrouter-api-key"
+          else
+            echo "Secret openrouter-api-key is absent; Battle/Claim summaries stay on Gemini"
           fi
           gcloud run deploy ${{ env.SERVICE }} \
             --image "${IMAGE}" \

@@ -72,6 +72,14 @@ Open <http://127.0.0.1:3000>. `curl localhost:3000/health` should report
   runs in a synthetic dev mode; without `MAILGUN_API_KEY` no email is sent;
   OAuth sign-in, reCAPTCHA and analytics stay off until configured. See
   [`.env.example`](../.env.example) for the full list.
+- Battle executive summaries and Claim `og_summary` / presentation
+  backfill use `SUMMARY_LLM_PROVIDER` (`gemini` or `openrouter`). The
+  default is OpenRouter (`SUMMARY_LLM_MODEL`, default
+  `moonshotai/kimi-k3.2-flash`) when `OPENROUTER_API_KEY` is set,
+  otherwise Gemini. Empty, truncated, or invalid OpenRouter output
+  falls back to Gemini. `SUMMARY_LLM_SHADOW=1` generates with both
+  providers and logs the candidate without publishing it. KrabReviewer
+  itself still uses Gemini.
 
 ### 4. Point the CLI at your local server
 

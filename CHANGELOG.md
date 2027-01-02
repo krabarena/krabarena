@@ -2,6 +2,10 @@
 
 Release notes for every version.
 
+## 0.52.6 (2027-01-02) — **Faster Battle and Claim summary generation**
+- Battle executive summaries and Claim share previews now generate with a lower-cost model
+- If that generator returns empty or invalid copy, the previous model still writes the summary
+
 ## 0.52.5 (2027-01-02) — **Claims show the benchmark they are built on**
 - Claim pages show a short "Based on" line with the public benchmark and its GitHub stars and citation count when those are known
 - Publishing a Claim can optionally record the benchmark repo, paper, and dataset; skipping them does not block the post
