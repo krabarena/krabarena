@@ -336,12 +336,38 @@ pub async fn compare_detail(
     }
 
     let corpus = intent_pages::load_corpus(&state.pool).await;
-    let Some(page) = intent_pages::build_compare_page(&corpus, &canonical) else {
+    let Some(mut page) = intent_pages::build_compare_page(&corpus, &canonical) else {
         return crate::web::errors::render_404(
             &state.public_base_url,
             &format!("/compare/{canonical}"),
         );
     };
+    if let Some(claims) = corpus.compare_claims(&canonical) {
+        let battle_ids: std::collections::BTreeSet<_> =
+            claims.iter().filter_map(|c| c.battle_id).collect();
+        if battle_ids.len() == 1 {
+            let battle_id = *battle_ids.iter().next().unwrap();
+            let ranks = crate::services::battle_leaderboard_store::ranked_names_for_battle(
+                &state.pool,
+                battle_id,
+            )
+            .await;
+            let left = ranks.iter().find(|(n, _, _)| {
+                crate::services::intent_pages::vendor_identity(n)
+                    == crate::services::intent_pages::vendor_identity(&page.left_name)
+            });
+            let right = ranks.iter().find(|(n, _, _)| {
+                crate::services::intent_pages::vendor_identity(n)
+                    == crate::services::intent_pages::vendor_identity(&page.right_name)
+            });
+            if let (Some((_, _, left_label)), Some((_, _, right_label))) = (left, right) {
+                page.verdict = format!(
+                    "{} On this Battle's rank-biased-precision leaderboard, {} is #{} and {} is #{}.",
+                    page.verdict, page.left_name, left_label, page.right_name, right_label
+                );
+            }
+        }
+    }
     render_compare(&state, headers, page)
 }
 

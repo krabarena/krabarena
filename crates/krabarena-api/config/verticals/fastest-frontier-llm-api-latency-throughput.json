@@ -1,0 +1,40 @@
+{
+  "version": "2027-01-02",
+  "battle_slug": "fastest-frontier-llm-api-latency-throughput",
+  "methodology": "Per-Battle market/usage vertical importance pass using Keenable web search (vendor-neutral).",
+  "verticals": [
+    {
+      "vertical": "Interactive TTFT (time-to-first-token) & end-to-end turn latency (voice, chat, coding)",
+      "tier": "core",
+      "rationale": "Directly gates user-facing interactive and voice-agent budgets.",
+      "sources": [
+        {
+          "title": "What Your Workload Actually Costs",
+          "url": "https://sohailmo.ai/workload-costs"
+        }
+      ]
+    },
+    {
+      "vertical": "Sustained output throughput (tok/s) & p95 tail latency under multi-turn agent load",
+      "tier": "core",
+      "rationale": "Governs multi-step agent wall-clock time and production SLA reliability.",
+      "sources": [
+        {
+          "title": "From Requests to Sessions: Workload characterization of Agentic Workloads",
+          "url": "https://systems.seas.harvard.edu/blog/agentic-traces-freeinference"
+        }
+      ]
+    },
+    {
+      "vertical": "Cold-start or single-shot tiny-output micro-pings",
+      "tier": "tie_breaker",
+      "rationale": "Narrow edge case; tie-breaker only.",
+      "sources": [
+        {
+          "title": "Production LLM Architecture",
+          "url": "https://sequere.com/production-llm-architecture"
+        }
+      ]
+    }
+  ]
+}

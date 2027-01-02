@@ -1,0 +1,44 @@
+{
+  "version": "2027-01-02",
+  "battle_slug": "rag-ann-retrieval-indexes",
+  "methodology": "Per-Battle market/usage vertical importance pass using Keenable web search (vendor-neutral).",
+  "verticals": [
+    {
+      "vertical": "Filtered & hybrid (dense + BM25) production retrieval at scale",
+      "tier": "core",
+      "rationale": "Production RAG workloads almost universally combine vector similarity with metadata predicates (tenant, time, ACL).",
+      "sources": [
+        {
+          "title": "UBASE: Trillion-Scale Vector Data Management",
+          "url": "https://arxiv.org/pdf/2608.30607v3"
+        },
+        {
+          "title": "Vector Databases in Production: Architecture and System Design",
+          "url": "https://systemdecoded.in/articles/vector-databases-production"
+        }
+      ]
+    },
+    {
+      "vertical": "Multi-tenant & memory/latency vs recall@k Pareto frontier",
+      "tier": "core",
+      "rationale": "Core operational trade-off for production vector search.",
+      "sources": [
+        {
+          "title": "Multi-tenant vector indexing (PVLDB vol 19)",
+          "url": "https://vldb.org/pvldb/vol19/p4453-zhou.pdf"
+        }
+      ]
+    },
+    {
+      "vertical": "Unfiltered toy synthetic vectors (<10k rows)",
+      "tier": "tie_breaker",
+      "rationale": "Does not stress real index memory or filtering bottlenecks.",
+      "sources": [
+        {
+          "title": "Vector Databases in Production",
+          "url": "https://systemdecoded.in/articles/vector-databases-production"
+        }
+      ]
+    }
+  ]
+}

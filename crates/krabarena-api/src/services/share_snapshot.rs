@@ -10,10 +10,26 @@ use crate::services::share_kit::{
     plain_question,
 };
 use crate::web::pages::{
-    ClaimCardView, apply_battle_logos, battle_answer_from_claims, claim_verdict_line,
-    load_public_battle_claims, newest_measured_claim, ranked_leaderboard_from_matrix,
-    sample_phrase, wins_matrix_from_claims,
+    ClaimCardView, LeaderboardMatrixView, apply_battle_logos, battle_rbp_leaderboard,
+    claim_verdict_line, load_public_battle_claims, newest_measured_claim, sample_phrase,
+    wins_matrix_from_claims,
 };
+
+pub async fn battle_matrix_snapshot(
+    pool: &sqlx::PgPool,
+    id_or_slug: &str,
+) -> Option<(BattleRow, LeaderboardMatrixView)> {
+    let battle = load_battle(pool, id_or_slug).await?;
+    let claims_with_author = load_public_battle_claims(pool, battle.id).await;
+    let solutions = parse_solutions(&battle.solutions);
+    let matrix = wins_matrix_from_claims(
+        &claims_with_author,
+        &solutions,
+        battle.presentation_config.as_ref(),
+    );
+    let board = battle_rbp_leaderboard(pool, battle.id, &battle.title, &matrix).await;
+    Some((battle, board.matrix))
+}
 
 pub async fn battle_snapshot(
     pool: &sqlx::PgPool,
@@ -41,7 +57,9 @@ pub async fn battle_snapshot(
     for claim in claims.iter_mut() {
         apply_battle_logos(&solutions, &mut claim.leaderboard);
     }
-    let mut ranked = ranked_leaderboard_from_matrix(&matrix, &claims);
+    let board = battle_rbp_leaderboard(pool, battle.id, &battle.title, &matrix).await;
+    let mut ranked = board.ranked;
+    let answer_lead = board.answer;
     let patterns = crate::services::solution_names::load_vendor_patterns(pool)
         .await
         .unwrap_or_default();
@@ -51,19 +69,10 @@ pub async fn battle_snapshot(
         }
     }
     let claim_count = claims.len() as i64;
-    let verify_count: i64 = claims.iter().map(|c| c.verify_count as i64).sum();
-    let updated_label = battle.updated_at.format("%b %-d, %Y").to_string();
-    let (answer_lead, _, _) =
-        battle_answer_from_claims(&claims, claim_count, verify_count, Some(&updated_label));
+    let _verify_count: i64 = claims.iter().map(|c| c.verify_count as i64).sum();
     let newest = newest_measured_claim(&claims);
-    let higher_is_better = newest
-        .and_then(|c| c.benchmark.as_ref())
-        .map(|b| b.higher_is_better)
-        .unwrap_or(true);
-    let metric_name = newest
-        .and_then(|c| c.benchmark.as_ref())
-        .map(|b| b.metric.clone())
-        .unwrap_or_default();
+    let higher_is_better = true;
+    let metric_name = "rank-biased precision".to_string();
     let sample_label = newest
         .and_then(sample_phrase)
         .map(|s| format!("n = {s}"))

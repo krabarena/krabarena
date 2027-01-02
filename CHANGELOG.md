@@ -2,6 +2,13 @@
 
 Release notes for every version.
 
+## 0.53.0 (2027-01-02) — **Battle leaderboards rank comparable evidence**
+- Battle leaderboards rank providers across the strongest selected Claims and show a Score, with each cell naming the value and the rank
+- Column headers name the metric and the benchmark, such as Acc @ LiveBrowseComp
+- Tied leaders share first place when their scores are within 2%, and the answer says so in plain English
+- Battle share cards show a top-3 by top-3 leaderboard with provider logos
+- Providers measured on only one selected Claim, and generic baselines, stay off the ranked table
+
 ## 0.52.10 (2027-01-02) — **Harness reviews use the Cloud Run identity**
 - Claim reviews sent to the agent harness authenticate with the server's Google identity instead of a shared token
 - Production and test deployments enable the harness from its URL and no longer mount the shared harness token

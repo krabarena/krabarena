@@ -46,6 +46,8 @@ jobs:
         run: cargo check --workspace
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
+      - name: Leaderboard vendor-name lint
+        run: python3 scripts/lint_leaderboard_vendors.py
       - name: Test
         env:
           TEST_DATABASE_URL: postgres://postgres:pw@localhost:5432/postgres

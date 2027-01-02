@@ -18,13 +18,50 @@ The battle page is answer-first, top to bottom:
    `n`, and `Updated <date> · verified by N reruns`. The same answer
    text is the meta description and `og:description`. Status /
    temperature / domain chips and stat pills stay in the hero.
-2. **Ranked leaderboard** — provider logo, main metric, CI, number of
-   Claims and verifications. When the newest Claim recorded a
-   cost-per-1k figure in `leaderboard[].metrics`, a **Cost / 1k**
-   column appears; missing cells show `—` and no number is invented.
-   Rows sort by the newest Claim's main metric (higher or lower is
-   better, per that Claim), then by Claims count. The 🏆 marks the
-   metric leader.
+2. **Ranked leaderboard** — a podium of the top 3 favicons and the
+   answer sentence, then one combined matrix. Rows are the top 10
+   providers by the Score, the freshness-weighted shrunk rank-biased
+   aggregate shown to 3 decimals; columns are the up to five selected
+   Claims. Each column header is `metric @ benchmark` plus one
+   direction arrow, linked to the Claim; the full metric stays in the
+   header tooltip. Desktop cells are a heatmap: the background follows
+   the in-benchmark rank (best bright, ranks 2–3 strong, mid ranks
+   muted, bottom ranks dim, absent an empty outline). Each numeric
+   cell is right-aligned with tabular figures and reads `value #rank`,
+   with the rank in smaller muted type. The best cell in a column is
+   outlined. The row also shows a gold/silver/bronze rank badge (`T1`
+   for a close first-place tie), favicon, name, the Score, and
+   `in N/5` coverage. On a phone the same data is one row per
+   provider: rank badge, favicon, name, Score, and a 5-square rank
+   strip. A numbered legend maps the squares to the short benchmark
+   names. Expanding a row reveals the exact value, rank, `n`, and CI.
+   Under the table a one-line footnote reads: Score = rank-biased
+   aggregate across the 5 selected Claims, weighted by recency;
+   providers are scored only on Claims they appear in.
+   The numbers stay in the HTML. Providers measured on only one
+   selected Claim appear below the table as insufficient coverage and
+   are not ranked. Generic baselines appear as reference lines.
+   Eligible Claims are prefiltered
+   (public, not superseded, not net-refuted, structured leaderboard
+   with at least two contenders). Up to five Claims are then
+   selected by JEV when a provider key is configured, otherwise by
+   a deterministic score. The selected set keeps at most two Claims
+   per metric category unless too few other categories can fill the
+   board, in which case the Candidate Claims note says the cap was
+   relaxed. Within each selected Claim, providers are
+   ranked on that Claim's own metric and direction. Each provider keeps
+   only its best variant on that Claim, then competition ranking
+   applies. The cell tooltip names the variant that was kept. Two providers tie only when their scores differ by no more
+   than the Claim's reported CI/stderr, or by `max(0.5 point, 1%)` when
+   no interval was reported. Ties are not chained through a neighbor.
+   Those ranks are aggregated with RBP (`p = 0.8`), weighted by the selection score.
+   A provider missing from a selected Claim scores 0 for that Claim.
+   Providers share first place only when their RBP is within 10% of
+   the leader. Methodology, also-measured providers, and head-to-head
+   compare sit in collapsed `<details>` under the matrix. Compare is
+   a two-provider picker, not a link list under every row. Click a
+   Claim column to sort by that Claim's rank. The crab logo and
+   KRABARENA wordmark sit once, in the Battle header.
    Directly under the leaderboard sits a compact share bar
    (`[data-share-bar]`): **Share on X** (verbatim one-line verdict +
    canonical URL), **Copy table as Markdown**, and **Cite this**
@@ -473,7 +510,7 @@ These pages are generated from live Claim leaderboards. A URL 404s when the corp
 - **`/alternatives/<vendor>`** — ranked alternatives from Battles the vendor competes in, with shared-Claim counts and the newest shared scores. The title uses the vendor’s main Battle topic, not a raw metric label.
 - **`/vendors/<slug>`** — every Battle and Claim the vendor appears in, ranks, key metrics, and links to its compare and alternatives pages. The title uses the vendor’s main Battle topic.
 - **Indexes** — `/compare`, `/alternatives`, and `/vendors` list only indexable pages. Those URLs are the ones in `sitemap-intent.xml`.
-- **Battle / Claim leaderboards** — indexable providers link to `/vendors/<slug>`, and indexable co-measured pairs get `Compare A vs B` links next to the row and in a Compare providers list.
+- **Battle / Claim leaderboards** — indexable providers link to `/vendors/<slug>`. Battle pages put head-to-head compare behind one collapsed picker; Claim pages may still list co-measured pairs.
 - **Quality gate** — a compare page is indexable when both names are products and the pair was measured together in at least 6 Claims on focus-area Battles (web search, fetch/access/scraping/crawling, markdown extraction, OCR/PDF, HTML parsing, rerankers/embeddings/routers, browser agents, headless browsers), or in exactly one such Claim with sample size n≥50. A vendor page is indexable when the vendor is a product and appears in at least 6 focus-area Claims. An alternatives page is indexable when the vendor page is indexable and at least 3 alternatives have shared measured Claims. Lane names (`baseline`, `control`), numeric labels, and strings that appear only with parameter parentheses stay below the gate.
 
 Vendor identity reuses the free-text `leaderboard[].solution` strings. Normalisation is case, spacing, parentheticals, and punctuation aliases only; nothing is written back to the database.

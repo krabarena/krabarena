@@ -11,21 +11,50 @@
 
 **{{ answer_lead }}** {{ answer_meta }}
 
-{% if !ranked_leaderboard.is_empty() %}
+{% if !leaderboard_matrix.rows.is_empty() %}
 ## Leaderboard
 
-{% if ranked_has_cost %}| # | Provider | Main metric | CI | Claims | Verifications | Cost / 1k |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-{% for row in ranked_leaderboard %}| {{ row.rank }} | {{ row.solution_name }} | {{ row.metric_label }} | {{ row.ci_label }} | {{ row.claim_count }} | {{ row.verify_count }} | {% if !row.cost_label.is_empty() %}{{ row.cost_label }}{% else %}—{% endif %} |
-{% endfor %}{% else %}| # | Provider | Main metric | CI | Claims | Verifications |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-{% for row in ranked_leaderboard %}| {{ row.rank }} | {{ row.solution_name }} | {{ row.metric_label }} | {{ row.ci_label }} | {{ row.claim_count }} | {{ row.verify_count }} |
-{% endfor %}{% endif %}
+| # | Provider | Score | {% for col in leaderboard_matrix.columns %}[{{ col.header }}]({{ col.href }}) | {% endfor %}In |
+| :--- | :--- | ---: | {% for col in leaderboard_matrix.columns %}---: | {% endfor %}:--- |
+{% for row in leaderboard_matrix.rows %}| {{ row.rank_label }} | {{ row.solution_name }} | {{ row.rbp_label }} | {% for cell in row.cells %}{% if cell.present %}{{ cell.value_label }} #{{ cell.rank_label }}{% else %}—{% endif %} | {% endfor %}{{ row.in_top_label }} |
+
+Score = rank-biased aggregate across the 5 selected Claims, weighted by recency; providers are scored only on Claims they appear in.
+{% endfor %}
+
+{{ leaderboard_method_note }}
+
+{% if !leaderboard_notes.is_empty() %}
+## Behind the cut
+
+{{ leaderboard_notes }}
+{% endif %}
+
+{% if !insufficient_coverage.is_empty() %}
+### Insufficient coverage
+
+{% for row in insufficient_coverage %}- {{ row.solution_name }} · {{ row.in_top_label }}
+{% endfor %}
+{% endif %}
+
+{% if !leaderboard_baselines.is_empty() %}
+### Reference lines
+
+{% for row in leaderboard_baselines %}- {{ row.solution_name }} · {{ row.in_top_label }} · RBP {{ row.metric_label }}
+{% endfor %}
+{% endif %}
+
+{% if !also_measured.is_empty() %}
+### Also measured (not on the selected Claims)
+
+{% for row in also_measured %}- {{ row.solution_name }}
+{% endfor %}
+{% endif %}
 {% endif %}
 
 {% if !compare_links.is_empty() %}
-## Compare providers
+## Compare head-to-head
 
+Pick two providers on the Battle page, or open a pair:
 {% for link in compare_links %}- [{{ link.label }}]({{ link.href }})
 {% endfor %}
 {% endif %}

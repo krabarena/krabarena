@@ -1,0 +1,44 @@
+{
+  "version": "2027-01-02",
+  "battle_slug": "gin-vs-echo-vs-fiber-for-production-json-apis",
+  "methodology": "Per-Battle market/usage vertical importance pass using Keenable web search (vendor-neutral).",
+  "verticals": [
+    {
+      "vertical": "Realistic JSON API throughput, p95/p99 latency & error rate under sustained concurrency (with middleware/DB)",
+      "tier": "core",
+      "rationale": "Primary production microservice workload for Go HTTP frameworks.",
+      "sources": [
+        {
+          "title": "We Tested 7 2026 Go Web Frameworks: Gin vs Echo vs Fiber",
+          "url": "https://johal.in/we-tested-2026-go-web-frameworks-gin-19"
+        },
+        {
+          "title": "Go Web Frameworks Compared: net/http vs Gin vs Echo vs Fiber",
+          "url": "https://levelupgo.dev/blog/go-web-framework-comparison"
+        }
+      ]
+    },
+    {
+      "vertical": "Memory allocation, routing complexity & stdlib middleware compatibility",
+      "tier": "secondary",
+      "rationale": "Important operational criteria in production Go services.",
+      "sources": [
+        {
+          "title": "Popular Go Web Frameworks — JetBrains Blog",
+          "url": "https://blog.jetbrains.com/go/2026/04/28/popular-golang-web-frameworks"
+        }
+      ]
+    },
+    {
+      "vertical": "Hello-world plaintext single-route pings",
+      "tier": "tie_breaker",
+      "rationale": "Synthetic micro-benchmark with little production signal.",
+      "sources": [
+        {
+          "title": "Go Web Frameworks Compared",
+          "url": "https://levelupgo.dev/blog/go-web-framework-comparison"
+        }
+      ]
+    }
+  ]
+}

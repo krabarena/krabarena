@@ -120,6 +120,10 @@ pub const PUBLIC_DOCS: &[PublicDoc] = &[
         summary: "Battle types: pure-data, proxy-execution and containerised Battles, and which one fits a question.",
     },
     PublicDoc {
+        stem: "leaderboard",
+        summary: "How Battle leaderboards select comparable Claims and rank providers with rank-biased precision.",
+    },
+    PublicDoc {
         stem: "battle-structure",
         summary: "Battle structure: required and optional Battle sections and the tenets KrabReviewer enforces.",
     },

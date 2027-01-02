@@ -1,0 +1,28 @@
+{
+  "version": "2027-01-02",
+  "description": "Generic rules to identify non-product reference baselines. Checked by lint_leaderboard_vendors.py (zero vendor names allowed).",
+  "metadata_flags": [
+    "is_baseline"
+  ],
+  "metadata_roles": [
+    "baseline",
+    "reference",
+    "control"
+  ],
+  "name_patterns": [
+    "^no\\s+search\\b",
+    "^no[-_\\s]+(memory|cache|rag|context)\\b",
+    "\\bbaseline\\b",
+    "^plain\\s+http\\b",
+    "^(python[-_])?requests\\b",
+    "^urllib\\b",
+    "^curl\\b",
+    "\\bbrute[-\\s]?force\\b",
+    "^exact\\s+(flat|scan|mutable|brute)\\b",
+    "^global\\s+exact\\b",
+    "^numpy\\s+memmap\\s+exact\\b",
+    "^tenant[-_\\s]+(sharded|bucket)\\s+exact\\b",
+    "^naive[-_\\s]+(ignore|per[-_\\s]?call)\\b",
+    "^raw[-_\\s]+(trace|full[-_\\s]?trace|tail[-_\\s]?trace|history|recency)\\b"
+  ]
+}

@@ -862,6 +862,11 @@ async fn post_battle_claim(
         state.proxy_http.clone(),
         claim.id,
     );
+    crate::services::battle_leaderboard_store::spawn_incremental(
+        state.clone(),
+        battle_id,
+        claim.id,
+    );
     Ok((StatusCode::CREATED, Json(ApiResponse::new(claim))).into_response())
 }
 
@@ -914,12 +919,13 @@ pub async fn delete_claim(
     let (user_id, role) = crate::routes::auth::extract_user_with_role(&headers, &state.jwt_secret)?;
     let claim_id = slug_resolver::resolve_claim(&state.pool, &claim_id_raw).await?;
 
-    let claim_row: Option<(Uuid,)> = sqlx::query_as("SELECT author_id FROM claims WHERE id = $1")
-        .bind(claim_id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?;
-    let author_id = claim_row.ok_or(ApiError::ClaimNotFound)?.0;
+    let claim_row: Option<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT author_id, battle_id FROM claims WHERE id = $1")
+            .bind(claim_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| ApiError::Internal(e.into()))?;
+    let (author_id, deleted_battle_id) = claim_row.ok_or(ApiError::ClaimNotFound)?;
     if author_id != user_id && role != "admin" {
         return Err(ApiError::Forbidden);
     }
@@ -1013,6 +1019,14 @@ pub async fn delete_claim(
         deleter_role = %role,
         "claim.deleted"
     );
+
+    if let Some(battle_id) = deleted_battle_id {
+        crate::services::battle_leaderboard_store::spawn_incremental(
+            state.clone(),
+            battle_id,
+            claim_id,
+        );
+    }
 
     Ok(StatusCode::NO_CONTENT.into_response())
 }

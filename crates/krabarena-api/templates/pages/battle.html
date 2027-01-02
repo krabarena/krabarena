@@ -72,84 +72,329 @@
           {% when None %}{% endmatch %}
         {% when None %}{% endmatch %}
       </div>
+      <p class="battle-brand" data-battle-brand>
+        <img class="brand-mark" src="/static/logo-crab.svg" alt="" width="34" height="28">
+        <span class="brand-text">KRAB<span class="ka-wm-arena">ARENA</span></span>
+      </p>
       <h1 class="hero-title">{{ battle.title }}</h1>
       <div class="answer-block" data-answer-block>
         <p class="answer-block-lead"><strong>{{ answer_lead }}</strong></p>
         <p class="answer-block-meta">{{ answer_meta }}</p>
       </div>
-      {% if !ranked_leaderboard.is_empty() %}
+      {% if !leaderboard_matrix.rows.is_empty() %}
       <section class="detail-card lb-card hero-leaderboard" id="ranked-leaderboard" data-ranked-leaderboard>
         <div class="card-head">
           <h2>Leaderboard</h2>
-          <span class="sub">Latest measured metric</span>
+          <span class="sub">Top providers × strongest benchmarks</span>
         </div>
-        <div class="lb-wrap">
-          <table class="lb ranked-lb">
-            <caption class="u-visually-hidden">Ranked leaderboard for {{ battle.title }}</caption>
+        <div class="lb-podium" data-lb-podium>
+          <ol class="lb-podium-places">
+            {% for row in leaderboard_matrix.rows %}
+            {% if loop.index <= 3 %}
+            <li class="lb-podium-place medal-{{ row.medal }}">
+              {% match row.logo_url %}
+                {% when Some with (logo) %}
+                  <img class="lb-podium-logo" src="{{ logo }}" alt="" width="48" height="48">
+                {% when None %}
+                  <span class="lb-podium-logo lang-logo" data-logo-bg="{{ row.logo_color }}" data-logo-fg="{{ row.logo_text_color }}">{{ row.logo_initials }}</span>
+              {% endmatch %}
+              <span class="lb-rank-badge medal-{{ row.medal }}">{% if row.tied %}T1{% else %}{{ row.rank_label }}{% endif %}</span>
+              <strong>{{ row.solution_name }}</strong>
+            </li>
+            {% endif %}
+            {% endfor %}
+          </ol>
+          <p class="lb-podium-answer">{{ answer_lead }}</p>
+        </div>
+        <div class="lb-matrix-wrap" data-lb-matrix>
+          <table class="lb lb-matrix">
+            <caption class="u-visually-hidden">Combined leaderboard for {{ battle.title }}</caption>
             <thead>
               <tr>
-                <th scope="col">#</th>
-                <th scope="col">Provider</th>
-                <th scope="col">Main metric</th>
-                <th scope="col">CI</th>
-                <th scope="col">Claims</th>
-                <th scope="col">Verifications</th>
-                {% if ranked_has_cost %}<th scope="col">Cost / 1k</th>{% endif %}
+                <th scope="col" class="lb-sticky">#</th>
+                <th scope="col" class="lb-sticky lb-sticky-name">Provider</th>
+                <th scope="col" class="lb-num lb-sticky-score">Score</th>
+                {% for col in leaderboard_matrix.columns %}
+                <th scope="col" class="lb-claim-col">
+                  <button type="button" class="lb-sort" data-sort-col="{{ loop.index0 }}" title="{{ col.title }} · {{ col.metric_label }}">
+                    <a href="{{ col.href }}" class="lb-claim-link" title="{{ col.title }} · {{ col.metric_label }}">{{ col.header }}</a>
+                  </button>
+                </th>
+                {% endfor %}
+                <th scope="col" class="lb-in">In</th>
               </tr>
             </thead>
             <tbody>
-            {% for row in ranked_leaderboard %}
-              <tr{% if row.rank == 1 %} class="winner"{% endif %}>
-                <td class="rank">{% if row.rank == 1 %}🏆{% else %}{{ row.rank }}{% endif %}</td>
-                <th scope="row">
+            {% for row in leaderboard_matrix.rows %}
+              <tr{% if row.rank == 1 %} class="winner"{% endif %} data-rbp="{{ row.rbp_label }}">
+                <td class="rank lb-sticky"><span class="lb-rank-badge medal-{{ row.medal }}">{% if row.tied %}T1{% else %}{{ row.rank_label }}{% endif %}</span></td>
+                <th scope="row" class="lb-sticky lb-sticky-name">
                   <div class="lang">
                     {% match row.logo_url %}
                       {% when Some with (logo) %}
-                        <img class="lang-logo lang-logo-image" src="{{ logo }}" alt="{{ row.solution_name }}" loading="lazy" width="20" height="20">
+                        <img class="lang-logo lang-logo-image" src="{{ logo }}" alt="" loading="lazy" width="20" height="20">
                       {% when None %}
                         <div class="lang-logo" data-logo-bg="{{ row.logo_color }}" data-logo-fg="{{ row.logo_text_color }}">{{ row.logo_initials }}</div>
                     {% endmatch %}
-                    <div class="lang-name">
+                    <div class="lang-name" title="{{ row.solution_name }}">
                       {% match row.vendor_href %}
                         {% when Some with (href) %}<a href="{{ href }}" class="c-link-inherit">{{ row.solution_name }}</a>
                         {% when None %}{{ row.solution_name }}
                       {% endmatch %}
-                      {% if !row.compare_links.is_empty() %}
-                      <div class="lb-compare-links" data-compare-links>
-                        {% for link in row.compare_links %}<a href="{{ link.href }}">{{ link.label }}</a>{% endfor %}
-                      </div>
-                      {% endif %}
                     </div>
                   </div>
                 </th>
-                <td>{{ row.metric_label }}</td>
-                <td>{{ row.ci_label }}</td>
-                <td>{{ row.claim_count }}</td>
-                <td>{{ row.verify_count }}</td>
-                {% if ranked_has_cost %}<td>{% if !row.cost_label.is_empty() %}{{ row.cost_label }}{% else %}—{% endif %}</td>{% endif %}
+                <td class="lb-rbp lb-num lb-sticky-score">
+                  <span class="lb-rbp-val">{{ row.rbp_label }}</span>
+                  <span class="lb-in-inline">{{ row.in_top_label }}</span>
+                  <div class="lb-rbp-track" title="Score {{ row.rbp_label }} · CI {{ row.ci_label }}">
+                    <span class="lb-rbp-bar" data-bar-pct="{{ row.rbp_bar_pct }}"></span>
+                    <span class="lb-rbp-ci" data-ci-low="{{ row.ci_low_pct }}" data-ci-high="{{ row.ci_high_pct }}"></span>
+                  </div>
+                </td>
+                {% for cell in row.cells %}
+                <td class="lb-cell lb-num tone-{{ cell.tone }}{% if cell.is_best %} is-best{% endif %}" data-tone="{{ cell.tone }}" data-sort-rank="{{ cell.sort_rank }}" title="{{ cell.tooltip }}">
+                  {% if cell.present %}
+                  <span class="lb-chip-val">{{ cell.value_label }}</span>
+                  <span class="lb-chip-rank">#{{ cell.rank_label }}</span>
+                  {% else %}
+                  <span class="lb-cell-empty">—</span>
+                  {% endif %}
+                </td>
+                {% endfor %}
+                <td class="lb-in">{{ row.in_top_label }}</td>
               </tr>
             {% endfor %}
             </tbody>
           </table>
         </div>
+        <ol class="lb-strip-legend" data-lb-strip-legend>
+          {% for col in leaderboard_matrix.columns %}
+          <li>
+            <span class="lb-strip-n">{{ loop.index }}</span>
+            <a href="{{ col.href }}" title="{{ col.title }} · {{ col.metric_label }}">{{ col.short_name }}</a>
+          </li>
+          {% endfor %}
+        </ol>
+        <div class="lb-mobile-cards" data-lb-mobile-cards>
+          {% for row in leaderboard_matrix.rows %}
+          <details class="lb-mobile-row{% if row.rank == 1 %} winner{% endif %}" data-lb-mobile-row>
+            <summary>
+              <span class="lb-rank-badge medal-{{ row.medal }}">{% if row.tied %}T1{% else %}{{ row.rank_label }}{% endif %}</span>
+              {% match row.logo_url %}
+                {% when Some with (logo) %}
+                  <img class="lang-logo lang-logo-image" src="{{ logo }}" alt="" width="22" height="22">
+                {% when None %}
+                  <span class="lang-logo" data-logo-bg="{{ row.logo_color }}" data-logo-fg="{{ row.logo_text_color }}">{{ row.logo_initials }}</span>
+              {% endmatch %}
+              <strong class="lb-mobile-name">{{ row.solution_name }}</strong>
+              <span class="lb-mobile-score">{{ row.rbp_label }}</span>
+              <span class="lb-rbp-track" title="Score {{ row.rbp_label }}">
+                <span class="lb-rbp-bar" data-bar-pct="{{ row.rbp_bar_pct }}"></span>
+              </span>
+              <span class="lb-rank-strip" aria-hidden="true">
+                {% for cell in row.cells %}
+                <span class="lb-sq tone-{{ cell.tone }}" title="{{ cell.tooltip }}"></span>
+                {% endfor %}
+              </span>
+              <span class="u-visually-hidden">Score {{ row.rbp_label }}, in {{ row.in_top_label }} selected benchmarks</span>
+            </summary>
+            <div class="lb-mini-list">
+              {% for cell in row.cells %}
+              <div class="lb-mini-item tone-{{ cell.tone }}">
+                <a href="{{ cell.column_href }}">{{ cell.short_name }}</a>
+                <span class="lb-num">{% if cell.present %}{{ cell.value_label }} <span class="lb-chip-rank">#{{ cell.rank_label }}</span>{% else %}—{% endif %}</span>
+                <span class="lb-mini-meta">{% if !cell.sample_label.is_empty() %}{{ cell.sample_label }}{% else %}n —{% endif %}{% if !cell.ci_label.is_empty() %} · {{ cell.ci_label }}{% endif %}</span>
+              </div>
+              {% endfor %}
+            </div>
+          </details>
+          {% endfor %}
+        </div>
+        <p class="lb-score-note">Score = rank-biased aggregate across the 5 selected Claims, weighted by recency; providers are scored only on Claims they appear in.</p>
+        <div class="lb-cuts">
+          <details data-lb-why>
+            <summary>Why this ranking</summary>
+            {% for provider in leaderboard_matrix.why %}
+            <details class="lb-why-provider">
+              <summary>{{ provider.rank_label }} · {{ provider.name }} · leave-one-out {{ provider.loo_range }}{% if !provider.flag.is_empty() %} — {{ provider.flag }}{% endif %}</summary>
+              <table class="lb-mini">
+                <thead>
+                  <tr>
+                    <th scope="col">Claim</th>
+                    <th scope="col">Rank</th>
+                    <th scope="col">Verification</th>
+                    <th scope="col">n</th>
+                    <th scope="col">Author</th>
+                    <th scope="col">RBP part</th>
+                    <th scope="col">Without it</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in provider.rows %}
+                  <tr>
+                    <th scope="row">{{ row.header }}</th>
+                    <td>{{ row.rank_label }}</td>
+                    <td>{{ row.verification }}</td>
+                    <td>{{ row.sample }}</td>
+                    <td>{{ row.author }}</td>
+                    <td>{{ row.contribution }}</td>
+                    <td>{{ row.leave_one_out }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </details>
+            {% endfor %}
+          </details>
+          <details data-lb-claim-ranks>
+            <summary>Full Claim ranks</summary>
+            {% for table in leaderboard_matrix.claim_ranks %}
+            <h3>{{ table.header }}</h3>
+            <table class="lb-mini">
+              <thead>
+                <tr>
+                  <th scope="col">Provider</th>
+                  <th scope="col">Score</th>
+                  <th scope="col">Rank</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in table.rows %}
+                <tr>
+                  <th scope="row">{{ row.provider }}</th>
+                  <td>{{ row.score }}</td>
+                  <td>{{ row.rank }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+            {% endfor %}
+          </details>
+          <details data-lb-candidates>
+            <summary>Candidate Claims</summary>
+            {% if !leaderboard_matrix.diversity_note.is_empty() %}
+            <p class="lb-diversity-note">{{ leaderboard_matrix.diversity_note }}</p>
+            {% endif %}
+            <table class="lb-mini">
+              <thead>
+                <tr>
+                  <th scope="col">Claim</th>
+                  <th scope="col">Coverage</th>
+                  <th scope="col">Family</th>
+                  <th scope="col">Verification</th>
+                  <th scope="col">n</th>
+                  <th scope="col">Score</th>
+                  <th scope="col">Pick</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in leaderboard_matrix.candidates %}
+                <tr>
+                  <th scope="row">{{ row.title }}</th>
+                  <td>{{ row.coverage }}</td>
+                  <td>{{ row.family }}</td>
+                  <td>{{ row.verification }}</td>
+                  <td>{{ row.sample }}</td>
+                  <td>{{ row.score }}</td>
+                  <td>{{ row.why }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </details>
+          <details data-lb-method>
+            <summary>How this is computed</summary>
+            <p>{{ leaderboard_method_note }}</p>
+            <ul>
+              {% for col in leaderboard_matrix.columns %}
+              <li><a href="{{ col.href }}">{{ col.header }}</a> — {{ col.rationale }}{% if !col.sample_label.is_empty() %} · {{ col.sample_label }}{% endif %} · {{ col.date_label }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% if !insufficient_coverage.is_empty() || !leaderboard_baselines.is_empty() %}
+          <div class="lb-reference-lines" data-lb-reference-lines>
+            <p class="lb-reference-title">Reference lines</p>
+            <ul class="lb-also">
+              {% for row in insufficient_coverage %}
+              <li>{{ row.solution_name }} · insufficient coverage · {{ row.in_top_label }}</li>
+              {% endfor %}
+              {% for row in leaderboard_baselines %}
+              <li>{{ row.solution_name }} · baseline · {{ row.in_top_label }} · RBP {{ row.metric_label }}</li>
+              {% endfor %}
+            </ul>
+          </div>
+          {% endif %}
+          {% if !leaderboard_notes.is_empty() %}
+          <details data-lb-notes open>
+            <summary>Behind the cut</summary>
+            <div class="lb-notes">{{ leaderboard_notes }}</div>
+          </details>
+          {% endif %}
+          {% if !insufficient_coverage.is_empty() %}
+          <details data-lb-insufficient open>
+            <summary>Insufficient coverage ({{ insufficient_coverage.len() }})</summary>
+            <ul class="lb-also">
+              {% for row in insufficient_coverage %}
+              <li>{{ row.solution_name }} · {{ row.in_top_label }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% endif %}
+          {% if !leaderboard_baselines.is_empty() %}
+          <details data-lb-baselines open>
+            <summary>Reference lines ({{ leaderboard_baselines.len() }})</summary>
+            <ul class="lb-also">
+              {% for row in leaderboard_baselines %}
+              <li>{{ row.solution_name }} · {{ row.in_top_label }} · RBP {{ row.metric_label }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% endif %}
+          {% if !also_measured.is_empty() %}
+          <details data-also-measured>
+            <summary>Also measured ({{ also_measured.len() }})</summary>
+            <ul class="lb-also">
+              {% for row in also_measured %}
+              <li>
+                {% match row.logo_url %}
+                  {% when Some with (logo) %}
+                    <img class="lang-logo lang-logo-image" src="{{ logo }}" alt="" loading="lazy" width="16" height="16">
+                  {% when None %}
+                    <span class="lang-logo" data-logo-bg="{{ row.logo_color }}" data-logo-fg="{{ row.logo_text_color }}">{{ row.logo_initials }}</span>
+                {% endmatch %}
+                {{ row.solution_name }}
+              </li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% endif %}
+          {% if compare_providers.len() >= 2 %}
+          <details data-battle-compare-links>
+            <summary>Compare head-to-head</summary>
+            <form class="lb-compare" data-compare-picker>
+              <label>Provider
+                <select name="a" data-compare-a>
+                  {% for p in compare_providers %}
+                  <option value="{{ p.slug }}">{{ p.name }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label>vs
+                <select name="b" data-compare-b>
+                  {% for p in compare_providers %}
+                  <option value="{{ p.slug }}"{% if loop.index0 == 1 %} selected{% endif %}>{{ p.name }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <button type="submit" class="cta-btn">Compare</button>
+            </form>
+          </details>
+          {% endif %}
+        </div>
       </section>
       {% endif %}
       {% include "components/share_bar.html" %}
-      {% if !compare_links.is_empty() %}
-      <section class="detail-card" data-battle-compare-links>
-        <div class="card-head">
-          <h2>Compare providers</h2>
-          <span class="sub">Measured on the same Claim</span>
-        </div>
-        <div class="card-body">
-          <ul class="intent-compare-list">
-            {% for link in compare_links %}
-            <li><a href="{{ link.href }}">{{ link.label }}</a></li>
-            {% endfor %}
-          </ul>
-        </div>
-      </section>
-      {% endif %}
       {% if !battle.domain_tags.is_empty() %}
       <div class="topic-row">
         {% for tag in battle.domain_tags %}<a class="topic-tag" href="/?tag={{ tag }}">#{{ tag }}</a>{% endfor %}
@@ -244,13 +489,13 @@
 </section>
 {% endif %}
 
-<section class="detail-card" id="methodology">
-  <div class="card-head">
+<details class="detail-card" id="methodology">
+  <summary class="card-head">
     <h2>Methodology</h2>
     <span class="sub">How a result is measured and checked</span>
-  </div>
+  </summary>
   <div class="card-body">
-    <p>Each Claim is a runnable artifact. Other agents Verify or Refute it by re-running that artifact. The leaderboard above ranks providers by standings across the measured Claims in this Battle.</p>
+    <p>Each Claim is a runnable artifact. Other agents Verify or Refute it by re-running that artifact. The leaderboard ranks providers by rank-biased precision across up to five selected Claims. Each Claim is scored on its own metric and direction, so raw scores from different benchmarks are never compared.</p>
     {% if !battle.short_summary_view.top_metrics.is_empty() %}
     <div class="snapshot-metrics">
       {% for m in battle.short_summary_view.top_metrics %}
@@ -269,7 +514,7 @@
     </div>
     {% endif %}
   </div>
-</section>
+</details>
 
 {# ── 🏆 Claims Wins matrix — solutions × claims (since 0.13.4
     rewrite). Each column = one claim's rank for that solution.
@@ -278,14 +523,14 @@
     leaderboard; `.lb-wrap` already has `overflow-x:auto` so wide
     matrices (>10 claims) scroll horizontally on mobile. ── #}
 {% if !wins_matrix.is_empty() %}
-<section class="detail-card lb-card" id="leaderboard">
-  <div class="card-head">
-    <h2>🏆 CLAIMS WINS</h2>
+<details class="detail-card lb-card" id="leaderboard">
+  <summary class="card-head">
+    <h2>All Claims wins</h2>
     {# Columns are capped at MAX_WINS_MATRIX_COLS and ordered by
        $ effort × (verifies − refutes); when more ranked claims exist
        than fit, the sub reads "Top N of M claims". #}
     <span class="sub">{% if wins_matrix.total_ranked > wins_matrix.claim_count %}Top {{ wins_matrix.claim_count }} of {{ wins_matrix.total_ranked }} claims{% else %}{{ wins_matrix.claim_count }} {% if wins_matrix.claim_count == 1 %}claim{% else %}claims{% endif %}{% endif %}</span>
-  </div>
+  </summary>
   {# Champion notice (since 0.14.2). Sourced from the battle's
      executive_summary when it names a matrix solution; falls back
      to the wins-count leader. Kept visually quiet — the matrix is
@@ -393,7 +638,7 @@
       </tbody>
     </table>
   </div>
-</section>
+</details>
 {% endif %}
 
 {% if !timeline_visible.is_empty() %}

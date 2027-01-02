@@ -60,8 +60,8 @@ mod tests {
 
     #[tokio::test]
     async fn indexnow_key_file_serves_configured_key() {
-        // SAFETY: test-only env mutation; this test does not run in parallel
-        // with other INDEXNOW_KEY readers that cache the value.
+        let _guard = crate::web::indexnow::indexnow_env_lock();
+        // SAFETY: test-only env mutation, serialized by the lock above.
         unsafe { std::env::set_var("INDEXNOW_KEY", "testindexnowkey") };
         let app = Router::new().route("/testindexnowkey.txt", get(crate::web::indexnow::key_file));
         let req = Request::builder()
@@ -77,6 +77,7 @@ mod tests {
 
     #[tokio::test]
     async fn indexnow_key_file_serves_committed_default_key() {
+        let _guard = crate::web::indexnow::indexnow_env_lock();
         unsafe { std::env::remove_var("INDEXNOW_KEY") };
         let key = crate::web::indexnow::DEFAULT_INDEXNOW_KEY;
         let app = Router::new().route(&format!("/{key}.txt"), get(crate::web::indexnow::key_file));

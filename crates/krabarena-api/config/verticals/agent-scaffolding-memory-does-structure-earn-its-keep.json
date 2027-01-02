@@ -1,0 +1,44 @@
+{
+  "version": "2027-01-02",
+  "battle_slug": "agent-scaffolding-memory-does-structure-earn-its-keep",
+  "methodology": "Per-Battle market/usage vertical importance pass using Keenable web search (vendor-neutral).",
+  "verticals": [
+    {
+      "vertical": "Long-horizon multi-session state retention & cross-session fact recall (coding, support, research)",
+      "tier": "core",
+      "rationale": "Primary enterprise reason to add memory/scaffolding beyond raw context windows.",
+      "sources": [
+        {
+          "title": "Oracle Agent Memory as an Enterprise Memory Substrate",
+          "url": "https://arxiv.org/pdf/2607.13157v1"
+        },
+        {
+          "title": "AI Memory Management: 4 Layers & Production Benchmarks",
+          "url": "https://mem0.ai/library/agent-memory/ai-memory-management-for-llms-and-agents"
+        }
+      ]
+    },
+    {
+      "vertical": "Token-cost & latency overhead vs task accuracy gain (structure vs raw log/baseline)",
+      "tier": "core",
+      "rationale": "Directly answers whether scaffolding earns its keep in production.",
+      "sources": [
+        {
+          "title": "Keeping an Autonomous Coding Agent Reliable on Long Tasks",
+          "url": "https://hasgeek.com/fifthelephant/enterprise-ai-in-production-mumbai-cfp/sub/keeping-an-autonomous-coding-agent-reliable-on-lon-T7CE2RdG4R27koMgFFRsYE"
+        }
+      ]
+    },
+    {
+      "vertical": "Single-turn trivial recall where raw context easily fits",
+      "tier": "tie_breaker",
+      "rationale": "Does not stress memory architecture.",
+      "sources": [
+        {
+          "title": "AI Memory Management",
+          "url": "https://mem0.ai/library/agent-memory/ai-memory-management-for-llms-and-agents"
+        }
+      ]
+    }
+  ]
+}

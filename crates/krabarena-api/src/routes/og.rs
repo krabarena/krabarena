@@ -68,17 +68,13 @@ pub async fn battle_card(
     State(state): State<AppState>,
     Path(id_or_slug): Path<String>,
 ) -> Response {
-    let Some((battle, snapshot)) = crate::services::share_snapshot::battle_snapshot(
-        &state.pool,
-        &state.public_base_url,
-        &id_or_slug,
-    )
-    .await
+    let Some((battle, matrix)) =
+        crate::services::share_snapshot::battle_matrix_snapshot(&state.pool, &id_or_slug).await
     else {
         tracing::debug!(key = %id_or_slug, "og_image: battle not found, serving fallback");
         return fallback_response();
     };
-    serve_battle_card(&state, &battle.id.to_string(), &snapshot).await
+    serve_battle_matrix_card(&state, &battle.id.to_string(), &battle.title, &matrix).await
 }
 
 /// `GET /og/claims/{id_or_slug}.png` and `/og/claim/{id_or_slug}.png`.
@@ -150,6 +146,86 @@ fn share_object_name(
 fn memory_cache() -> &'static crate::cache::TtlCache<Vec<u8>> {
     static CACHE: std::sync::OnceLock<crate::cache::TtlCache<Vec<u8>>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| crate::cache::TtlCache::new(std::time::Duration::from_secs(300)))
+}
+
+fn battle_matrix_object_name(
+    id: &str,
+    title: &str,
+    matrix: &crate::web::pages::LeaderboardMatrixView,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(title.as_bytes());
+    for col in matrix.columns.iter().take(3) {
+        h.update(col.header.as_bytes());
+    }
+    for row in matrix.rows.iter().take(3) {
+        h.update(row.solution_name.as_bytes());
+        h.update(row.rank_label.as_bytes());
+        for cell in row.cells.iter().take(3) {
+            h.update(cell.value_label.as_bytes());
+        }
+    }
+    cache_object_name(
+        "battles",
+        id,
+        &format!("matrix-{}", hex::encode(&h.finalize()[..8])),
+    )
+}
+
+async fn load_matrix_logos(
+    blob_store_url: &str,
+    matrix: &crate::web::pages::LeaderboardMatrixView,
+) -> std::collections::HashMap<String, Vec<u8>> {
+    let mut logos = std::collections::HashMap::new();
+    for row in matrix.rows.iter().take(3) {
+        let Some(url) = row.logo_url.as_deref() else {
+            continue;
+        };
+        if let Some(bytes) = fetch_logo_bytes(blob_store_url, url).await {
+            logos.insert(row.solution_name.clone(), bytes);
+        }
+    }
+    logos
+}
+
+async fn serve_battle_matrix_card(
+    state: &AppState,
+    id: &str,
+    title: &str,
+    matrix: &crate::web::pages::LeaderboardMatrixView,
+) -> Response {
+    let object_name = battle_matrix_object_name(id, title, matrix);
+    if let Some(cached) = memory_cache().get(&object_name)
+        && cached.starts_with(&[0x89, 0x50, 0x4e, 0x47])
+    {
+        return png_response(cached);
+    }
+    if let Some(cached) = fetch_cached(&state.blob_store_url, &object_name).await
+        && cached.starts_with(&[0x89, 0x50, 0x4e, 0x47])
+    {
+        memory_cache().put(object_name, cached.clone());
+        return png_response(cached);
+    }
+    let logos = load_matrix_logos(&state.blob_store_url, matrix).await;
+    match crate::services::og_battle_matrix::render_battle_matrix_png(title, matrix, &logos) {
+        Ok(bytes) => {
+            memory_cache().put(object_name.clone(), bytes.clone());
+            let store = state.blob_store_url.clone();
+            let object = object_name;
+            let upload_bytes = bytes.clone();
+            tokio::spawn(async move {
+                if let Err(e) = upload_to_cache(&store, &object, &upload_bytes).await {
+                    tracing::warn!(object = %object, error = %e, "og_image: battle matrix cache write failed");
+                }
+            });
+            png_response(bytes)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "og_image: battle matrix render failed, serving fallback");
+            fallback_response()
+        }
+    }
 }
 
 async fn serve_share_card(
@@ -392,17 +468,21 @@ fn claim_cache_object_name(claim: &ClaimRow, card: &OgCard) -> String {
 /// Returns `true` only when the PNG was rendered AND written to the
 /// cache under the same key `battle_card` reads.
 pub async fn warm_battle_og(state: &AppState, battle: &BattleRow) -> bool {
-    let Some((_, snapshot)) = crate::services::share_snapshot::battle_snapshot(
+    let Some((_, matrix)) = crate::services::share_snapshot::battle_matrix_snapshot(
         &state.pool,
-        &state.public_base_url,
         &battle.id.to_string(),
     )
     .await
     else {
         return false;
     };
-    let object_name = share_object_name("battles", &battle.id.to_string(), &snapshot);
-    match crate::services::og_share::render_battle_card(&snapshot, &[]) {
+    let object_name = battle_matrix_object_name(&battle.id.to_string(), &battle.title, &matrix);
+    let logos = load_matrix_logos(&state.blob_store_url, &matrix).await;
+    match crate::services::og_battle_matrix::render_battle_matrix_png(
+        &battle.title,
+        &matrix,
+        &logos,
+    ) {
         Ok(bytes) => {
             memory_cache().put(object_name.clone(), bytes.clone());
             match upload_to_cache(&state.blob_store_url, &object_name, &bytes).await {

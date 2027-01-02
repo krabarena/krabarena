@@ -78,7 +78,7 @@ jobs:
           BOOTSTRAP: ${{ github.event.inputs.bootstrap_migrations == 'true' && 'true' || 'false' }}
         run: |
           IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REPO }}/krabarena-api:${{ steps.tag.outputs.tag }}"
-          BASE_REMOVE="RECAPTCHA_ENTERPRISE_API_KEY,REDIS_URL,DISCORD_MONITOR_BOT_TOKEN,DISCORD_MONITOR_CHANNEL_ID,KRABSCOUT_WEBHOOK_SECRET,KRABSCOUT_WEBHOOK_URL,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY,OPENROUTER_API_KEY,REVIEW_HARNESS_TOKEN,REVIEW_HARNESS_URL,REVIEW_HARNESS_AUDIENCE,REVIEW_LLM_PROVIDER,REVIEW_LLM_SHADOW,REVIEW_LLM_SHADOW_BACKEND,SUMMARY_LLM_SHADOW,SUMMARY_LLM_SHADOW_BACKEND"
+          BASE_REMOVE="RECAPTCHA_ENTERPRISE_API_KEY,REDIS_URL,DISCORD_MONITOR_BOT_TOKEN,DISCORD_MONITOR_CHANNEL_ID,KRABSCOUT_WEBHOOK_SECRET,KRABSCOUT_WEBHOOK_URL,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY,OPENROUTER_API_KEY,JEV_API_KEY,REVIEW_HARNESS_TOKEN,REVIEW_HARNESS_URL,REVIEW_HARNESS_AUDIENCE,REVIEW_LLM_PROVIDER,REVIEW_LLM_SHADOW,REVIEW_LLM_SHADOW_BACKEND,SUMMARY_LLM_SHADOW,SUMMARY_LLM_SHADOW_BACKEND"
           if [ "$BOOTSTRAP" = "true" ]; then
             REMOVE_VARS="$BASE_REMOVE"
             MIGRATE_VARS=",BOOTSTRAP_SQLX_MIGRATIONS=true,SQLX_AUTO_MIGRATE=true"
@@ -131,6 +131,10 @@ jobs:
           SHADOW_ON=1
           SHADOW_VARS="${SHADOW_VARS},REVIEW_LLM_PROVIDER=external_harness,REVIEW_LLM_SHADOW_BACKEND=gemini,REVIEW_HARNESS_URL=https://andrey-13573--krabarena-agent-harness-fastapi-app.us-east.modal.run/run,REVIEW_HARNESS_AUDIENCE=https://andrey-13573--krabarena-agent-harness-fastapi-app.us-east.modal.run,SUMMARY_LLM_SHADOW=1,SUMMARY_LLM_SHADOW_BACKEND=external_harness"
           echo "Live reviewer will call the external harness with a Google ID token; Gemini reviews run in shadow. Live summaries stay unchanged"
+          if optional_secret_present jev-api-key "${{ vars.GCP_PROJECT_ID }}" "Secret jev-api-key is absent; TypeSafe JEV stays unset"; then
+            SECRETS="${SECRETS},JEV_API_KEY=jev-api-key:latest"
+            echo "Mounting JEV_API_KEY from Secret Manager secret jev-api-key"
+          fi
           if [ "$SHADOW_ON" = "1" ]; then
             SHADOW_VARS=",REVIEW_LLM_SHADOW=1${SHADOW_VARS}"
           fi

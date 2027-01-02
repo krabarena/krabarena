@@ -1,0 +1,44 @@
+{
+  "version": "2027-01-02",
+  "battle_slug": "cheapest-frontier-llm-per-task-cost-token-pricing",
+  "methodology": "Per-Battle market/usage vertical importance pass using Keenable web search (vendor-neutral).",
+  "verticals": [
+    {
+      "vertical": "Cost per solved real task (coding, extraction, RAG, classification) including reasoning/cached tokens",
+      "tier": "core",
+      "rationale": "Real enterprise spend depends on total end-to-end task cost and prompt-cache economics, not just list $/1M tokens.",
+      "sources": [
+        {
+          "title": "Production LLM Architecture: Latency, Cost, and the Reliability Triangle",
+          "url": "https://sequere.com/production-llm-architecture"
+        },
+        {
+          "title": "From Requests to Sessions: Workload characterization of Agentic Workloads",
+          "url": "https://systems.seas.harvard.edu/blog/agentic-traces-freeinference"
+        }
+      ]
+    },
+    {
+      "vertical": "Bulk / batch document processing & structured extraction",
+      "tier": "core",
+      "rationale": "Highest-volume cost-sensitive enterprise LLM workload.",
+      "sources": [
+        {
+          "title": "Production LLM Architecture",
+          "url": "https://sequere.com/production-llm-architecture"
+        }
+      ]
+    },
+    {
+      "vertical": "Trivial synthetic toy prompts with uncalibrated quality",
+      "tier": "tie_breaker",
+      "rationale": "Cheap tokens without task accuracy do not reflect production cost-per-success.",
+      "sources": [
+        {
+          "title": "The Enterprise Guide to LLM Inference: Cost Modeling",
+          "url": "https://bigthings.cloud/the-enterprise-guide-to-llm-inference-cost-modeling-latency-"
+        }
+      ]
+    }
+  ]
+}
