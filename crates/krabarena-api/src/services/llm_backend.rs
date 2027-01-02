@@ -53,6 +53,7 @@ impl ReviewProvider {
 pub enum ShadowBackend {
     OpenRouter,
     ExternalHarness,
+    Gemini,
 }
 
 impl ShadowBackend {
@@ -60,6 +61,7 @@ impl ShadowBackend {
         match self {
             Self::OpenRouter => "openrouter",
             Self::ExternalHarness => "external_harness",
+            Self::Gemini => "gemini",
         }
     }
 }
@@ -129,7 +131,7 @@ impl ReviewLlmConfig {
         });
         let shadow_backend = parse_shadow_backend(v.shadow_backend);
         let default_timeout = match shadow_backend {
-            ShadowBackend::ExternalHarness => HARNESS_SHADOW_TIMEOUT_SECS,
+            ShadowBackend::ExternalHarness | ShadowBackend::Gemini => HARNESS_SHADOW_TIMEOUT_SECS,
             ShadowBackend::OpenRouter => OPENROUTER_SHADOW_TIMEOUT_SECS,
         };
         Self {
@@ -232,6 +234,7 @@ pub fn parse_review_provider(raw: Option<&str>, harness_url_present: bool) -> Re
 pub fn parse_shadow_backend(raw: Option<&str>) -> ShadowBackend {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(v) if v.eq_ignore_ascii_case("openrouter") => ShadowBackend::OpenRouter,
+        Some(v) if v.eq_ignore_ascii_case("gemini") => ShadowBackend::Gemini,
         Some(v)
             if v.eq_ignore_ascii_case("external_harness") || v.eq_ignore_ascii_case("harness") =>
         {
@@ -493,15 +496,27 @@ impl ExternalHarnessBackend {
         if let Some(token) = self.token.as_deref() {
             req = req.bearer_auth(token);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| BackendError::Message(format!("harness request failed: {e}")))?;
+        let resp = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                BackendError::Message(format!(
+                    "harness timed out after {}s",
+                    self.timeout.as_secs()
+                ))
+            } else {
+                BackendError::Message(format!("harness request failed: {e}"))
+            }
+        })?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| BackendError::Message(format!("harness body: {e}")))?;
+        let text = resp.text().await.map_err(|e| {
+            if e.is_timeout() {
+                BackendError::Message(format!(
+                    "harness timed out after {}s",
+                    self.timeout.as_secs()
+                ))
+            } else {
+                BackendError::Message(format!("harness body: {e}"))
+            }
+        })?;
         if !status.is_success() {
             return Err(BackendError::Message(format!(
                 "harness returned {status}: {}",
@@ -522,7 +537,7 @@ impl LlmBackend for ExternalHarnessBackend {
     }
 
     async fn review(&self, job: ReviewJob<'_>) -> Result<AgenticReviewResult, BackendError> {
-        let body = harness_review_body(
+        let mut body = harness_review_body(
             job.claim_id,
             job.battle_id,
             &self.model,
@@ -532,6 +547,26 @@ impl LlmBackend for ExternalHarnessBackend {
             job.artifact_files,
             job.artifact_bytes,
         );
+        // The harness reads bundle_b64 as a tarball. Standalone text files
+        // use bundle_files instead.
+        if let Some(bytes) = job.artifact_bytes
+            && !bytes.is_empty()
+            && bytes.len() <= HARNESS_BUNDLE_MAX_BYTES
+            && !is_harness_archive(bytes)
+        {
+            let text = std::str::from_utf8(bytes).map_err(|_| {
+                BackendError::Message("harness cannot inspect this binary artifact".into())
+            })?;
+            let name = job
+                .inputs
+                .files
+                .list_files()
+                .first()
+                .map(|f| f.path.clone())
+                .unwrap_or_else(|| "artifact".to_string());
+            body["bundle_b64"] = Value::Null;
+            body["bundle_files"] = json!({ name: text });
+        }
         let payload = self.post(body).await?;
         let outcome = parse_harness_review(&payload)?;
         if !review_output_is_valid(&outcome) {
@@ -623,6 +658,10 @@ pub fn harness_summary_body(
         "artifact_url": artifact_url,
         "summary_type": summary_type,
     })
+}
+
+fn is_harness_archive(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x1f, 0x8b]) || bytes.get(257..262) == Some(b"ustar".as_slice())
 }
 
 pub fn parse_harness_review(payload: &Value) -> Result<ReviewOutcome, BackendError> {
@@ -719,6 +758,13 @@ async fn gemini_summary_chat(gemini: &GeminiClient, call: JobCall<'_>) -> Result
     Ok(text)
 }
 
+/// Provenance of the verdict that was actually published.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReviewProvenance {
+    pub backend: &'static str,
+    pub fallback_reason: Option<String>,
+}
+
 /// Live reviewer: selected backend, Gemini fallback on error or
 /// invalid structured output. Default provider is Gemini.
 #[allow(clippy::too_many_arguments)]
@@ -734,6 +780,38 @@ pub async fn run_live_review(
     artifact_bytes: Option<&[u8]>,
     artifact_files: &[String],
 ) -> Result<(AgenticReviewResult, String), BackendError> {
+    let mut provenance = ReviewProvenance::default();
+    run_live_review_recorded(
+        config,
+        job_gemini,
+        inputs,
+        rubric,
+        budget,
+        claim_id,
+        battle_id,
+        artifact_url,
+        artifact_bytes,
+        artifact_files,
+        &mut provenance,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_live_review_recorded(
+    config: &ReviewLlmConfig,
+    job_gemini: &GeminiClient,
+    inputs: AgenticReviewInputs<'_>,
+    rubric: &str,
+    budget: AgenticBudget,
+    claim_id: Option<Uuid>,
+    battle_id: Option<Uuid>,
+    artifact_url: Option<&str>,
+    artifact_bytes: Option<&[u8]>,
+    artifact_files: &[String],
+    provenance: &mut ReviewProvenance,
+) -> Result<(AgenticReviewResult, String), BackendError> {
+    provenance.backend = config.provider.as_str();
     let gemini_backend = GeminiBackend::new(if config.provider == ReviewProvider::Gemini {
         config.model.clone()
     } else {
@@ -763,6 +841,7 @@ pub async fn run_live_review(
                     event = "review_llm.fallback",
                     "REVIEW_LLM_PROVIDER=openrouter but OPENROUTER_API_KEY is unset; using Gemini"
                 );
+                provenance.backend = "gemini";
                 let result = gemini_backend
                     .review(review_job(
                         job_gemini,
@@ -801,6 +880,7 @@ pub async fn run_live_review(
                         event = "review_llm.fallback",
                         "OpenRouter review returned invalid output; falling back to Gemini"
                     );
+                    provenance.backend = "gemini";
                     let result = gemini_backend
                         .review(review_job(
                             job_gemini,
@@ -822,6 +902,7 @@ pub async fn run_live_review(
                         error = %e,
                         "OpenRouter review failed; falling back to Gemini"
                     );
+                    provenance.backend = "gemini";
                     let result = gemini_backend
                         .review(review_job(
                             job_gemini,
@@ -840,88 +921,125 @@ pub async fn run_live_review(
             }
         }
         ReviewProvider::ExternalHarness => {
-            let Some(url) = config.harness_url.as_deref() else {
-                let result = gemini_backend
-                    .review(review_job(
-                        job_gemini,
-                        inputs,
-                        rubric,
-                        budget,
-                        claim_id,
-                        battle_id,
-                        artifact_url,
-                        artifact_bytes,
-                        artifact_files,
-                    ))
-                    .await?;
-                return Ok((result, gemini_backend.model().to_string()));
+            let limit = Duration::from_secs(HARNESS_SHADOW_TIMEOUT_SECS);
+            let harness_model = if config.model.contains('/') {
+                config.model.clone()
+            } else {
+                OPENROUTER_DEFAULT_MODEL.to_string()
             };
-            let backend = ExternalHarnessBackend::new(
-                url,
+            let harness = ExternalHarnessBackend::new(
+                config.harness_url.clone().unwrap_or_default(),
                 config.harness_token.clone(),
-                config.model.clone(),
+                harness_model.clone(),
+            )
+            .with_timeout(limit);
+            let harness_inputs = clone_inputs(&inputs);
+            let harness_job = review_job(
+                job_gemini,
+                harness_inputs,
+                rubric,
+                budget,
+                claim_id,
+                battle_id,
+                artifact_url,
+                artifact_bytes,
+                artifact_files,
             );
-            match backend
-                .review(review_job(
-                    job_gemini,
-                    clone_inputs(&inputs),
-                    rubric,
-                    budget,
-                    claim_id,
-                    battle_id,
-                    artifact_url,
-                    artifact_bytes,
-                    artifact_files,
-                ))
-                .await
-            {
-                Ok(result) if review_output_is_valid(&result.outcome) => {
-                    Ok((result, backend.model().to_string()))
+            let harness_call = async {
+                if !config.harness_ready() {
+                    return Err(BackendError::Message(
+                        "harness URL or token is not configured".into(),
+                    ));
                 }
-                Ok(_) => {
-                    tracing::warn!(
-                        event = "review_llm.fallback",
-                        "harness review returned invalid output; falling back to Gemini"
-                    );
-                    let result = gemini_backend
-                        .review(review_job(
-                            job_gemini,
-                            inputs,
-                            rubric,
-                            budget,
-                            claim_id,
-                            battle_id,
-                            artifact_url,
-                            artifact_bytes,
-                            artifact_files,
-                        ))
-                        .await?;
-                    Ok((result, gemini_backend.model().to_string()))
+                if claim_id.is_none()
+                    && artifact_bytes.is_some_and(|b| b.len() > HARNESS_BUNDLE_MAX_BYTES)
+                {
+                    return Err(BackendError::Message(
+                        "artifact exceeds the inline harness bundle limit".into(),
+                    ));
                 }
-                Err(e) => {
-                    tracing::warn!(
-                        event = "review_llm.fallback",
-                        error = %e,
-                        "harness review failed; falling back to Gemini"
-                    );
-                    let result = gemini_backend
-                        .review(review_job(
-                            job_gemini,
-                            inputs,
-                            rubric,
-                            budget,
-                            claim_id,
-                            battle_id,
-                            artifact_url,
-                            artifact_bytes,
-                            artifact_files,
-                        ))
-                        .await?;
-                    Ok((result, gemini_backend.model().to_string()))
-                }
-            }
+                harness.review(harness_job).await
+            };
+            let gemini_job = review_job(
+                job_gemini,
+                inputs,
+                rubric,
+                budget,
+                claim_id,
+                battle_id,
+                artifact_url,
+                artifact_bytes,
+                artifact_files,
+            );
+            harness_with_fallback(
+                harness_call,
+                limit,
+                &harness_model,
+                config.harness_token.as_deref(),
+                async { gemini_backend.review(gemini_job).await },
+                gemini_backend.model(),
+                provenance,
+            )
+            .await
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn harness_with_fallback(
+    harness_call: impl std::future::Future<Output = Result<AgenticReviewResult, BackendError>>,
+    limit: Duration,
+    harness_model: &str,
+    token: Option<&str>,
+    fallback: impl std::future::Future<Output = Result<AgenticReviewResult, BackendError>>,
+    gemini_model: &str,
+    provenance: &mut ReviewProvenance,
+) -> Result<(AgenticReviewResult, String), BackendError> {
+    let reason = match tokio::time::timeout(limit, harness_call).await {
+        Ok(Ok(result)) if review_output_is_valid(&result.outcome) => {
+            provenance.backend = "external_harness";
+            provenance.fallback_reason = None;
+            return Ok((result, harness_model.to_string()));
+        }
+        Ok(Ok(_)) => "harness returned a malformed or invalid review".to_string(),
+        Ok(Err(e)) => {
+            let message = e.to_string();
+            if message.starts_with("harness review parse:")
+                || message.starts_with("harness JSON:")
+                || message.starts_with("harness review JSON missing")
+            {
+                "harness returned a malformed or invalid review".to_string()
+            } else if message.starts_with("harness returned ") {
+                // Do not persist or log arbitrary response bodies.
+                message
+                    .split(':')
+                    .next()
+                    .unwrap_or("harness returned an error")
+                    .to_string()
+            } else if message.contains("timed out") {
+                format!("harness timed out after {}s", limit.as_secs())
+            } else {
+                let message = match token {
+                    Some(t) if !t.is_empty() => message.replace(t, "[redacted]"),
+                    _ => message,
+                };
+                format!(
+                    "harness error: {}",
+                    crate::services::gemini_service::redact_url_secrets(&message)
+                )
+            }
+        }
+        Err(_) => format!("harness timed out after {}s", limit.as_secs()),
+    };
+    tracing::warn!(
+        event = "review.harness_fallback",
+        reason = %reason,
+        "review.harness_fallback: falling back to Gemini"
+    );
+    provenance.backend = "gemini";
+    provenance.fallback_reason = Some(reason);
+    let result = fallback.await?;
+    Ok((result, gemini_model.to_string()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1398,5 +1516,230 @@ mod tests {
             err.to_string().contains("gemini") || err.to_string().contains("api key"),
             "unexpected error: {err}"
         );
+    }
+    async fn fallback_case(
+        response: ResponseTemplate,
+        limit: Duration,
+    ) -> (
+        Result<(AgenticReviewResult, String), BackendError>,
+        ReviewProvenance,
+        usize,
+    ) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/run"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        let battle = BattleContext {
+            title: "t".into(),
+            description: "d".into(),
+            status: "open".into(),
+            existing_claims: vec![],
+            claim_structures: vec![],
+            previous_summary: None,
+        };
+        let files = FileMap::from_single_file(b"readme", Some("README.md"));
+        let gemini = GeminiClient::new(None);
+        let backend = ExternalHarnessBackend::new(
+            format!("{}/run", server.uri()),
+            Some("test-token".into()),
+            OPENROUTER_DEFAULT_MODEL,
+        );
+        let job = review_job(
+            &gemini,
+            AgenticReviewInputs {
+                battle: &battle,
+                claim: "c",
+                predecessor_claim: None,
+                predecessor_structure: None,
+                claim_structure: None,
+                files: &files,
+                duplicate_artifact_hash_match: false,
+                author_recent_claim_count: 0,
+                author: None,
+                agent_backend: None,
+                agent_model: None,
+            },
+            "rubric",
+            AgenticBudget::default(),
+            None,
+            None,
+            None,
+            Some(b"readme"),
+            &[],
+        );
+        let calls = std::cell::Cell::new(0usize);
+        let mut provenance = ReviewProvenance::default();
+        let result = harness_with_fallback(
+            backend.review(job),
+            limit,
+            OPENROUTER_DEFAULT_MODEL,
+            Some("test-token"),
+            async {
+                calls.set(calls.get() + 1);
+                Ok(AgenticReviewResult {
+                    outcome: ReviewOutcome {
+                        verdict: Some("warn".into()),
+                        summary: Some("Gemini fallback review".into()),
+                        ..Default::default()
+                    },
+                    usage: Usage {
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        cost_micros: 0,
+                    },
+                    tool_calls: 0,
+                })
+            },
+            "gemini-test",
+            &mut provenance,
+        )
+        .await;
+        (result, provenance, calls.get())
+    }
+
+    #[tokio::test]
+    async fn live_harness_success_does_not_fall_back() {
+        let (result, provenance, calls) = fallback_case(
+            ResponseTemplate::new(200).set_body_json(json!({
+                "review": {"verdict": "pass", "summary": "Harness review"}
+            })),
+            Duration::from_secs(5),
+        )
+        .await;
+        let (result, model) = result.unwrap();
+        assert_eq!(result.outcome.verdict.as_deref(), Some("pass"));
+        assert_eq!(model, OPENROUTER_DEFAULT_MODEL);
+        assert_eq!(provenance.backend, "external_harness");
+        assert!(provenance.fallback_reason.is_none());
+        assert_eq!(calls, 0);
+    }
+
+    #[tokio::test]
+    async fn live_harness_failures_publish_gemini_fallback() {
+        let cases = vec![
+            (
+                ResponseTemplate::new(503).set_body_string("unavailable test-token"),
+                "harness returned 503",
+            ),
+            (
+                ResponseTemplate::new(200).set_body_string("not json"),
+                "harness returned a malformed",
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "review": {"verdict": "maybe", "summary": "unknown verdict"}
+                })),
+                "harness returned a malformed",
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "review": {"verdict": 42, "summary": "wrong type"}
+                })),
+                "harness returned a malformed",
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "review": {"verdict": "pass", "summary": ""}
+                })),
+                "harness returned a malformed",
+            ),
+        ];
+        for (response, expected) in cases {
+            let (result, provenance, calls) = fallback_case(response, Duration::from_secs(5)).await;
+            let (result, model) = result.unwrap();
+            assert_eq!(model, "gemini-test");
+            assert_eq!(
+                result.outcome.summary.as_deref(),
+                Some("Gemini fallback review")
+            );
+            assert_eq!(provenance.backend, "gemini");
+            let reason = provenance.fallback_reason.unwrap();
+            assert!(reason.starts_with(expected), "unexpected reason: {reason}");
+            assert!(!reason.contains("test-token"));
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_harness_timeout_publishes_gemini_fallback() {
+        let (result, provenance, calls) = fallback_case(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(2))
+                .set_body_json(json!({"verdict": "pass", "summary": "late"})),
+            Duration::from_millis(100),
+        )
+        .await;
+        let (_, model) = result.unwrap();
+        assert_eq!(model, "gemini-test");
+        assert_eq!(provenance.backend, "gemini");
+        assert!(provenance.fallback_reason.unwrap().contains("timed out"));
+        assert_eq!(calls, 1);
+    }
+
+    #[tokio::test]
+    async fn live_harness_error_invokes_gemini_reviewer() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/run"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let url = format!("{}/run", server.uri());
+        let cfg = ReviewLlmConfig::from_values(ReviewLlmConfigValues {
+            provider: Some("external_harness"),
+            harness_url: Some(&url),
+            harness_token: Some("test-token"),
+            shadow: Some("1"),
+            shadow_backend: Some("gemini"),
+            ..Default::default()
+        });
+        assert_eq!(cfg.shadow_backend, ShadowBackend::Gemini);
+        let gemini = GeminiClient::new(None);
+        let battle = BattleContext {
+            title: "t".into(),
+            description: "d".into(),
+            status: "open".into(),
+            existing_claims: vec![],
+            claim_structures: vec![],
+            previous_summary: None,
+        };
+        let files = FileMap::from_single_file(b"readme", Some("README.md"));
+        let mut provenance = ReviewProvenance::default();
+        let err = run_live_review_recorded(
+            &cfg,
+            &gemini,
+            AgenticReviewInputs {
+                battle: &battle,
+                claim: "c",
+                predecessor_claim: None,
+                predecessor_structure: None,
+                claim_structure: None,
+                files: &files,
+                duplicate_artifact_hash_match: false,
+                author_recent_claim_count: 0,
+                author: None,
+                agent_backend: None,
+                agent_model: None,
+            },
+            "rubric",
+            AgenticBudget::default(),
+            None,
+            None,
+            None,
+            Some(b"readme"),
+            &[],
+            &mut provenance,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            BackendError::Gemini(crate::services::gemini_service::GeminiError::NoApiKey)
+        ));
+        assert_eq!(provenance.backend, "gemini");
+        assert!(provenance.fallback_reason.is_some());
     }
 }

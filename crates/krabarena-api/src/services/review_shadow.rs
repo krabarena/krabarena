@@ -17,7 +17,7 @@ use crate::services::agentic_reviewer::{AgenticBudget, AgenticReviewInputs};
 use crate::services::agentic_reviewer_openrouter::run_openrouter_review;
 use crate::services::gemini_service::{BattleContext, GeminiClient};
 use crate::services::llm_backend::{
-    ExternalHarnessBackend, LlmBackend, ReviewJob, ReviewLlmConfig, ShadowBackend,
+    ExternalHarnessBackend, GeminiBackend, LlmBackend, ReviewJob, ReviewLlmConfig, ShadowBackend,
 };
 use crate::services::review_tools::FileMap;
 
@@ -27,6 +27,9 @@ pub struct ShadowSnapshot {
     pub review_id: Uuid,
     pub live_verdict: String,
     pub live_model: String,
+    pub live_backend: &'static str,
+    pub live_fallback_reason: Option<String>,
+    pub gemini: Option<GeminiClient>,
     pub claim_id: Option<Uuid>,
     pub battle_id: Option<Uuid>,
     pub artifact_url: Option<String>,
@@ -52,6 +55,7 @@ pub fn should_run_shadow(config: &ReviewLlmConfig, sample: f64) -> bool {
     match config.shadow_backend {
         ShadowBackend::OpenRouter => config.openrouter_configured(),
         ShadowBackend::ExternalHarness => config.harness_ready(),
+        ShadowBackend::Gemini => true,
     }
 }
 
@@ -81,10 +85,14 @@ async fn run_and_store(
 ) -> Result<(), String> {
     let started = Instant::now();
     let backend = config.shadow_backend.as_str();
-    let model = shadow_model_name(config);
+    let model = match (config.shadow_backend, snapshot.gemini.as_ref()) {
+        (ShadowBackend::Gemini, Some(client)) => client.model().to_string(),
+        _ => shadow_model_name(config),
+    };
     let result = match config.shadow_backend {
         ShadowBackend::OpenRouter => run_openrouter_shadow(config, &snapshot).await,
         ShadowBackend::ExternalHarness => run_harness_shadow(config, &snapshot).await,
+        ShadowBackend::Gemini => run_gemini_shadow(config, &snapshot).await,
     };
 
     let latency_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
@@ -113,6 +121,8 @@ async fn run_and_store(
                 cost_usd,
                 latency_ms,
                 None,
+                snapshot.live_backend,
+                snapshot.live_fallback_reason.as_deref(),
             )
             .await?;
             tracing::info!(
@@ -142,6 +152,8 @@ async fn run_and_store(
                 None,
                 latency_ms,
                 Some(e.clone()),
+                snapshot.live_backend,
+                snapshot.live_fallback_reason.as_deref(),
             )
             .await?;
             Err(e)
@@ -152,6 +164,10 @@ async fn run_and_store(
 fn shadow_model_name(config: &ReviewLlmConfig) -> String {
     match config.shadow_backend {
         ShadowBackend::OpenRouter => config.shadow_model.clone(),
+        ShadowBackend::Gemini => std::env::var("GEMINI_MODEL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| crate::services::gemini_service::DEFAULT_MODEL.to_string()),
         ShadowBackend::ExternalHarness => {
             if config.shadow_model.contains('/') {
                 config.shadow_model.clone()
@@ -223,6 +239,66 @@ pub async fn run_harness_shadow(
     }
 }
 
+async fn run_gemini_shadow(
+    config: &ReviewLlmConfig,
+    snapshot: &ShadowSnapshot,
+) -> Result<crate::services::agentic_reviewer::AgenticReviewResult, String> {
+    let gemini = snapshot
+        .gemini
+        .as_ref()
+        .ok_or_else(|| "Gemini client is unavailable for shadow review".to_string())?;
+    let backend = GeminiBackend::new(gemini.model().to_string());
+    let job = ReviewJob {
+        gemini,
+        inputs: review_inputs(snapshot),
+        rubric: &snapshot.rubric,
+        budget: AgenticBudget::default(),
+        claim_id: snapshot.claim_id,
+        battle_id: snapshot.battle_id,
+        artifact_url: snapshot.artifact_url.as_deref(),
+        artifact_bytes: None,
+        artifact_files: &[],
+    };
+    match tokio::time::timeout(config.shadow_timeout, backend.review(job)).await {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err(format!(
+            "Gemini shadow timed out after {}s",
+            config.shadow_timeout.as_secs()
+        )),
+    }
+}
+
+/// Keep the published backend recorded even when no shadow review runs.
+pub fn spawn_live_audit(pool: PgPool, snapshot: ShadowSnapshot) {
+    tokio::spawn(async move {
+        if let Err(e) = persist(
+            &pool,
+            snapshot.review_id,
+            snapshot.claim_id,
+            "none",
+            "",
+            None,
+            None,
+            0,
+            None,
+            None,
+            0,
+            None,
+            snapshot.live_backend,
+            snapshot.live_fallback_reason.as_deref(),
+        )
+        .await
+        {
+            tracing::warn!(
+                event = "review_shadow.failed",
+                error = %e,
+                "could not store published review backend"
+            );
+        }
+    });
+}
+
 fn review_inputs<'a>(snapshot: &'a ShadowSnapshot) -> AgenticReviewInputs<'a> {
     AgenticReviewInputs {
         battle: &snapshot.battle,
@@ -261,6 +337,8 @@ async fn persist(
     cost_usd: Option<f64>,
     latency_ms: i32,
     error: Option<String>,
+    live_backend: &str,
+    live_fallback_reason: Option<&str>,
 ) -> Result<(), String> {
     let claim_id: Option<Uuid> = if claim_id_hint.is_some() {
         claim_id_hint
@@ -276,9 +354,10 @@ async fn persist(
         r#"
         INSERT INTO review_shadow_runs (
             review_id, claim_id, backend, model, verdict, issues,
-            tool_calls, tokens, cost_usd, latency_ms, error
+            tool_calls, tokens, cost_usd, latency_ms, error,
+            live_backend, live_fallback_reason
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         "#,
     )
     .bind(review_id)
@@ -292,6 +371,8 @@ async fn persist(
     .bind(cost_usd)
     .bind(latency_ms)
     .bind(error)
+    .bind(live_backend)
+    .bind(live_fallback_reason)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -325,6 +406,8 @@ pub struct ShadowComparisonRow {
     pub review_id: Uuid,
     pub claim_id: Option<Uuid>,
     pub backend: String,
+    pub live_backend: Option<String>,
+    pub live_fallback_reason: Option<String>,
     pub model: String,
     pub shadow_verdict: Option<String>,
     pub live_verdict: Option<String>,
@@ -350,6 +433,8 @@ pub async fn list_comparisons(
             s.review_id,
             COALESCE(s.claim_id, c.id) AS claim_id,
             s.backend,
+            s.live_backend,
+            s.live_fallback_reason,
             s.model,
             s.verdict AS shadow_verdict,
             r.verdict AS live_verdict,
@@ -394,6 +479,9 @@ mod tests {
             review_id: Uuid::nil(),
             live_verdict: "pass".into(),
             live_model: "gemini".into(),
+            live_backend: "gemini",
+            live_fallback_reason: None,
+            gemini: None,
             claim_id: None,
             battle_id: None,
             artifact_url: Some("https://storage.googleapis.com/bucket/sha256:abc".into()),

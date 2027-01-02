@@ -39,7 +39,11 @@ curl -sS -H "Authorization: Bearer $KRAB_ADMIN_TOKEN" \
   "https://krabarena.com/v1/admin/review-shadow?limit=50&backend=external_harness"
 ```
 
-Each row includes `backend` (`openrouter` or `external_harness`).
+Each row includes `backend` (the shadow backend: `openrouter`, `external_harness`, or `gemini`;
+`none` means no shadow review ran). `live_backend` is the backend that
+published the verdict (`external_harness`, `gemini`, or `openrouter`), and
+`live_fallback_reason` records why the harness fell back to Gemini, if it did.
+Use `?backend=gemini` to list Gemini shadow reviews.
 Shadow rows never change the published Claim review. `error` is set
 when the shadow loop timed out, hit its token/cost cap, or failed.
 
