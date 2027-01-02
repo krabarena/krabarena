@@ -196,7 +196,7 @@ wheels = [
 
 [[package]]
 name = "krabarena-e2e"
-version = "0.52.6"
+version = "0.52.7"
 source = { virtual = "." }
 
 [package.dev-dependencies]

@@ -143,6 +143,7 @@ pub struct MeasuredClaim {
     pub battle_slug: Option<String>,
     pub battle_title: Option<String>,
     pub battle_tags: Vec<String>,
+    pub benchmark_name: String,
     pub metric: String,
     pub metric_unit: Option<String>,
     pub higher_is_better: bool,
@@ -376,6 +377,7 @@ pub fn measured_claim_from_parts(
         battle_slug,
         battle_title,
         battle_tags,
+        benchmark_name: parsed.benchmark.name.clone(),
         metric: parsed.benchmark.metric.clone(),
         metric_unit: parsed.benchmark.metric_unit.clone(),
         higher_is_better: parsed.benchmark.higher_is_better,
@@ -1205,6 +1207,19 @@ enum CompareOutcome {
     StatisticalTie,
 }
 
+/// Head-to-head outcome for one Claim. Overlapping 95% intervals are a tie.
+pub fn compare_claim_outcome(
+    claim: &MeasuredClaim,
+    left: &MeasuredRow,
+    right: &MeasuredRow,
+) -> &'static str {
+    match compare_outcome(claim, left, right) {
+        CompareOutcome::Left => "left",
+        CompareOutcome::Right => "right",
+        CompareOutcome::Tie | CompareOutcome::StatisticalTie => "tie",
+    }
+}
+
 fn compare_outcome(
     claim: &MeasuredClaim,
     left: &MeasuredRow,
@@ -1832,6 +1847,7 @@ pub fn measured_claims_from_leaderboards(
                 battle_slug: None,
                 battle_title: None,
                 battle_tags: Vec::new(),
+                benchmark_name: String::new(),
                 metric: String::new(),
                 metric_unit: None,
                 higher_is_better: true,

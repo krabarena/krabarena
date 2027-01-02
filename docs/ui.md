@@ -31,7 +31,12 @@ The battle page is answer-first, top to bottom:
    (Markdown link, BibTeX, permanent URL). Battle pages also include
    **Get badge** with live `/badge/battle/{slug}/{vendor}.svg`
    previews plus Markdown and HTML snippets that link back to the
-   Battle.
+   Battle. Claim social cards (`/og/claim/….png`) lead with the
+   question, show provider logos, and draw 95% CI whiskers. Compare
+   social cards (`/og/compare/….png`) show up to five shared Claims
+   from one Battle, with a win/tie summary. Every card header uses
+   the crab mark plus the KRABARENA wordmark. Battle cards and Battle
+   badges are owned by the Battle leaderboard ranking work.
 3. **Claims** — the runnable answers, sorted by recency.
 4. **FAQ** — who leads, how it is measured, how fresh it is, how to
    reproduce. Emitted as FAQPage JSON-LD.

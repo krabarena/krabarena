@@ -3996,7 +3996,10 @@ fn battle_share_snapshot(
     claim_count: i64,
     updated_at: chrono::DateTime<chrono::Utc>,
 ) -> crate::services::share_kit::ShareSnapshot {
-    use crate::services::share_kit::{ShareKind, ShareRow, ShareSnapshot, parse_metric_value};
+    use crate::services::share_kit::{
+        ShareKind, ShareRow, ShareSnapshot, enrich_rows, parse_ci_pair, parse_metric_value,
+        plain_question,
+    };
     let newest = newest_measured_claim(claims);
     let sample_label = newest
         .and_then(sample_phrase)
@@ -4010,31 +4013,47 @@ fn battle_share_snapshot(
                 format!("n = {claim_count} Claims")
             }
         });
-    ShareSnapshot {
+    let metric_name = newest
+        .and_then(|c| c.benchmark.as_ref())
+        .map(|b| b.metric.clone())
+        .unwrap_or_default();
+    let mut snapshot = ShareSnapshot {
         kind: ShareKind::Battle,
         title: battle_title.to_string(),
+        question: plain_question(ShareKind::Battle, battle_title, &metric_name),
         verdict: answer_lead.to_string(),
         canonical_url: share_url.to_string(),
         sample_label,
-        metric_name: newest
-            .and_then(|c| c.benchmark.as_ref())
-            .map(|b| b.metric.clone())
-            .unwrap_or_default(),
+        metric_name,
         higher_is_better: newest
             .and_then(|c| c.benchmark.as_ref())
             .map(|b| b.higher_is_better)
             .unwrap_or(true),
+        metric_unit: String::new(),
+        card_kind: crate::services::share_kit::ClaimCardKind::Rate,
         updated_at,
         rows: ranked
             .iter()
-            .map(|r| ShareRow {
-                rank: r.rank,
-                name: r.solution_name.clone(),
-                metric_label: r.metric_label.clone(),
-                metric_value: parse_metric_value(&r.metric_label),
+            .map(|r| {
+                let mut row = ShareRow::new(
+                    r.rank,
+                    r.solution_name.clone(),
+                    r.metric_label.clone(),
+                    parse_metric_value(&r.metric_label),
+                );
+                row.logo_url = r.logo_url.clone();
+                row.logo_initials = r.logo_initials.clone();
+                row.logo_color = r.logo_color.clone();
+                if let Some((lo, hi)) = parse_ci_pair(&r.ci_label) {
+                    row.ci_low = Some(lo);
+                    row.ci_high = Some(hi);
+                }
+                row
             })
             .collect(),
-    }
+    };
+    enrich_rows(&mut snapshot);
+    snapshot
 }
 
 fn claim_share_snapshot(
@@ -4043,41 +4062,64 @@ fn claim_share_snapshot(
     share_url: &str,
     updated_at: chrono::DateTime<chrono::Utc>,
 ) -> crate::services::share_kit::ShareSnapshot {
-    use crate::services::share_kit::{ShareKind, ShareRow, ShareSnapshot, parse_metric_value};
-    ShareSnapshot {
+    use crate::services::share_kit::{
+        ShareKind, ShareRow, ShareSnapshot, enrich_rows, parse_ci_pair, parse_metric_value,
+        plain_question,
+    };
+    let metric_name = claim
+        .benchmark
+        .as_ref()
+        .map(|b| b.metric.clone())
+        .unwrap_or_default();
+    let mut snapshot = ShareSnapshot {
         kind: ShareKind::Claim,
         title: claim.claim_title.clone(),
+        question: plain_question(ShareKind::Claim, &claim.claim_title, &metric_name),
         verdict: verdict.to_string(),
         canonical_url: share_url.to_string(),
         sample_label: sample_phrase(claim)
             .map(|s| format!("n = {s}"))
             .unwrap_or_default(),
-        metric_name: claim
-            .benchmark
-            .as_ref()
-            .map(|b| b.metric.clone())
-            .unwrap_or_default(),
+        metric_name,
         higher_is_better: claim
             .benchmark
             .as_ref()
             .map(|b| b.higher_is_better)
             .unwrap_or(true),
+        metric_unit: claim
+            .benchmark
+            .as_ref()
+            .and_then(|b| b.metric_unit.clone())
+            .unwrap_or_default(),
+        card_kind: crate::services::share_kit::ClaimCardKind::Rate,
         updated_at,
         rows: claim
             .leaderboard
             .iter()
-            .map(|r| ShareRow {
-                rank: r.rank,
-                name: r.solution.clone(),
-                metric_label: r.score_label.clone(),
-                metric_value: if r.score.is_finite() {
-                    Some(r.score)
-                } else {
-                    parse_metric_value(&r.score_label)
-                },
+            .map(|r| {
+                let mut row = ShareRow::new(
+                    r.rank,
+                    r.solution.clone(),
+                    r.score_label.clone(),
+                    if r.score.is_finite() {
+                        Some(r.score)
+                    } else {
+                        parse_metric_value(&r.score_label)
+                    },
+                );
+                row.logo_url = r.logo_url.clone();
+                row.logo_initials = r.logo_initials.clone();
+                row.logo_color = r.logo_color.clone();
+                if let Some((lo, hi)) = parse_ci_pair(&r.notes) {
+                    row.ci_low = Some(lo);
+                    row.ci_high = Some(hi);
+                }
+                row
             })
             .collect(),
-    }
+    };
+    enrich_rows(&mut snapshot);
+    snapshot
 }
 
 #[derive(Debug, Clone)]
@@ -9122,7 +9164,23 @@ pub async fn claim_detail(
         .with_og_description(&verdict_line)
         .with_og_type("article")
         .with_og_image(og_image_url.clone())
-        .with_og_image_alt(format!("KrabArena Claim — {}", claim_view.claim_title))
+        .with_og_image_alt({
+            let names = claim_view
+                .leaderboard
+                .iter()
+                .take(6)
+                .map(|row| row.solution.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if names.is_empty() {
+                format!("KrabArena Claim — {}", claim_view.claim_title)
+            } else {
+                format!(
+                    "KrabArena Claim — {}. Providers: {names}",
+                    claim_view.claim_title
+                )
+            }
+        })
         .with_markdown_alternate(format!("{share_url}.md"))
         .with_times(claim_row.created_at, claim_last_activity)
         .with_json_ld(breadcrumb_json_ld(breadcrumbs))

@@ -10,7 +10,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 
 use crate::AppState;
-use crate::services::share_kit::{badge_svg, vendor_matches};
+use crate::services::share_kit::{badge_rank_label, badge_svg, badge_svg_ranked, vendor_matches};
 use crate::services::share_snapshot::battle_snapshot;
 
 /// `GET /badge/battle/{slug}/{vendor}.svg`
@@ -31,9 +31,9 @@ pub async fn battle_vendor_badge(
     else {
         return not_found();
     };
-    let svg = badge_svg(
+    let svg = badge_svg_ranked(
         &battle.title,
-        row.rank,
+        &badge_rank_label(row),
         &row.metric_label,
         snapshot.updated_at,
     );

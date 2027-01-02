@@ -2,9 +2,16 @@
 
 Release notes for every version.
 
-## 0.52.6 (2027-01-02) — **Faster Battle and Claim summary generation**
+## 0.52.7 (2027-01-02) — **Faster Battle and Claim summary generation**
 - Battle executive summaries and Claim share previews now generate with a lower-cost model
 - If that generator returns empty or invalid copy, the previous model still writes the summary
+
+## 0.52.6 (2027-01-02) — **Clearer share cards with logos and confidence ranges**
+- Claim social cards lead with the question in plain words, show provider logos, and draw 95% confidence ranges
+- Compare social cards put two providers head to head across the Claims they share in one Battle
+- Cards and badges carry the KrabArena crab mark next to the wordmark
+- Cards and rank badges say when the top providers are statistically tied instead of naming a sole winner
+- Claim social cards switch layout for cost tradeoffs, lower-is-better metrics, multiple metrics, two-provider Claims, counts, and ties, and every chart axis shows units and a fitted scale
 
 ## 0.52.5 (2027-01-02) — **Claims show the benchmark they are built on**
 - Claim pages show a short "Based on" line with the public benchmark and its GitHub stars and citation count when those are known
