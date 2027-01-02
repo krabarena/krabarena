@@ -612,10 +612,6 @@ fn draw_quality_cost(
         };
         left + (right - left) * t.clamp(0.0, 1.0) as f32
     };
-    let y_of = |q: f64| {
-        let t = (q - qmin) / (qmax - qmin).max(1e-9);
-        bottom - (bottom - chart_top) * t as f32
-    };
     fill(pixmap, left, chart_top, 1.0, bottom - chart_top, TRACK);
     fill(pixmap, left, bottom, right - left, 1.0, TRACK);
     let x_ticks = if log {
@@ -649,7 +645,18 @@ fn draw_quality_cost(
     } else {
         snapshot.metric_unit.as_str()
     };
-    for tick in crate::services::share_kit::axis_ticks(qmin, qmax) {
+    let data_qmin = plotted_quals.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut y_ticks = crate::services::share_kit::axis_ticks(qmin, qmax);
+    let snapped = crate::services::share_kit::snap_axis_min_to_tick(qmin, data_qmin, &y_ticks);
+    if (snapped - qmin).abs() > 1e-9 {
+        qmin = snapped;
+        y_ticks = crate::services::share_kit::axis_ticks(qmin, qmax);
+    }
+    let y_of = |q: f64| {
+        let t = (q - qmin) / (qmax - qmin).max(1e-9);
+        bottom - (bottom - chart_top) * t as f32
+    };
+    for tick in y_ticks.iter().copied() {
         let y = y_of(tick);
         fill(pixmap, left - 6.0, y, 6.0, 1.0, MUTED);
         let label = if y_unit == "%" {
@@ -688,17 +695,19 @@ fn draw_quality_cost(
         MUTED,
         &y_title,
     );
-    let better_x = 48.0 + text_width(regular(), 12.0, &y_title) + 18.0;
-    if let Some(note) = crate::services::share_kit::axis_origin_note(qmin, y_unit) {
+    let mut better_x = 48.0 + text_width(regular(), 12.0, &y_title) + 18.0;
+    if let Some(note) = crate::services::share_kit::axis_origin_note_from_ticks(&y_ticks, y_unit) {
+        let note_x = 48.0 + text_width(regular(), 12.0, &y_title) + 12.0;
         draw_text(
             pixmap,
             regular(),
             12.0,
-            (better_x + 78.0).max(430.0),
+            note_x,
             chart_top - 18.0,
             MUTED,
             &note,
         );
+        better_x = note_x + text_width(regular(), 12.0, &note) + 16.0;
     }
     line(
         pixmap,
@@ -773,7 +782,11 @@ fn draw_quality_cost(
         bottom - 28.0,
     );
     for (i, x, y, edge) in &marks {
-        let ring = if front.contains(i) { GOLD } else { MUTED };
+        let ring = if front.contains(i) {
+            GOLD
+        } else {
+            [0x2a, 0x4a, 0x3c]
+        };
         fill(
             pixmap,
             *x - logo / 2.0 - 3.0,
@@ -909,8 +922,14 @@ fn draw_quality_cost_bars(
     let raw_min = vals.iter().copied().fold(f64::INFINITY, f64::min);
     let raw_max = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let pad = ((raw_max - raw_min) * 0.15).max(1.0);
-    let axis_min = (raw_min - pad).max(0.0);
+    let mut axis_min = (raw_min - pad).max(0.0);
     let axis_max = raw_max + pad;
+    let mut ticks = crate::services::share_kit::axis_ticks(axis_min, axis_max);
+    let snapped = crate::services::share_kit::snap_axis_min_to_tick(axis_min, raw_min, &ticks);
+    if (snapped - axis_min).abs() > 1e-9 {
+        axis_min = snapped;
+        ticks = crate::services::share_kit::axis_ticks(axis_min, axis_max);
+    }
     let bar_x = 340.0;
     let bar_w = 520.0;
     let compact = rows.len() > 6;
@@ -984,7 +1003,7 @@ fn draw_quality_cost_bars(
     } else {
         snapshot.metric_unit.as_str()
     };
-    for tick in crate::services::share_kit::axis_ticks(axis_min, axis_max) {
+    for tick in ticks.iter().copied() {
         let x = bar_x + bar_w * bar_frac(tick, axis_min, axis_max, false);
         let label = if unit == "%" {
             format!("{tick:.0}%")
@@ -1003,16 +1022,9 @@ fn draw_quality_cost_bars(
     }
     let title = crate::services::share_kit::plain_axis_title(&snapshot.metric_name, unit);
     draw_text(pixmap, regular(), 12.0, bar_x, axis_y + 32.0, MUTED, &title);
-    if let Some(note) = crate::services::share_kit::axis_origin_note(axis_min, unit) {
-        draw_text(
-            pixmap,
-            regular(),
-            12.0,
-            bar_x + 280.0,
-            axis_y + 32.0,
-            MUTED,
-            &note,
-        );
+    if let Some(note) = crate::services::share_kit::axis_origin_note_from_ticks(&ticks, unit) {
+        let note_x = bar_x + text_width(regular(), 12.0, &title) + 16.0;
+        draw_text(pixmap, regular(), 12.0, note_x, axis_y + 32.0, MUTED, &note);
     }
     draw_text(
         pixmap,
@@ -1079,33 +1091,37 @@ fn shown_name(snapshot: &ShareSnapshot, i: usize) -> String {
 }
 
 fn pareto(snapshot: &ShareSnapshot) -> Vec<usize> {
-    let mut out = Vec::new();
-    for (i, row) in snapshot.rows.iter().enumerate() {
-        let (Some(c), Some(q)) = (row.cost, row.metric_value) else {
-            continue;
-        };
-        let dominated = snapshot.rows.iter().enumerate().any(|(j, other)| {
-            if i == j {
-                return false;
-            }
-            match (other.cost, other.metric_value) {
-                (Some(oc), Some(oq)) => {
-                    let better_q = if snapshot.higher_is_better {
-                        oq >= q
-                    } else {
-                        oq <= q
-                    };
-                    let better_c = oc <= c;
-                    let strict = (snapshot.higher_is_better && oq > q)
-                        || (!snapshot.higher_is_better && oq < q)
-                        || oc < c;
-                    better_q && better_c && strict
+    // Skyline: sort by cost, keep a point only when its quality is
+    // strictly better than every cheaper-or-equal point.
+    let mut pts: Vec<(usize, f64, f64)> = snapshot
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| Some((i, row.cost?, row.metric_value?)))
+        .collect();
+    pts.sort_by(|a, b| {
+        a.1.partial_cmp(&b.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then({
+                if snapshot.higher_is_better {
+                    b.2.partial_cmp(&a.2)
+                } else {
+                    a.2.partial_cmp(&b.2)
                 }
-                _ => false,
-            }
-        });
-        if !dominated {
+                .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    let mut out = Vec::new();
+    let mut best: Option<f64> = None;
+    for (i, _, q) in pts {
+        let keep = match best {
+            None => true,
+            Some(prev) if snapshot.higher_is_better => q > prev,
+            Some(prev) => q < prev,
+        };
+        if keep {
             out.push(i);
+            best = Some(q);
         }
     }
     out
@@ -1168,7 +1184,7 @@ fn draw_lower_better(
     } else {
         crate::services::share_kit::axis_ticks(axis_min, axis_max)
     };
-    for tick in ticks {
+    for tick in ticks.iter().copied() {
         let frac = bar_frac(tick, axis_min, axis_max, log);
         let x = bar_x + bar_w * frac;
         let label = if unit.is_empty() {
@@ -1180,16 +1196,9 @@ fn draw_lower_better(
     }
     let title = crate::services::share_kit::plain_axis_title(&snapshot.metric_name, unit);
     draw_text(pixmap, regular(), 12.0, bar_x, axis_y + 14.0, MUTED, &title);
-    if let Some(note) = crate::services::share_kit::axis_origin_note(axis_min, unit) {
-        draw_text(
-            pixmap,
-            regular(),
-            12.0,
-            bar_x + 180.0,
-            axis_y + 14.0,
-            MUTED,
-            &note,
-        );
+    if let Some(note) = crate::services::share_kit::axis_origin_note_from_ticks(&ticks, unit) {
+        let note_x = bar_x + text_width(regular(), 12.0, &title) + 16.0;
+        draw_text(pixmap, regular(), 12.0, note_x, axis_y + 14.0, MUTED, &note);
     }
     if snapshot.rows.iter().any(|r| r.p95.is_some()) {
         draw_text(pixmap, regular(), 12.0, 980.0, axis_y, GOLD, "| p95");
@@ -2022,5 +2031,45 @@ mod tests {
             row(7, "Bright Data SERP", 52.1, 1.5),
         ]);
         assert!(!quality_cost_fallback(&spread));
+    }
+
+    #[test]
+    fn working_fetch_frontier_ends_at_context_dev() {
+        // Bug: the step line ran flat to Firecrawl at ~$2.05 / 93.9%,
+        // even though Context.dev is cheaper and better at $2.045 / 97.8%.
+        let snapshot = snap(vec![
+            row(1, "Context.dev", 97.8, 2.045),
+            row(2, "Firecrawl", 93.9, 2.059),
+            row(3, "Keenable fetch", 92.2, 4.337),
+            row(4, "Parallel Extract", 90.0, 1.111),
+            row(5, "You.com contents", 84.4, 1.184),
+            row(6, "Exa contents", 76.7, 1.304),
+            row(7, "TinyFish", 72.2, 0.0),
+            row(8, "Tavily Extract", 70.0, 1.867),
+            row(9, "Browserbase Fetch", 61.1, 1.636),
+        ]);
+        let mut front = pareto(&snapshot);
+        front.sort_by(|a, b| {
+            snapshot.rows[*a]
+                .cost
+                .partial_cmp(&snapshot.rows[*b].cost)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let names: Vec<&str> = front
+            .iter()
+            .map(|i| snapshot.rows[*i].name.as_str())
+            .collect();
+        assert_eq!(names, vec!["TinyFish", "Parallel Extract", "Context.dev"]);
+        assert!(!names.contains(&"Firecrawl"));
+        let takeaway = frontier_takeaway(&snapshot);
+        assert!(
+            takeaway.contains("Best quality: Context.dev 97.8%"),
+            "{takeaway}"
+        );
+        assert!(
+            takeaway.contains("cheapest: TinyFish 72.2% at $0.00/1k"),
+            "{takeaway}"
+        );
+        assert!(!takeaway.contains("Firecrawl"), "{takeaway}");
     }
 }

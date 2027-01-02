@@ -54,10 +54,12 @@ Example: [`plain-http-and-browserbase-raw-hit-30-30-on-non-html-dev-urls-keenabl
 
 Purpose: show the tradeoff when the Claim records both a quality
 score and a cost. Markers are provider logos only. Both axes fit the
-plotted points. The Pareto frontier is the set of non-dominated
-points: no other provider is both cheaper and better. Those points
-get a gold ring and a step line, and the takeaway names the best
-quality and the cheapest frontier point. One cost outlier may sit on
+plotted points. The Pareto frontier is built by sorting on cost
+and keeping a point only when its quality is strictly better than
+every cheaper point. Those points get a gold ring and a step line,
+and the takeaway names the best quality and the cheapest frontier
+point. A note that the axis starts above zero uses the lowest drawn
+tick and sits next to the axis title. One cost outlier may sit on
 the right edge with a small arrow. If fewer than four distinct costs
 are present, a cost tier holds three or more providers, the remaining
 cost spread is under about 10%, or every quality difference sits

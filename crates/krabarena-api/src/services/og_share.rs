@@ -147,7 +147,7 @@ pub fn render_share_png_with_logos(
         row.ci_low = None;
         row.ci_high = None;
     }
-    let (axis_min, axis_max) = chart_axis(&axis_snapshot);
+    let (mut axis_min, axis_max) = chart_axis(&axis_snapshot);
     let shown = snapshot.rows.len().min(5);
     let axis_band = 28.0;
     let chart_floor = 560.0;
@@ -158,7 +158,17 @@ pub fn render_share_png_with_logos(
     let chart_top = chart_top_min + free / 2.0;
     let bar_x = 390.0;
     let bar_w = 520.0;
-    let ticks = axis_ticks(axis_min, axis_max);
+    let mut ticks = axis_ticks(axis_min, axis_max);
+    let data_min = axis_snapshot
+        .rows
+        .iter()
+        .filter_map(|r| r.ci_low.or(r.metric_value))
+        .fold(f64::INFINITY, f64::min);
+    let snapped = crate::services::share_kit::snap_axis_min_to_tick(axis_min, data_min, &ticks);
+    if (snapped - axis_min).abs() > 1e-9 {
+        axis_min = snapped;
+        ticks = axis_ticks(axis_min, axis_max);
+    }
     for (i, row) in snapshot.rows.iter().take(5).enumerate() {
         let row_y = chart_top + i as f32 * row_h;
         let rank_color = if row.rank == 1 || row.tied {
@@ -301,12 +311,13 @@ pub fn render_share_png_with_logos(
             MUTED,
             &title,
         );
-        if let Some(note) = crate::services::share_kit::axis_origin_note(axis_min, unit) {
+        if let Some(note) = crate::services::share_kit::axis_origin_note_from_ticks(&ticks, unit) {
+            let note_x = bar_x + text_width(font_regular(), 13.0, &title) + 16.0;
             draw_text(
                 &mut pixmap,
                 font_regular(),
                 13.0,
-                bar_x + 280.0,
+                note_x,
                 axis_y + 18.0,
                 MUTED,
                 &note,

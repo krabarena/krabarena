@@ -82,14 +82,18 @@ fn preferred_cost(metrics: &serde_json::Map<String, serde_json::Value>) -> Optio
 
 fn cost_key_rank(key: &str) -> u8 {
     let k = key.to_ascii_lowercase();
-    if k.contains("1k") || k.contains("1000") {
+    if k.contains("list_") {
+        5
+    } else if k.contains("cost_per") || k.contains("working") {
         0
-    } else if k.contains("search_cost") || k.contains("api_cost") {
+    } else if k.contains("1k") || k.contains("1000") {
         1
-    } else if k.contains("agent_llm") || k.contains("llm_cost") {
-        3
-    } else {
+    } else if k.contains("search_cost") || k.contains("api_cost") {
         2
+    } else if k.contains("agent_llm") || k.contains("llm_cost") {
+        4
+    } else {
+        3
     }
 }
 
@@ -1184,6 +1188,19 @@ pub fn axis_origin_note(min: f64, unit: &str) -> Option<String> {
     }
 }
 
+/// The origin note must name the lowest drawn tick, not the padded domain.
+pub fn axis_origin_note_from_ticks(ticks: &[f64], unit: &str) -> Option<String> {
+    axis_origin_note(*ticks.first()?, unit)
+}
+
+/// Start the axis on the lowest tick when that tick still covers every value.
+pub fn snap_axis_min_to_tick(axis_min: f64, data_min: f64, ticks: &[f64]) -> f64 {
+    match ticks.first().copied() {
+        Some(lo) if lo > 0.05 && lo <= data_min + 1e-9 => lo,
+        _ => axis_min,
+    }
+}
+
 /// Horizontal bar width in 0..=100 for a top-5 chart.
 pub fn bar_percent(value: Option<f64>, values: &[Option<f64>], higher_is_better: bool) -> u32 {
     let nums: Vec<f64> = values
@@ -1517,6 +1534,36 @@ mod tests {
         });
         attach_claim_metrics(&mut snapshot, &structure);
         assert_eq!(snapshot.rows[0].cost, Some(0.268));
+    }
+
+    #[test]
+    fn claim_cost_prefers_working_price_over_list_price() {
+        let mut snapshot = sample_snapshot();
+        snapshot.kind = ShareKind::Claim;
+        snapshot.rows = vec![ShareRow::new(1, "Firecrawl", "93.9%", Some(93.9))];
+        let structure = serde_json::json!({
+            "leaderboard": [{
+                "solution": "Firecrawl",
+                "metrics": {
+                    "list_usd_per_1k": 2.0,
+                    "cost_per_1k_working_usd": 2.059
+                }
+            }]
+        });
+        attach_claim_metrics(&mut snapshot, &structure);
+        assert_eq!(snapshot.rows[0].cost, Some(2.059));
+    }
+
+    #[test]
+    fn axis_origin_note_uses_lowest_tick() {
+        let ticks = axis_ticks(57.0, 101.0);
+        let note = axis_origin_note_from_ticks(&ticks, "%").expect("note");
+        let lowest = ticks[0];
+        assert!(
+            note.contains(&format!("{lowest:.0}%")),
+            "{note} vs {lowest}"
+        );
+        assert_eq!(snap_axis_min_to_tick(57.0, 61.1, &ticks), ticks[0]);
     }
 
     #[test]
