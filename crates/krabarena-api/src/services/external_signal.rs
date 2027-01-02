@@ -756,6 +756,34 @@ pub async fn load_signal(
     Ok(row.map(ExternalSignal::from))
 }
 
+/// One query for a claim list. Missing rows are simply absent from the map.
+pub async fn load_signals(
+    pool: &PgPool,
+    claim_ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, ExternalSignal>, ApiError> {
+    if claim_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows = sqlx::query_as::<_, SignalRow>(
+        "SELECT claim_id, benchmark_name, benchmark_urls, github_stars, github_repo,
+                arxiv_id, citation_count, hf_downloads, hf_likes, mentions,
+                external_signal_score, rationale, provider, model, trajectory_pointer,
+                cost_usd, status, error, enriched_at
+         FROM claim_external_signals WHERE claim_id = ANY($1)",
+    )
+    .bind(claim_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| ApiError::Internal(e.into()))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let signal = ExternalSignal::from(row);
+            (signal.claim_id, signal)
+        })
+        .collect())
+}
+
 pub async fn store_operator_result(
     pool: &PgPool,
     claim_id: Uuid,

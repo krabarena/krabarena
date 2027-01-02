@@ -366,8 +366,19 @@ async fn attach_external_signal(pool: &PgPool, resp: &mut ClaimResponse) {
 }
 
 pub async fn attach_external_signals(pool: &PgPool, items: &mut [ClaimResponse]) {
+    let ids: Vec<Uuid> = items.iter().map(|c| c.id).collect();
+    let signals = match crate::services::external_signal::load_signals(pool, &ids).await {
+        Ok(signals) => signals,
+        Err(e) => {
+            tracing::warn!(?e, "external signal batch lookup failed");
+            return;
+        }
+    };
     for item in items.iter_mut() {
-        attach_external_signal(pool, item).await;
+        if let Some(signal) = signals.get(&item.id) {
+            item.external_signal_score = signal.external_signal_score;
+            item.external_signal = Some(signal.clone());
+        }
     }
 }
 
