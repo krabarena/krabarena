@@ -82,7 +82,11 @@
       {% if battle.short_summary_view.has_panels() %}
       <div class="result-grid">
         <div class="panel-section">
-          <div class="panel-title">Top 3 — leaderboard</div>
+          <div class="panel-title lb-brand-title">
+            <img class="brand-mark" src="/static/logo-crab.svg" alt="" width="22" height="18">
+            <span class="brand-text">KRAB<span class="ka-wm-arena">ARENA</span></span>
+            Top 3
+          </div>
           {% match battle.short_summary_view.mini_matrix %}
             {% when Some with (mini) %}
             {# Real Claims-Wins standings (top-3 × top-3), same data and
@@ -100,7 +104,7 @@
                     <span class="th-inner"><span class="th-label">{{ col.label }}</span></span>
                   </th>
                   {% endfor %}
-                  <th scope="col" class="wins-col">Pts</th>
+                  <th scope="col" class="wins-col">#</th>
                 </tr>
               </thead>
               <tbody>
@@ -132,7 +136,7 @@
                     <td class="claim-col">{{ cell.label }}</td>
                     {% endif %}
                   {% endfor %}
-                  <td class="rank wins-col">{% if row.points > 0 %}🏅 {% endif %}{{ row.points }}</td>
+                  <td class="rank wins-col">{{ row.points }}</td>
                 </tr>
               {% endfor %}
               </tbody>

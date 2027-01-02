@@ -18,21 +18,30 @@ The battle page is answer-first, top to bottom:
    `n`, and `Updated <date> · verified by N reruns`. The same answer
    text is the meta description and `og:description`. Status /
    temperature / domain chips and stat pills stay in the hero.
-2. **Ranked leaderboard** — provider logo, rank-biased precision
-   (RBP) score, bootstrap CI, how many of the selected Claims the
-   provider appears in, and verifications. Eligible Claims are
-   prefiltered (public, not superseded, not net-refuted, structured
-   leaderboard with at least two contenders). Up to five Claims are
-   then selected by JEV when a provider key is configured, otherwise
-   by a deterministic score. Within each selected Claim, providers
-   are ranked on that Claim's own metric and direction. Those ranks
-   are aggregated with RBP (`p = 0.8`), weighted by the selection
-   score. A provider missing from a selected Claim scores 0 for that
-   Claim. Providers whose bootstrap CI overlaps the leader share
-   rank `T1`. Rows that never appear on the selected Claims are
-   listed separately and are never sorted by a raw score from a
-   different benchmark. The page lists the selected Claims with
-   links. The 🏆 marks the RBP leader or tied leaders.
+2. **Ranked leaderboard** — one combined matrix. Rows are the top 10
+   providers by rank-biased precision (RBP); columns are the up to
+   five selected Claims. Each column header is a short benchmark
+   name, metric, and direction (`Fetch success % ↑`), linked to the
+   Claim. Each cell shows that provider's value and rank in that
+   Claim; the best cell in a column is highlighted; `—` means the
+   provider was not measured there. The row also shows rank (`T1`
+   for a statistical tie), favicon, name, an RBP bar with CI
+   whisker, and `in N/5` coverage. Eligible Claims are prefiltered
+   (public, not superseded, not net-refuted, structured leaderboard
+   with at least two contenders). Up to five Claims are then
+   selected by JEV when a provider key is configured, otherwise by
+   a deterministic score. Within each selected Claim, providers are
+   ranked on that Claim's own metric and direction. Those ranks are
+   aggregated with RBP (`p = 0.8`), weighted by the selection score.
+   A provider missing from a selected Claim scores 0 for that Claim.
+   Providers whose bootstrap CI overlaps the leader share rank `T1`.
+   Methodology, also-measured providers, and head-to-head compare
+   sit in collapsed `<details>` under the matrix. Compare is a
+   two-provider picker, not a link list under every row. Click a
+   Claim column to sort by that Claim's rank. On a phone the same
+   data is shown as stacked provider cards so each benchmark stays
+   readable. The crab logo and KRABARENA wordmark sit in the Battle
+   header and the leaderboard title.
    Directly under the leaderboard sits a compact share bar
    (`[data-share-bar]`): **Share on X** (verbatim one-line verdict +
    canonical URL), **Copy table as Markdown**, and **Cite this**
@@ -481,7 +490,7 @@ These pages are generated from live Claim leaderboards. A URL 404s when the corp
 - **`/alternatives/<vendor>`** — ranked alternatives from Battles the vendor competes in, with shared-Claim counts and the newest shared scores. The title uses the vendor’s main Battle topic, not a raw metric label.
 - **`/vendors/<slug>`** — every Battle and Claim the vendor appears in, ranks, key metrics, and links to its compare and alternatives pages. The title uses the vendor’s main Battle topic.
 - **Indexes** — `/compare`, `/alternatives`, and `/vendors` list only indexable pages. Those URLs are the ones in `sitemap-intent.xml`.
-- **Battle / Claim leaderboards** — indexable providers link to `/vendors/<slug>`, and indexable co-measured pairs get `Compare A vs B` links next to the row and in a Compare providers list.
+- **Battle / Claim leaderboards** — indexable providers link to `/vendors/<slug>`. Battle pages put head-to-head compare behind one collapsed picker; Claim pages may still list co-measured pairs.
 - **Quality gate** — a compare page is indexable when both names are products and the pair was measured together in at least 6 Claims on focus-area Battles (web search, fetch/access/scraping/crawling, markdown extraction, OCR/PDF, HTML parsing, rerankers/embeddings/routers, browser agents, headless browsers), or in exactly one such Claim with sample size n≥50. A vendor page is indexable when the vendor is a product and appears in at least 6 focus-area Claims. An alternatives page is indexable when the vendor page is indexable and at least 3 alternatives have shared measured Claims. Lane names (`baseline`, `control`), numeric labels, and strings that appear only with parameter parentheses stay below the gate.
 
 Vendor identity reuses the free-text `leaderboard[].solution` strings. Normalisation is case, spacing, parentheticals, and punctuation aliases only; nothing is written back to the database.

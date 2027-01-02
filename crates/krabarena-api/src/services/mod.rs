@@ -45,6 +45,7 @@ pub mod logo_assets;
 pub mod mentions;
 pub mod moderation_policy;
 pub mod notification_email;
+pub mod og_battle_matrix;
 pub mod og_brand;
 pub mod og_claim;
 pub mod og_image;

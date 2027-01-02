@@ -3897,11 +3897,79 @@ pub struct WinsMatrixRow {
     pub variant_names: Vec<String>,
 }
 
-/// One selected Claim shown under the Battle leaderboard.
+/// Matrix column for the combined Battle leaderboard.
 #[derive(Debug, Clone)]
-pub struct SelectedClaimView {
-    pub title: String,
+pub struct LeaderboardMatrixColumnView {
     pub href: String,
+    pub title: String,
+    pub header: String,
+    pub short_name: String,
+    pub sample_label: String,
+    pub date_label: String,
+    pub rationale: String,
+}
+
+/// One matrix cell, already formatted for HTML.
+#[derive(Debug, Clone)]
+pub struct LeaderboardMatrixCellView {
+    pub present: bool,
+    pub value_label: String,
+    pub rank_label: String,
+    pub is_best: bool,
+    pub bar_pct: u8,
+    pub sort_rank: u32,
+    pub tooltip: String,
+    pub column_header: String,
+    pub column_href: String,
+}
+
+/// One provider row of the combined matrix, with logos.
+#[derive(Debug, Clone)]
+pub struct LeaderboardMatrixRowView {
+    pub rank: u32,
+    pub rank_label: String,
+    pub tied: bool,
+    pub solution_name: String,
+    pub logo_url: Option<String>,
+    pub logo_initials: String,
+    pub logo_color: String,
+    pub logo_text_color: String,
+    pub vendor_href: Option<String>,
+    pub rbp_label: String,
+    pub rbp_bar_pct: u8,
+    pub ci_low_pct: u8,
+    pub ci_high_pct: u8,
+    pub ci_label: String,
+    pub in_top_label: String,
+    pub cells: Vec<LeaderboardMatrixCellView>,
+}
+
+/// Combined Battle leaderboard: top providers × selected Claims.
+#[derive(Debug, Clone, Default)]
+pub struct LeaderboardMatrixView {
+    pub columns: Vec<LeaderboardMatrixColumnView>,
+    pub rows: Vec<LeaderboardMatrixRowView>,
+}
+
+/// Provider option for the head-to-head compare picker.
+#[derive(Debug, Clone)]
+pub struct CompareProviderOption {
+    pub name: String,
+    pub slug: String,
+    pub logo_url: Option<String>,
+    pub logo_initials: String,
+}
+
+/// Everything the Battle page, markdown, OG card, and feed need
+/// from the shared RBP ranking.
+#[derive(Debug, Clone)]
+pub(crate) struct BattleLeaderboardView {
+    pub ranked: Vec<RankedLeaderboardRow>,
+    pub also_measured: Vec<RankedLeaderboardRow>,
+    pub answer: String,
+    pub method_note: String,
+    pub matrix: LeaderboardMatrixView,
+    pub compare_providers: Vec<CompareProviderOption>,
 }
 
 /// One row of the answer-first Battle leaderboard. Ranked by
@@ -4500,18 +4568,35 @@ fn ranked_row_from_matrix(
     }
 }
 
+fn leaderboard_claims_from_rows(
+    claims: &[ClaimWithAuthor],
+) -> Vec<crate::services::battle_leaderboard::LeaderboardClaim> {
+    claims
+        .iter()
+        .map(|c| {
+            crate::services::battle_leaderboard_store::claim_from_parts(
+                c.row.id,
+                c.row.slug.clone(),
+                &c.row.claim,
+                c.row.verify_count,
+                c.row.refute_count,
+                c.row.created_at,
+                c.row.updated_at,
+                c.row.visibility.clone().unwrap_or_else(|| "public".into()),
+                c.row.claim_structure.as_ref(),
+                Some(c.row.artifact_url.clone()).filter(|u| !u.is_empty()),
+                false,
+            )
+        })
+        .collect()
+}
+
 pub(crate) async fn battle_rbp_leaderboard(
     pool: &sqlx::PgPool,
     battle_id: uuid::Uuid,
     battle_title: &str,
     matrix: &WinsMatrix,
-) -> (
-    Vec<RankedLeaderboardRow>,
-    Vec<RankedLeaderboardRow>,
-    Vec<SelectedClaimView>,
-    String,
-    String,
-) {
+) -> BattleLeaderboardView {
     let claims =
         crate::services::battle_leaderboard_store::load_battle_claims(pool, battle_id).await;
     let selection = crate::services::battle_leaderboard_store::selection_for_render(
@@ -4521,31 +4606,186 @@ pub(crate) async fn battle_rbp_leaderboard(
         battle_title,
     )
     .await;
+    leaderboard_view_from_claims(&claims, &selection, matrix)
+}
+
+pub(crate) fn leaderboard_view_from_claims(
+    claims: &[crate::services::battle_leaderboard::LeaderboardClaim],
+    selection: &crate::services::battle_leaderboard::Selection,
+    matrix: &WinsMatrix,
+) -> BattleLeaderboardView {
     let names: Vec<(String, Vec<String>)> = matrix
         .rows
         .iter()
         .map(|r| (r.solution_name.clone(), r.variant_names.clone()))
         .collect();
-    let result = crate::services::battle_leaderboard::rank_providers(&claims, &selection, &names);
-    let ranked = result
+    let result = crate::services::battle_leaderboard::rank_providers(claims, selection, &names);
+    let rbp_matrix =
+        crate::services::battle_leaderboard::build_matrix(claims, selection, &result, &names, 10);
+    let ranked: Vec<RankedLeaderboardRow> = result
         .ranked
         .iter()
         .map(|p| ranked_row_from_matrix(matrix, p))
         .collect();
-    let also = result
+    let also: Vec<RankedLeaderboardRow> = result
         .also_measured
         .iter()
         .map(|p| ranked_row_from_matrix(matrix, p))
         .collect();
-    let selected = result
-        .selected
-        .into_iter()
-        .map(|c| SelectedClaimView {
-            title: c.title,
-            href: c.href,
+    let matrix_view = matrix_view_from_rbp(matrix, &rbp_matrix, &ranked);
+    let mut compare_providers: Vec<CompareProviderOption> = ranked
+        .iter()
+        .chain(also.iter())
+        .map(|row| CompareProviderOption {
+            name: row.solution_name.clone(),
+            slug: crate::services::intent_pages::vendor_slug(
+                &crate::services::intent_pages::vendor_identity(&row.solution_name),
+            ),
+            logo_url: row.logo_url.clone(),
+            logo_initials: row.logo_initials.clone(),
+        })
+        .filter(|p| !p.slug.is_empty())
+        .collect();
+    compare_providers.sort_by(|a, b| a.name.cmp(&b.name));
+    compare_providers.dedup_by(|a, b| a.slug == b.slug);
+    BattleLeaderboardView {
+        ranked,
+        also_measured: also,
+        answer: result.answer,
+        method_note: result.method_note,
+        matrix: matrix_view,
+        compare_providers,
+    }
+}
+
+fn matrix_view_from_rbp(
+    wins: &WinsMatrix,
+    rbp: &crate::services::battle_leaderboard::LeaderboardMatrix,
+    ranked: &[RankedLeaderboardRow],
+) -> LeaderboardMatrixView {
+    let columns = rbp
+        .columns
+        .iter()
+        .map(|c| LeaderboardMatrixColumnView {
+            href: c.href.clone(),
+            title: c.title.clone(),
+            header: c.header.clone(),
+            short_name: c.short_name.clone(),
+            sample_label: c.sample_label.clone(),
+            date_label: c.date_label.clone(),
+            rationale: c.rationale.clone(),
         })
         .collect();
-    (ranked, also, selected, result.answer, result.method_note)
+    let rows = rbp
+        .rows
+        .iter()
+        .map(|row| {
+            let ranked_row = ranked.iter().find(|r| {
+                r.solution_name.eq_ignore_ascii_case(&row.name)
+                    || crate::services::solution_names::normalize_name(&r.solution_name)
+                        == crate::services::solution_names::normalize_name(&row.name)
+            });
+            let wins_row = wins.rows.iter().find(|r| {
+                r.solution_name.eq_ignore_ascii_case(&row.name)
+                    || r.variant_names
+                        .iter()
+                        .any(|v| v.eq_ignore_ascii_case(&row.name))
+            });
+            LeaderboardMatrixRowView {
+                rank: row.rank,
+                rank_label: row.rank_label.clone(),
+                tied: row.tied,
+                solution_name: ranked_row
+                    .map(|r| r.solution_name.clone())
+                    .unwrap_or_else(|| row.name.clone()),
+                logo_url: ranked_row
+                    .and_then(|r| r.logo_url.clone())
+                    .or_else(|| wins_row.and_then(|r| r.logo_url.clone())),
+                logo_initials: ranked_row
+                    .map(|r| r.logo_initials.clone())
+                    .unwrap_or_else(|| row.name.chars().take(2).collect()),
+                logo_color: ranked_row
+                    .map(|r| r.logo_color.clone())
+                    .unwrap_or_else(|| "#666".into()),
+                logo_text_color: ranked_row
+                    .map(|r| r.logo_text_color.clone())
+                    .unwrap_or_else(|| "#fff".into()),
+                vendor_href: ranked_row.and_then(|r| r.vendor_href.clone()),
+                rbp_label: row.rbp_label.clone(),
+                rbp_bar_pct: row.rbp_bar_pct,
+                ci_low_pct: row.ci_low_pct,
+                ci_high_pct: row.ci_high_pct,
+                ci_label: row.ci_label.clone(),
+                in_top_label: row.in_top_label.clone(),
+                cells: row
+                    .cells
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| LeaderboardMatrixCellView {
+                        present: c.present,
+                        value_label: c.value_label.clone(),
+                        rank_label: c.rank_label.clone(),
+                        is_best: c.is_best,
+                        bar_pct: c.bar_pct,
+                        sort_rank: c.sort_rank,
+                        tooltip: c.tooltip.clone(),
+                        column_header: rbp
+                            .columns
+                            .get(i)
+                            .map(|col| col.header.clone())
+                            .unwrap_or_default(),
+                        column_href: rbp
+                            .columns
+                            .get(i)
+                            .map(|col| col.href.clone())
+                            .unwrap_or_default(),
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    LeaderboardMatrixView { columns, rows }
+}
+
+/// Top-3 × top-3 card used by the home feed and share previews.
+pub fn rbp_mini_matrix(view: &LeaderboardMatrixView) -> Option<MiniWinsMatrix> {
+    if view.columns.is_empty() || view.rows.is_empty() {
+        return None;
+    }
+    let columns: Vec<MiniCol> = view
+        .columns
+        .iter()
+        .take(3)
+        .map(|c| MiniCol {
+            label: c.short_name.clone(),
+            full: c.title.clone(),
+        })
+        .collect();
+    let col_n = columns.len();
+    let rows = view
+        .rows
+        .iter()
+        .take(3)
+        .map(|row| MiniRow {
+            solution_name: row.solution_name.clone(),
+            logo_url: row.logo_url.clone(),
+            points: row.rank,
+            cells: row
+                .cells
+                .iter()
+                .take(col_n)
+                .map(|c| MiniCell {
+                    label: if c.present {
+                        c.value_label.clone()
+                    } else {
+                        String::new()
+                    },
+                    is_win: c.is_best,
+                })
+                .collect(),
+        })
+        .collect();
+    Some(MiniWinsMatrix { columns, rows })
 }
 
 fn battle_faq_items(
@@ -4829,14 +5069,12 @@ struct BattleTemplate {
     answer_block: String,
     answer_lead: String,
     answer_meta: String,
-    ranked_leaderboard: Vec<RankedLeaderboardRow>,
     also_measured: Vec<RankedLeaderboardRow>,
-    selected_claims: Vec<SelectedClaimView>,
     leaderboard_method_note: String,
-    ranked_has_cost: bool,
     faq: Vec<FaqItem>,
     share_bar: ShareBarView,
-    compare_links: Vec<crate::services::intent_pages::CompareLink>,
+    leaderboard_matrix: LeaderboardMatrixView,
+    compare_providers: Vec<CompareProviderOption>,
 }
 
 #[derive(Template)]
@@ -5493,12 +5731,10 @@ struct BattleMdTemplate {
     claims: Vec<ClaimCardView>,
     answer_lead: String,
     answer_meta: String,
-    ranked_leaderboard: Vec<RankedLeaderboardRow>,
     also_measured: Vec<RankedLeaderboardRow>,
-    selected_claims: Vec<SelectedClaimView>,
     leaderboard_method_note: String,
-    ranked_has_cost: bool,
     compare_links: Vec<crate::services::intent_pages::CompareLink>,
+    leaderboard_matrix: LeaderboardMatrixView,
 }
 
 #[derive(Template)]
@@ -7186,7 +7422,19 @@ pub async fn index(
                         continue;
                     };
                     let matrix = wins_matrix_from_claims(claims, solutions, cfg.as_ref());
-                    if let Some(mini) = mini_wins_matrix(&matrix, 3, 3) {
+                    let lb_claims = leaderboard_claims_from_rows(claims);
+                    let selection =
+                        crate::services::battle_leaderboard_store::selection_for_render(
+                            &state.pool,
+                            uuid,
+                            &lb_claims,
+                            &card.title,
+                        )
+                        .await;
+                    let view = leaderboard_view_from_claims(&lb_claims, &selection, &matrix);
+                    if let Some(mini) = rbp_mini_matrix(&view.matrix) {
+                        card.short_summary_view.mini_matrix = Some(mini);
+                    } else if let Some(mini) = mini_wins_matrix(&matrix, 3, 3) {
                         card.short_summary_view.mini_matrix = Some(mini);
                     }
                 }
@@ -8456,7 +8704,8 @@ pub async fn battle_detail(
     // top-3 × top-3 mini matrix so the embedded battle card here shows
     // identical standings (no extra query — reuses the matrix already
     // built above).
-    card.short_summary_view.mini_matrix = mini_wins_matrix(&wins_matrix, 3, 3);
+    // Filled after the RBP board is built so the embedded card matches
+    // the combined leaderboard, not the older wins matrix.
 
     // Champion banner above the matrix. Sourced from the battle's
     // `executive_summary` when it names a matrix solution; falls back
@@ -8478,13 +8727,17 @@ pub async fn battle_detail(
     let extras =
         crate::web::page_extras::load_battle_extras(&state.pool, battle.id, battle.parent_id).await;
 
-    let (
-        mut ranked_leaderboard,
-        also_measured,
-        selected_claims,
-        rbp_answer,
-        leaderboard_method_note,
-    ) = battle_rbp_leaderboard(&state.pool, battle.id, &battle.title, &wins_matrix).await;
+    let mut board =
+        battle_rbp_leaderboard(&state.pool, battle.id, &battle.title, &wins_matrix).await;
+    if let Some(mini) = rbp_mini_matrix(&board.matrix) {
+        card.short_summary_view.mini_matrix = Some(mini);
+    } else {
+        card.short_summary_view.mini_matrix = mini_wins_matrix(&wins_matrix, 3, 3);
+    }
+    let mut ranked_leaderboard = board.ranked.clone();
+    let also_measured = board.also_measured.clone();
+    let rbp_answer = board.answer.clone();
+    let leaderboard_method_note = board.method_note.clone();
     let measured_for_links = measured_claims_from_views(&claims);
     let intent_corpus = crate::services::intent_pages::load_corpus(&state.pool).await;
     for row in ranked_leaderboard.iter_mut() {
@@ -8494,13 +8747,15 @@ pub async fn battle_detail(
         if !crate::services::intent_pages::vendor_is_indexable(&intent_corpus, &slug) {
             row.vendor_href = None;
         }
-        row.compare_links = crate::services::intent_pages::compare_links_for_row_gated(
-            &intent_corpus,
-            &measured_for_links,
-            &row.solution_name,
-            4,
-            true,
+        row.compare_links = Vec::new();
+    }
+    for row in board.matrix.rows.iter_mut() {
+        let slug = crate::services::intent_pages::vendor_slug(
+            &crate::services::intent_pages::vendor_identity(&row.solution_name),
         );
+        if !crate::services::intent_pages::vendor_is_indexable(&intent_corpus, &slug) {
+            row.vendor_href = None;
+        }
     }
     let compare_links = crate::services::intent_pages::compare_links_for_claims_gated(
         &intent_corpus,
@@ -8616,14 +8871,12 @@ pub async fn battle_detail(
         answer_block: answer_block.clone(),
         answer_lead: answer_lead.clone(),
         answer_meta: answer_meta.clone(),
-        ranked_leaderboard: ranked_leaderboard.clone(),
         also_measured: also_measured.clone(),
-        selected_claims: selected_claims.clone(),
         leaderboard_method_note: leaderboard_method_note.clone(),
-        ranked_has_cost: ranked_leaderboard.iter().any(|r| !r.cost_label.is_empty()),
         faq,
         share_bar,
-        compare_links: compare_links.clone(),
+        leaderboard_matrix: board.matrix.clone(),
+        compare_providers: board.compare_providers.clone(),
     };
     let md = BattleMdTemplate {
         meta,
@@ -8632,12 +8885,10 @@ pub async fn battle_detail(
         claims,
         answer_lead,
         answer_meta,
-        ranked_has_cost: ranked_leaderboard.iter().any(|r| !r.cost_label.is_empty()),
-        ranked_leaderboard,
         also_measured,
-        selected_claims,
         leaderboard_method_note,
         compare_links,
+        leaderboard_matrix: board.matrix,
     };
     crate::server_timing::record("compute", compute_started);
     let render_started = std::time::Instant::now();

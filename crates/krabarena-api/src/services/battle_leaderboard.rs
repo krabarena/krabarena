@@ -106,6 +106,58 @@ pub struct SelectedClaimLink {
     pub href: String,
 }
 
+/// One selected Claim as a matrix column.
+#[derive(Debug, Clone)]
+pub struct MatrixColumn {
+    pub id: Uuid,
+    pub href: String,
+    pub title: String,
+    pub header: String,
+    pub short_name: String,
+    pub metric_label: String,
+    pub direction: String,
+    pub higher_is_better: bool,
+    pub sample_label: String,
+    pub date_label: String,
+    pub rationale: String,
+}
+
+/// One provider × Claim cell.
+#[derive(Debug, Clone)]
+pub struct MatrixCell {
+    pub present: bool,
+    pub value_label: String,
+    pub rank: u32,
+    pub rank_label: String,
+    pub is_best: bool,
+    pub bar_pct: u8,
+    pub sort_rank: u32,
+    pub tooltip: String,
+}
+
+/// One provider row of the combined leaderboard matrix.
+#[derive(Debug, Clone)]
+pub struct MatrixRow {
+    pub rank: u32,
+    pub rank_label: String,
+    pub tied: bool,
+    pub name: String,
+    pub rbp: f64,
+    pub rbp_label: String,
+    pub rbp_bar_pct: u8,
+    pub ci_low_pct: u8,
+    pub ci_high_pct: u8,
+    pub ci_label: String,
+    pub in_top_label: String,
+    pub cells: Vec<MatrixCell>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LeaderboardMatrix {
+    pub columns: Vec<MatrixColumn>,
+    pub rows: Vec<MatrixRow>,
+}
+
 pub fn is_public_visibility(visibility: &str) -> bool {
     visibility.is_empty() || visibility == "public" || visibility == "adopted"
 }
@@ -360,13 +412,312 @@ pub fn rank_providers(
         row.rank_label = "—".into();
     }
 
-    let answer = answer_sentence(&ranked, selection, top_n);
+    let answer = answer_sentence(&ranked, top_n);
     LeaderboardResult {
         ranked,
         also_measured: also,
         answer,
         selected: selected_links,
         method_note: method_note(selection, top_n),
+    }
+}
+
+/// Combined provider × selected-Claim matrix. Top `max_rows` ranked
+/// providers; one column per selected Claim. Raw scores stay inside
+/// their own Claim — the overall order is still RBP.
+pub fn build_matrix(
+    claims: &[LeaderboardClaim],
+    selection: &Selection,
+    result: &LeaderboardResult,
+    provider_names: &[(String, Vec<String>)],
+    max_rows: usize,
+) -> LeaderboardMatrix {
+    let selected: Vec<&LeaderboardClaim> = selection
+        .claim_ids
+        .iter()
+        .filter_map(|id| claims.iter().find(|c| c.id == *id))
+        .collect();
+    if selected.is_empty() || result.ranked.is_empty() {
+        return LeaderboardMatrix::default();
+    }
+
+    let columns: Vec<MatrixColumn> = selected
+        .iter()
+        .map(|claim| {
+            let score = selection.claim_scores.get(&claim.id);
+            MatrixColumn {
+                id: claim.id,
+                href: format!(
+                    "/claims/{}",
+                    claim.slug.clone().unwrap_or_else(|| claim.id.to_string())
+                ),
+                title: claim.title.clone(),
+                header: column_header(claim),
+                short_name: short_benchmark_name(claim),
+                metric_label: short_benchmark_name(claim),
+                direction: if claim.higher_is_better {
+                    "↑".into()
+                } else {
+                    "↓".into()
+                },
+                higher_is_better: claim.higher_is_better,
+                sample_label: sample_label(claim),
+                date_label: claim.updated_at.format("%b %-d, %Y").to_string(),
+                rationale: claim_rationale(selection, score),
+            }
+        })
+        .collect();
+
+    let max_rbp = result
+        .ranked
+        .iter()
+        .map(|r| r.rbp)
+        .fold(0.0_f64, f64::max)
+        .max(1e-9);
+    let max_ci = result
+        .ranked
+        .iter()
+        .map(|r| r.ci_high)
+        .fold(max_rbp, f64::max)
+        .max(1e-9);
+
+    let rows = result
+        .ranked
+        .iter()
+        .take(max_rows)
+        .map(|provider| {
+            let variants = provider_names
+                .iter()
+                .find(|(name, _)| name == &provider.name)
+                .map(|(_, v)| v.as_slice())
+                .unwrap_or(&[]);
+            let cells = selected
+                .iter()
+                .map(|claim| cell_for(provider, variants, claim))
+                .collect();
+            MatrixRow {
+                rank: provider.rank,
+                rank_label: provider.rank_label.clone(),
+                tied: provider.tied,
+                name: provider.name.clone(),
+                rbp: provider.rbp,
+                rbp_label: provider.rbp_label.clone(),
+                rbp_bar_pct: pct_of(provider.rbp, max_rbp),
+                ci_low_pct: pct_of(provider.ci_low, max_ci),
+                ci_high_pct: pct_of(provider.ci_high, max_ci),
+                ci_label: provider.ci_label.clone(),
+                in_top_label: format!("{}/{}", provider.claims_in_top, provider.top_claim_count),
+                cells,
+            }
+        })
+        .collect();
+
+    LeaderboardMatrix { columns, rows }
+}
+
+fn cell_for(
+    provider: &RankedProvider,
+    variants: &[String],
+    claim: &LeaderboardClaim,
+) -> MatrixCell {
+    let Some(row) = provider_row(&provider.name, variants, claim) else {
+        return MatrixCell {
+            present: false,
+            value_label: "—".into(),
+            rank: 0,
+            rank_label: "—".into(),
+            is_best: false,
+            bar_pct: 0,
+            sort_rank: 9999,
+            tooltip: format!("Not measured on {}", claim.title),
+        };
+    };
+    let ranks = claim_ranks(claim);
+    let rank = ranks
+        .get(&normalize_name(&row.solution))
+        .copied()
+        .unwrap_or(0);
+    let value_label = crate::services::format_metric::format_metric_compact(
+        row.score,
+        claim.metric_unit.as_deref(),
+        Some(claim.metric.as_str()).filter(|s| !s.is_empty()),
+    );
+    let mut tip = format!("{} · {}", value_label, claim.title);
+    if let Some(n) = claim.sample_n {
+        tip.push_str(&format!(" · n={}", trim_num(n)));
+    }
+    if let (Some(lo), Some(hi)) = (row.ci_low, row.ci_high) {
+        tip.push_str(&format!(" · CI [{}, {}]", trim_num(lo), trim_num(hi)));
+    }
+    tip.push_str(&format!(" · {}", claim.updated_at.format("%b %-d, %Y")));
+    MatrixCell {
+        present: true,
+        value_label,
+        rank,
+        rank_label: if rank == 0 {
+            "—".into()
+        } else {
+            rank.to_string()
+        },
+        is_best: rank == 1,
+        bar_pct: column_bar_pct(row.score, claim),
+        sort_rank: if rank == 0 { 9999 } else { rank },
+        tooltip: tip,
+    }
+}
+
+fn column_bar_pct(score: f64, claim: &LeaderboardClaim) -> u8 {
+    let scores: Vec<f64> = claim
+        .rows
+        .iter()
+        .map(|r| r.score)
+        .filter(|s| s.is_finite())
+        .collect();
+    if scores.is_empty() {
+        return 0;
+    }
+    let min = scores.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if (max - min).abs() < 1e-12 {
+        return 100;
+    }
+    let t = if claim.higher_is_better {
+        (score - min) / (max - min)
+    } else {
+        (max - score) / (max - min)
+    };
+    ((t.clamp(0.0, 1.0) * 100.0).round() as u8).max(8)
+}
+
+fn pct_of(value: f64, max: f64) -> u8 {
+    ((value / max).clamp(0.0, 1.0) * 100.0).round() as u8
+}
+
+pub fn column_header(claim: &LeaderboardClaim) -> String {
+    let arrow = if claim.higher_is_better { "↑" } else { "↓" };
+    format!("{} {}", short_benchmark_name(claim), arrow)
+}
+
+pub fn short_benchmark_name(claim: &LeaderboardClaim) -> String {
+    let metric = shorten_metric(&claim.metric);
+    let unit = short_unit(claim.metric_unit.as_deref());
+    let base = if !metric.is_empty() {
+        metric
+    } else {
+        shorten_metric(claim.title.trim_start_matches('#').trim())
+    };
+    if unit.is_empty()
+        || base
+            .to_ascii_lowercase()
+            .contains(&unit.to_ascii_lowercase())
+    {
+        base
+    } else if unit == "%" {
+        format!("{base} %")
+    } else {
+        format!("{base} {unit}")
+    }
+}
+
+fn short_unit(unit: Option<&str>) -> String {
+    let Some(unit) = unit.map(str::trim).filter(|u| !u.is_empty()) else {
+        return String::new();
+    };
+    let lower = unit.to_ascii_lowercase();
+    if lower.contains('%') || lower.contains("percent") {
+        return "%".into();
+    }
+    if lower == "ms" || lower.starts_with("ms") {
+        return "ms".into();
+    }
+    if matches!(lower.as_str(), "score" | "fraction" | "ratio" | "count") {
+        return String::new();
+    }
+    if unit.len() <= 8 && !unit.contains(' ') {
+        return unit.to_string();
+    }
+    String::new()
+}
+
+fn shorten_metric(metric: &str) -> String {
+    let mut text = metric.trim().trim_start_matches('#').trim().to_string();
+    if text.is_empty() {
+        return String::new();
+    }
+    // Live Claims often store a sentence in `metric`. Keep the lead
+    // phrase so the column header stays readable.
+    for sep in [':', '(', ',', ';'] {
+        if let Some((head, _)) = text.split_once(sep) {
+            let head = head.trim();
+            if head.chars().count() >= 3 {
+                text = head.to_string();
+                break;
+            }
+        }
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() > 3 {
+        text = words[..3].join(" ");
+    }
+    if text.chars().count() > 22 {
+        text = text.chars().take(21).collect::<String>() + "…";
+    }
+    // snake_case metrics still read as words.
+    if text.contains('_') {
+        text = humanize_metric(&text);
+    }
+    text
+}
+
+fn humanize_metric(metric: &str) -> String {
+    let trimmed = metric.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    trimmed
+        .split(['_', '-'])
+        .filter(|p| !p.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn sample_label(claim: &LeaderboardClaim) -> String {
+    match claim.sample_n {
+        Some(n) => format!("n={}", trim_num(n)),
+        None => String::new(),
+    }
+}
+
+fn claim_rationale(selection: &Selection, score: Option<&ClaimScore>) -> String {
+    let method = if selection.method == "jev" {
+        "JEV"
+    } else {
+        "selection"
+    };
+    match score {
+        Some(s) => format!(
+            "{method} score {:.2} · confidence {:.2}. {}",
+            s.score, s.confidence, selection.rationale
+        ),
+        None => selection.rationale.clone(),
+    }
+}
+
+fn trim_num(n: f64) -> String {
+    if (n - n.round()).abs() < 1e-9 {
+        format!("{}", n.round() as i64)
+    } else {
+        format!("{n:.3}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
     }
 }
 
@@ -571,28 +922,21 @@ fn assign_tie_ranks(rows: &mut [RankedProvider]) {
     }
 }
 
-fn answer_sentence(ranked: &[RankedProvider], selection: &Selection, top_n: u32) -> String {
+fn answer_sentence(ranked: &[RankedProvider], top_n: u32) -> String {
     if ranked.is_empty() {
         return "No measured leader yet.".into();
     }
     let leaders: Vec<&RankedProvider> = ranked.iter().filter(|r| r.rank == 1).collect();
     let names: Vec<String> = leaders.iter().map(|r| r.name.clone()).collect();
-    let claim_word = if top_n == 1 { "Claim" } else { "Claims" };
-    let method = if selection.method == "jev" {
-        "JEV-selected"
+    let bench = if top_n == 1 {
+        "benchmark".to_string()
     } else {
-        "selected"
+        format!("{top_n} strongest benchmarks")
     };
     if names.len() == 1 {
-        format!(
-            "{} leads on rank-biased precision across the {top_n} {method} {claim_word}.",
-            names[0]
-        )
+        format!("{} leads across the {bench}.", names[0])
     } else {
-        format!(
-            "{} are tied for first on rank-biased precision across the {top_n} {method} {claim_word}.",
-            join_names(&names)
-        )
+        format!("{} are tied for #1 across the {bench}.", join_names(&names))
     }
 }
 
@@ -717,7 +1061,7 @@ mod tests {
             bright.rbp
         );
         assert!(!result.answer.contains("1%"));
-        assert!(result.answer.contains("rank-biased precision"));
+        assert!(result.answer.contains("strongest benchmarks") || result.answer.contains("leads"));
     }
 
     #[test]
@@ -749,7 +1093,66 @@ mod tests {
         assert_eq!(result.ranked[0].rank, 1);
         assert_eq!(result.ranked[1].rank, 1);
         assert_eq!(result.ranked[0].rank_label, "T1");
-        assert!(result.answer.contains("tied for first"));
+        assert!(result.answer.contains("tied for #1"));
+    }
+
+    #[test]
+    fn matrix_keeps_each_provider_once_and_marks_best_cells() {
+        let c1 = claim(
+            1,
+            true,
+            "fetch_success",
+            vec![("Keenable", 93.0, ""), ("Exa", 88.0, "")],
+        );
+        let mut c1 = c1;
+        c1.metric_unit = Some("%".into());
+        let c2 = claim(
+            2,
+            false,
+            "p50_latency",
+            vec![("Exa", 120.0, ""), ("Keenable", 180.0, "")],
+        );
+        let mut c2 = c2;
+        c2.metric_unit = Some("ms".into());
+        let claims = vec![c1, c2];
+        let mut selection = deterministic_selection(&claims, "web fetch");
+        selection.claim_ids = vec![Uuid::from_u128(1), Uuid::from_u128(2)];
+        let names = vec![
+            ("Keenable".into(), vec!["Keenable".into()]),
+            ("Exa".into(), vec!["Exa".into()]),
+        ];
+        let result = rank_providers(&claims, &selection, &names);
+        let matrix = build_matrix(&claims, &selection, &result, &names, 10);
+        assert_eq!(matrix.columns.len(), 2);
+        assert!(matrix.columns[0].header.contains('↑') || matrix.columns[1].header.contains('↑'));
+        assert!(matrix.columns.iter().any(|c| c.header.contains('↓')));
+        assert_eq!(matrix.rows.len(), 2);
+        let names_seen: Vec<_> = matrix.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names_seen.len(), 2);
+        assert!(
+            matrix
+                .rows
+                .iter()
+                .any(|r| r.cells.iter().any(|c| c.is_best))
+        );
+        assert!(
+            matrix.columns[0].header.contains('%') || matrix.columns[0].header.contains("Fetch")
+        );
+    }
+
+    #[test]
+    fn column_headers_stay_short_when_metric_is_a_sentence() {
+        let mut c = claim(
+            1,
+            true,
+            "Accuracy (%): share of questions whose final answer matches",
+            vec![("A", 1.0, ""), ("B", 0.5, "")],
+        );
+        c.metric_unit = Some("%".into());
+        let header = column_header(&c);
+        assert!(header.chars().count() <= 32, "{header}");
+        assert!(header.contains('↑'));
+        assert!(!header.contains("share of questions"));
     }
 
     #[test]

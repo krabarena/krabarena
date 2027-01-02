@@ -10,9 +10,26 @@ use crate::services::share_kit::{
     plain_question,
 };
 use crate::web::pages::{
-    ClaimCardView, apply_battle_logos, battle_rbp_leaderboard, claim_verdict_line,
-    load_public_battle_claims, newest_measured_claim, sample_phrase, wins_matrix_from_claims,
+    ClaimCardView, LeaderboardMatrixView, apply_battle_logos, battle_rbp_leaderboard,
+    claim_verdict_line, load_public_battle_claims, newest_measured_claim, sample_phrase,
+    wins_matrix_from_claims,
 };
+
+pub async fn battle_matrix_snapshot(
+    pool: &sqlx::PgPool,
+    id_or_slug: &str,
+) -> Option<(BattleRow, LeaderboardMatrixView)> {
+    let battle = load_battle(pool, id_or_slug).await?;
+    let claims_with_author = load_public_battle_claims(pool, battle.id).await;
+    let solutions = parse_solutions(&battle.solutions);
+    let matrix = wins_matrix_from_claims(
+        &claims_with_author,
+        &solutions,
+        battle.presentation_config.as_ref(),
+    );
+    let board = battle_rbp_leaderboard(pool, battle.id, &battle.title, &matrix).await;
+    Some((battle, board.matrix))
+}
 
 pub async fn battle_snapshot(
     pool: &sqlx::PgPool,
@@ -40,8 +57,9 @@ pub async fn battle_snapshot(
     for claim in claims.iter_mut() {
         apply_battle_logos(&solutions, &mut claim.leaderboard);
     }
-    let (mut ranked, _, _, answer_lead, _) =
-        battle_rbp_leaderboard(pool, battle.id, &battle.title, &matrix).await;
+    let board = battle_rbp_leaderboard(pool, battle.id, &battle.title, &matrix).await;
+    let mut ranked = board.ranked;
+    let answer_lead = board.answer;
     let patterns = crate::services::solution_names::load_vendor_patterns(pool)
         .await
         .unwrap_or_default();

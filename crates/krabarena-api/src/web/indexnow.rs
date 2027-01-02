@@ -17,6 +17,15 @@ const INDEXNOW_ENDPOINT: &str = "https://api.indexnow.org/indexnow";
 /// `/<key>.txt` to confirm we own the host.
 pub const DEFAULT_INDEXNOW_KEY: &str = "krabarena-indexnow-a3f91c2e";
 
+/// Serialize tests that mutate `INDEXNOW_KEY`. Parallel cargo tests
+/// otherwise race: one test sets `testindexnowkey` while another
+/// expects the committed default.
+#[cfg(test)]
+pub(crate) fn indexnow_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn indexnow_key() -> Option<String> {
     let from_env = std::env::var("INDEXNOW_KEY")
         .ok()
@@ -150,7 +159,8 @@ mod tests {
 
     #[test]
     fn default_key_is_used_when_env_is_unset() {
-        // SAFETY: test-only env mutation.
+        let _guard = indexnow_env_lock();
+        // SAFETY: test-only env mutation, serialized by the lock above.
         unsafe { std::env::remove_var("INDEXNOW_KEY") };
         assert_eq!(indexnow_key().as_deref(), Some(DEFAULT_INDEXNOW_KEY));
     }

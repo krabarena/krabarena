@@ -12,6 +12,7 @@
 @import "./components/home.css" layer(components);
 @import "./components/timeline.css" layer(components);
 @import "./components/leaderboards.css" layer(components);
+@import "./components/leaderboard-matrix.css" layer(components);
 @import "./components/prose.css" layer(components);
 @import "./components/notifications.css" layer(components);
 @import "./components/page-fragments.css" layer(components);

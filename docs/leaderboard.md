@@ -40,6 +40,11 @@ A bootstrap over the selected Claims produces a confidence interval.
 Providers whose interval overlaps the leader share rank `T1`, and the
 answer says they are tied for first.
 
+The Battle page shows this as one matrix: top providers as rows, the
+selected Claims as columns, each cell the provider's value and rank
+on that Claim. Social cards and the home feed use the same ranking,
+trimmed to the top 3 providers × top 3 Claims.
+
 Providers that never appear on the selected Claims are listed
 separately. They are not ranked by a raw score from another benchmark.
 

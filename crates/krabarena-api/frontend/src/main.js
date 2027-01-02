@@ -5,6 +5,7 @@ import { initAnalyticsDelegates } from "./analytics-delegates.js";
 import { initAnalytics } from "./analytics.js";
 import { initBattleCandidates } from "./battle-candidates.js";
 import { initBattlePage } from "./battle.js";
+import { initLeaderboardMatrix } from "./leaderboard-matrix.js";
 import { initChangelog } from "./changelog.js";
 import { initClaimPage } from "./claim-votes.js";
 import { initClipboard } from "./clipboard.js";
@@ -44,6 +45,7 @@ function initKrabFrontend() {
   initFeed();
   initChangelog();
   initBattlePage();
+  initLeaderboardMatrix();
   initClaimPage();
   initBattleCandidates();
   initProducers();

@@ -78,7 +78,7 @@ pub async fn load_selection(pool: &PgPool, battle_id: Uuid) -> Option<Selection>
 pub async fn load_battle_claims(pool: &PgPool, battle_id: Uuid) -> Vec<LeaderboardClaim> {
     let superseded = not_superseded("c");
     let sql =
-        format!("{CLAIM_LOAD_SQL} AND {superseded} ORDER BY c.updated_at DESC, c.created_at DESC");
+        format!("{CLAIM_LOAD_SQL} {superseded} ORDER BY c.updated_at DESC, c.created_at DESC");
     let rows = sqlx::query_as::<
         _,
         (
@@ -98,7 +98,10 @@ pub async fn load_battle_claims(pool: &PgPool, battle_id: Uuid) -> Vec<Leaderboa
     .bind(battle_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .unwrap_or_else(|e| {
+        tracing::error!(error = %e, battle = %battle_id, "leaderboard claim load failed");
+        Vec::new()
+    });
 
     rows.into_iter()
         .map(
