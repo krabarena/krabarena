@@ -69,8 +69,8 @@ impl ShadowBackend {
 pub const HARNESS_SHADOW_TIMEOUT_SECS: u64 = 150;
 /// OpenRouter shadow default, unchanged from the first shadow rollout.
 pub const OPENROUTER_SHADOW_TIMEOUT_SECS: u64 = 90;
-/// Match the harness artifact cap so a huge bundle is not posted inline.
-pub const HARNESS_BUNDLE_MAX_BYTES: usize = 50 * 1024 * 1024;
+/// Skip inline bundles above this size to limit memory use on 512 MiB instances.
+pub const HARNESS_BUNDLE_MAX_BYTES: usize = 20 * 1024 * 1024;
 
 /// Parsed reviewer + shadow + harness config. Built from explicit
 /// values so unit tests never mutate process env.
@@ -1097,6 +1097,26 @@ mod tests {
         );
         assert_eq!(body["files"][0], "README.md");
         assert!(body["bundle_b64"].as_str().unwrap().len() > 4);
+    }
+
+    #[test]
+    fn harness_review_body_skips_oversized_bundle() {
+        let bytes = vec![0u8; HARNESS_BUNDLE_MAX_BYTES + 1];
+        let oversized = harness_review_body(
+            None,
+            None,
+            "sandbox-model",
+            "# Title",
+            None,
+            Some("https://storage.googleapis.com/bucket/sha256:abc"),
+            &[],
+            Some(&bytes),
+        );
+        assert!(oversized["bundle_b64"].is_null());
+        assert_eq!(
+            oversized["artifact_url"],
+            "https://storage.googleapis.com/bucket/sha256:abc"
+        );
     }
 
     #[test]

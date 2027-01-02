@@ -457,7 +457,17 @@ pub async fn run_review(
             claim_id: inputs.claim_id,
             battle_id: inputs.battle_id,
             artifact_url: inputs.artifact_url.map(str::to_string),
-            artifact_bytes: inputs.artifact_bytes.to_vec(),
+            artifact_bytes: if review_cfg.shadow
+                && review_cfg.shadow_backend
+                    == crate::services::llm_backend::ShadowBackend::ExternalHarness
+                && review_cfg.harness_ready()
+                && inputs.artifact_bytes.len()
+                    <= crate::services::llm_backend::HARNESS_BUNDLE_MAX_BYTES
+            {
+                inputs.artifact_bytes.to_vec()
+            } else {
+                Vec::new()
+            },
             battle: battle_ctx.clone(),
             claim: inputs.claim.to_string(),
             predecessor_claim: inputs.predecessor_claim.map(str::to_string),
