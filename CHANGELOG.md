@@ -2,6 +2,10 @@
 
 Release notes for every version.
 
+## 0.52.10 (2027-01-02) — **Harness reviews use the Cloud Run identity**
+- Claim reviews sent to the agent harness authenticate with the server's Google identity instead of a shared token
+- Production and test deployments enable the harness from its URL and no longer mount the shared harness token
+
 ## 0.52.9 (2027-01-02) — **Agent harness can publish reviews**
 - Deployments with the harness token use the agent harness as the live Claim reviewer, with Gemini running in shadow for comparison
 - Harness errors, timeouts, and invalid reviews fall back to Gemini; deployments without the harness token keep Gemini live

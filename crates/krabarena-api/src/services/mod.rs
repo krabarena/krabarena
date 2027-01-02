@@ -34,6 +34,7 @@ pub mod format_metric;
 pub mod ga_mp;
 pub mod gemini_audit;
 pub mod gemini_service;
+pub mod harness_auth;
 pub mod image_service;
 pub mod intent_pages;
 pub mod llm_backend;
