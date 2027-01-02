@@ -151,6 +151,25 @@ fn takeaway(snapshot: &ShareSnapshot) -> String {
                 .unwrap_or("");
             format!("No winner — every provider scored {score}.")
         }
+        ClaimCardKind::QualityCost if quality_cost_fallback(snapshot) => {
+            let cheapest = snapshot
+                .rows
+                .iter()
+                .filter(|r| r.cost.is_some())
+                .min_by(|a, b| {
+                    a.cost
+                        .partial_cmp(&b.cost)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            match cheapest {
+                Some(row) => format!(
+                    "Quality tied; {} is cheapest at {}.",
+                    crate::services::share_kit::display_provider_name(&row.name),
+                    row.cost_label
+                ),
+                None => snapshot.verdict.clone(),
+            }
+        }
         ClaimCardKind::QualityCost => {
             let best = pareto(snapshot).into_iter().next();
             match best.and_then(|i| snapshot.rows.get(i)) {
@@ -167,8 +186,15 @@ fn takeaway(snapshot: &ShareSnapshot) -> String {
             let a = &snapshot.rows[0];
             let b = snapshot.rows.get(1);
             match b {
+                Some(b)
+                    if a.metric_value
+                        .zip(b.metric_value)
+                        .is_some_and(|(av, bv)| (av - bv).abs() < 1e-9) =>
+                {
+                    format!("Tie — both scored {}.", a.metric_label)
+                }
                 Some(b) if snapshot.higher_is_better => {
-                    if a.metric_value >= b.metric_value {
+                    if a.metric_value > b.metric_value {
                         format!(
                             "{} leads {} to {}.",
                             crate::services::share_kit::display_provider_name(&a.name),
@@ -204,6 +230,7 @@ fn takeaway(snapshot: &ShareSnapshot) -> String {
                 None => snapshot.verdict.clone(),
             }
         }
+        ClaimCardKind::MultiMetric => multi_metric_takeaway(snapshot),
         _ => {
             if let Some(leader) = snapshot.rows.first() {
                 format!(
@@ -216,6 +243,93 @@ fn takeaway(snapshot: &ShareSnapshot) -> String {
             }
         }
     }
+}
+
+fn multi_metric_takeaway(snapshot: &ShareSnapshot) -> String {
+    let rows: Vec<&crate::services::share_kit::ShareRow> = snapshot.rows.iter().take(4).collect();
+    let vals: Vec<f64> = rows.iter().filter_map(|r| r.metric_value).collect();
+    let tied = vals.len() >= 2 && vals.iter().all(|v| (v - vals[0]).abs() < 1e-6);
+    if !tied {
+        return snapshot
+            .rows
+            .first()
+            .map(|leader| {
+                format!(
+                    "{} leads at {}.",
+                    crate::services::share_kit::display_provider_name(&leader.name),
+                    leader.metric_label
+                )
+            })
+            .unwrap_or_else(|| snapshot.verdict.clone());
+    }
+    let hit = rows
+        .first()
+        .map(|r| r.metric_label.as_str())
+        .unwrap_or("the same score");
+    let count = rows.len();
+    let all = if count == 4 {
+        "All four".to_string()
+    } else {
+        format!("All {count}")
+    };
+    if let Some((key, lower)) = next_differentiating_metric(snapshot, &rows) {
+        let mut scored: Vec<(&crate::services::share_kit::ShareRow, f64)> = rows
+            .iter()
+            .filter_map(|r| r.extras.iter().find(|e| e.0 == key).map(|e| (*r, e.1)))
+            .collect();
+        scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        if let (Some(best), Some(next)) = (
+            if lower { scored.first() } else { scored.last() },
+            if lower {
+                scored.get(1)
+            } else {
+                scored.iter().rev().nth(1)
+            },
+        ) {
+            let name = crate::services::share_kit::display_provider_name(&best.0.name);
+            let metric = crate::web::frontier_chart::humanize_metric_key(&key).to_ascii_lowercase();
+            let verb = if lower { "fewest" } else { "highest" };
+            return format!(
+                "{all} hit {hit}; {name} uses the {verb} {metric} ({} vs {}+).",
+                compact_number(best.1),
+                compact_number(next.1)
+            );
+        }
+    }
+    format!("{all} hit {hit}.")
+}
+
+fn next_differentiating_metric(
+    snapshot: &ShareSnapshot,
+    rows: &[&crate::services::share_kit::ShareRow],
+) -> Option<(String, bool)> {
+    let first = rows.first()?;
+    for extra in &first.extras {
+        if extra_matches_headline(&extra.0, &snapshot.metric_name) {
+            continue;
+        }
+        let vals: Vec<f64> = rows
+            .iter()
+            .filter_map(|r| r.extras.iter().find(|e| e.0 == extra.0).map(|e| e.1))
+            .collect();
+        if vals.len() == rows.len() && vals.iter().any(|v| (v - vals[0]).abs() > 1e-6) {
+            return Some((extra.0.clone(), metric_lower_better(&extra.0)));
+        }
+    }
+    None
+}
+
+fn compact_number(value: f64) -> String {
+    let n = value.round() as i64;
+    let raw = n.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in raw.chars().enumerate() {
+        if i > 0 && (raw.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
 }
 
 fn direction_label(snapshot: &ShareSnapshot) -> String {
@@ -251,12 +365,93 @@ fn direction_label(snapshot: &ShareSnapshot) -> String {
     }
 }
 
+fn quality_cost_fallback(snapshot: &ShareSnapshot) -> bool {
+    let pairs: Vec<(usize, f64)> = snapshot
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| Some((i, r.cost?)))
+        .collect();
+    if pairs.len() < 3 {
+        return false;
+    }
+    let protected = quality_cost_protected(snapshot);
+    let outlier = crate::services::share_kit::cost_cluster_outlier(&pairs, &protected);
+    let costs: Vec<f64> = pairs
+        .iter()
+        .filter(|(i, _)| Some(*i) != outlier)
+        .map(|(_, c)| *c)
+        .filter(|c| *c > 0.0)
+        .collect();
+    if costs.len() >= 2 {
+        let lo = costs.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = costs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if lo > 0.0 && (hi - lo) / lo < 0.10 {
+            return true;
+        }
+    }
+    quality_within_ci(snapshot)
+}
+
+fn quality_cost_protected(snapshot: &ShareSnapshot) -> Vec<usize> {
+    let mut protected = pareto(snapshot);
+    if let Some(leader) = snapshot
+        .rows
+        .iter()
+        .enumerate()
+        .max_by(|a, b| {
+            a.1.metric_value
+                .partial_cmp(&b.1.metric_value)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(i, _)| i)
+    {
+        protected.push(leader);
+    }
+    protected
+}
+
+fn quality_within_ci(snapshot: &ShareSnapshot) -> bool {
+    let rows: Vec<&crate::services::share_kit::ShareRow> = snapshot
+        .rows
+        .iter()
+        .filter(|r| r.metric_value.is_some() && r.ci_low.is_some() && r.ci_high.is_some())
+        .collect();
+    if rows.len() < 3
+        || rows.len()
+            != snapshot
+                .rows
+                .iter()
+                .filter(|r| r.metric_value.is_some())
+                .count()
+    {
+        return false;
+    }
+    for (i, a) in rows.iter().enumerate() {
+        for b in rows.iter().skip(i + 1) {
+            let (Some(alo), Some(ahi), Some(blo), Some(bhi)) =
+                (a.ci_low, a.ci_high, b.ci_low, b.ci_high)
+            else {
+                return false;
+            };
+            if ahi < blo || bhi < alo {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn draw_quality_cost(
     pixmap: &mut Pixmap,
     snapshot: &ShareSnapshot,
     logos: &[Option<Vec<u8>>],
     top: f32,
 ) {
+    if quality_cost_fallback(snapshot) {
+        draw_quality_cost_bars(pixmap, snapshot, logos, top);
+        return;
+    }
     let points: Vec<(usize, f64, f64)> = snapshot
         .rows
         .iter()
@@ -268,64 +463,50 @@ fn draw_quality_cost(
         return;
     }
     let left = 150.0;
-    let right = 1040.0;
+    let right = 980.0;
     let bottom = 500.0;
-    let chart_top = top + 28.0;
+    let chart_top = top + 36.0;
     let front = pareto(snapshot);
-    let leader = snapshot
-        .rows
-        .iter()
-        .enumerate()
-        .max_by(|a, b| {
-            a.1.metric_value
-                .partial_cmp(&b.1.metric_value)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|(i, _)| i);
-    let mut protected = front.clone();
-    if let Some(leader) = leader {
-        protected.push(leader);
-    }
+    let protected = quality_cost_protected(snapshot);
     let cost_pairs: Vec<(usize, f64)> = points.iter().map(|(i, c, _)| (*i, *c)).collect();
-    let outlier = crate::services::share_kit::offchart_outlier(&cost_pairs, &protected);
+    let outlier = crate::services::share_kit::cost_cluster_outlier(&cost_pairs, &protected);
     let plotted_costs: Vec<f64> = points
         .iter()
         .filter(|(i, _, _)| Some(*i) != outlier)
-        .map(|p| p.1.max(1e-6))
+        .map(|p| p.1)
         .collect();
-    let mut costs = plotted_costs.clone();
-    costs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let cmin_raw = costs[0];
-    let cmax_raw = *costs.last().unwrap();
-    let log = crate::services::share_kit::span_needs_log(&plotted_costs);
+    let plotted_quals: Vec<f64> = points
+        .iter()
+        .filter(|(i, _, _)| Some(*i) != outlier)
+        .map(|p| p.2)
+        .collect();
+    let cmin_raw = plotted_costs.iter().copied().fold(f64::INFINITY, f64::min);
+    let cmax_raw = plotted_costs
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let positive: Vec<f64> = plotted_costs.iter().copied().filter(|c| *c > 0.0).collect();
+    let log = plotted_costs.iter().all(|c| *c > 0.0)
+        && crate::services::share_kit::span_needs_log(&positive);
+    let cpad =
+        ((cmax_raw - cmin_raw) * 0.08).max(if log { cmin_raw.max(0.01) * 0.08 } else { 0.02 });
     let cmin = if log {
-        (cmin_raw * 0.85).max(1e-6)
+        (cmin_raw - cpad).max(1e-6)
     } else {
-        (cmin_raw - (cmax_raw - cmin_raw).max(cmin_raw * 0.08) * 0.15).max(0.0)
+        (cmin_raw - cpad).max(0.0)
     };
-    let cmax = if log {
-        cmax_raw * 1.15
-    } else {
-        cmax_raw + (cmax_raw - cmin_raw).max(cmax_raw * 0.08) * 0.15
-    };
-    let quals: Vec<f64> = points.iter().map(|p| p.2).collect();
-    let mut qmin = quals.iter().copied().fold(f64::INFINITY, f64::min);
-    let mut qmax = quals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    for row in &snapshot.rows {
-        if let Some(lo) = row.ci_low {
-            qmin = qmin.min(lo);
-        }
-        if let Some(hi) = row.ci_high {
-            qmax = qmax.max(hi);
-        }
-    }
-    let qpad = ((qmax - qmin) * 0.12).max(0.5);
+    let cmax = cmax_raw + cpad;
+    let mut qmin = plotted_quals.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut qmax = plotted_quals
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let qpad = ((qmax - qmin) * 0.10).max(0.4);
     qmin -= qpad;
     qmax += qpad;
     let x_of = |c: f64| {
-        let c = c.max(1e-6);
         let t = if log {
-            (c.ln() - cmin.max(1e-6).ln()) / (cmax.ln() - cmin.max(1e-6).ln()).max(1e-9)
+            (c.max(1e-6).ln() - cmin.max(1e-6).ln()) / (cmax.ln() - cmin.max(1e-6).ln()).max(1e-9)
         } else {
             (c - cmin) / (cmax - cmin).max(1e-9)
         };
@@ -390,7 +571,12 @@ fn draw_quality_cost(
         MUTED,
         &x_title,
     );
-    let y_title = crate::services::share_kit::plain_axis_title(&snapshot.metric_name, y_unit);
+    let y_title = trunc(
+        regular(),
+        12.0,
+        &crate::services::share_kit::plain_axis_title(&snapshot.metric_name, y_unit),
+        220.0,
+    );
     draw_text(
         pixmap,
         regular(),
@@ -411,13 +597,13 @@ fn draw_quality_cost(
             &note,
         );
     }
-    // Drawn arrow, because the bundled font has no diagonal arrow glyph.
     line(pixmap, 62.0, chart_top + 2.0, 50.0, chart_top - 10.0, GOLD);
     line(pixmap, 50.0, chart_top - 10.0, 58.0, chart_top - 10.0, GOLD);
     line(pixmap, 50.0, chart_top - 10.0, 50.0, chart_top - 2.0, GOLD);
     draw_text(pixmap, bold(), 13.0, 68.0, chart_top - 2.0, GOLD, "better");
 
     let mut ordered = front.clone();
+    ordered.retain(|i| Some(*i) != outlier);
     ordered.sort_by(|a, b| {
         snapshot.rows[*a]
             .cost
@@ -433,66 +619,255 @@ fn draw_quality_cost(
             line(pixmap, x_of(ca), y_of(qa), x_of(cb), y_of(qb), BRAND_ACCENT);
         }
     }
-    let mut plotted: Vec<(usize, f32, f32, bool)> = points
+
+    let logo = 40.0;
+    let mut marks: Vec<(usize, f32, f32, bool)> = points
         .iter()
         .map(|(i, cost, qual)| {
-            let clipped_point = outlier == Some(*i);
-            let x = if clipped_point { right } else { x_of(*cost) };
-            (*i, x, y_of(*qual), clipped_point)
+            let edge = outlier == Some(*i);
+            let x = if edge { right + 36.0 } else { x_of(*cost) };
+            let y = y_of(*qual);
+            (*i, x, y, edge)
         })
         .collect();
-    for (i, x, y, clipped_point) in &plotted {
-        if let (Some(lo), Some(hi)) = (snapshot.rows[*i].ci_low, snapshot.rows[*i].ci_high) {
-            fill(
-                pixmap,
-                *x,
-                y_of(hi),
-                2.0,
-                (y_of(lo) - y_of(hi)).abs().max(2.0),
-                INK,
-            );
-        }
+    repel_logos(
+        &mut marks,
+        logo * 1.35,
+        left + 28.0,
+        right - 28.0,
+        chart_top + 28.0,
+        bottom - 28.0,
+    );
+    for (i, x, y, edge) in &marks {
+        let ring = if front.contains(i) { GOLD } else { MUTED };
+        fill(
+            pixmap,
+            *x - logo / 2.0 - 3.0,
+            *y - logo / 2.0 - 3.0,
+            logo + 6.0,
+            logo + 6.0,
+            ring,
+        );
         draw_logo(
             pixmap,
             logos.get(*i).and_then(|b| b.as_deref()),
-            *x - 12.0,
-            *y - 12.0,
-            24.0,
+            *x - logo / 2.0,
+            *y - logo / 2.0,
+            logo,
             &snapshot.rows[*i],
         );
-        if *clipped_point {
-            draw_text(pixmap, bold(), 14.0, right + 8.0, *y + 4.0, GOLD, "→");
-        }
-    }
-    plotted.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
-    let mut label_y = chart_top + 18.0;
-    for (i, x, y, clipped_point) in plotted {
-        let name = shown_name(snapshot, i);
-        let mut label = if front.contains(&i) {
-            format!("{name} · best value")
-        } else {
-            name
-        };
-        if clipped_point {
-            label = format!(
-                "{label} → {}, {}",
-                snapshot.rows[i].cost_label, snapshot.rows[i].metric_label
+        if *edge {
+            let value = format!(
+                "{}  {}",
+                snapshot.rows[*i].cost_label, snapshot.rows[*i].metric_label
+            );
+            draw_text(
+                pixmap,
+                bold(),
+                13.0,
+                (*x - 70.0).max(right - 40.0),
+                *y + logo / 2.0 + 16.0,
+                GOLD,
+                &value,
             );
         }
-        let label = trunc(regular(), 12.0, &label, 200.0);
-        let (lx, ly) = if x > 700.0 {
-            ((x + 16.0).min(980.0), y + 4.0)
-        } else {
-            let slot = (360.0, label_y);
-            label_y += 16.0;
-            slot
-        };
-        if x <= 700.0 {
-            line(pixmap, x + 12.0, y, lx - 4.0, ly - 4.0, MUTED);
-        }
-        let color = if front.contains(&i) { GOLD } else { INK };
-        draw_text(pixmap, regular(), 12.0, lx, ly, color, &label);
     }
+}
+
+fn repel_logos(
+    marks: &mut [(usize, f32, f32, bool)],
+    min_dist: f32,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+) {
+    // Same-cost columns get deterministic vertical slots before pairwise nudges.
+    let mut order: Vec<usize> = (0..marks.len()).filter(|i| !marks[*i].3).collect();
+    order.sort_by(|a, b| {
+        marks[*a]
+            .1
+            .partial_cmp(&marks[*b].1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for idx in order {
+        if let Some(group) = groups.last_mut()
+            && (marks[idx].1 - marks[group[0]].1).abs() < min_dist
+        {
+            group.push(idx);
+        } else {
+            groups.push(vec![idx]);
+        }
+    }
+    for group in groups {
+        if group.len() < 2 {
+            continue;
+        }
+        let mut group = group;
+        group.sort_by(|a, b| {
+            marks[*a]
+                .2
+                .partial_cmp(&marks[*b].2)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mid = group.iter().map(|i| marks[*i].2).sum::<f32>() / group.len() as f32;
+        let start = mid - min_dist * (group.len() as f32 - 1.0) / 2.0;
+        for (slot, idx) in group.iter().enumerate() {
+            marks[*idx].2 = (start + slot as f32 * min_dist).clamp(top, bottom);
+        }
+    }
+    for _ in 0..32 {
+        let mut moved = false;
+        for i in 0..marks.len() {
+            if marks[i].3 {
+                continue;
+            }
+            for j in (i + 1)..marks.len() {
+                if marks[j].3 {
+                    continue;
+                }
+                let dx = marks[j].1 - marks[i].1;
+                let dy = marks[j].2 - marks[i].2;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist >= min_dist {
+                    continue;
+                }
+                let (ux, uy) = if dist < 0.5 {
+                    (0.0, 1.0)
+                } else {
+                    (dx / dist, dy / dist)
+                };
+                let push = (min_dist - dist.max(0.5)) / 2.0 + 0.5;
+                marks[i].1 = (marks[i].1 - ux * push).clamp(left, right);
+                marks[i].2 = (marks[i].2 - uy * push).clamp(top, bottom);
+                marks[j].1 = (marks[j].1 + ux * push).clamp(left, right);
+                marks[j].2 = (marks[j].2 + uy * push).clamp(top, bottom);
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+fn draw_quality_cost_bars(
+    pixmap: &mut Pixmap,
+    snapshot: &ShareSnapshot,
+    logos: &[Option<Vec<u8>>],
+    top: f32,
+) {
+    let rows: Vec<(usize, &crate::services::share_kit::ShareRow)> =
+        snapshot.rows.iter().enumerate().take(5).collect();
+    let vals: Vec<f64> = rows.iter().filter_map(|(_, r)| r.metric_value).collect();
+    let raw_min = vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let raw_max = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let pad = ((raw_max - raw_min) * 0.15).max(1.0);
+    let axis_min = (raw_min - pad).max(0.0);
+    let axis_max = raw_max + pad;
+    let bar_x = 340.0;
+    let bar_w = 520.0;
+    let row_h = 58.0;
+    for (i, row) in &rows {
+        let y = top + 8.0 + *i as f32 * row_h;
+        draw_logo(
+            pixmap,
+            logos.get(*i).and_then(|b| b.as_deref()),
+            48.0,
+            y + 8.0,
+            32.0,
+            row,
+        );
+        let name = shown_name(snapshot, *i);
+        draw_text(
+            pixmap,
+            medium(),
+            16.0,
+            90.0,
+            y + 30.0,
+            INK,
+            &trunc(medium(), 16.0, &name, 230.0),
+        );
+        fill(pixmap, bar_x, y + 16.0, bar_w, 18.0, TRACK);
+        if let Some(v) = row.metric_value {
+            let frac = bar_frac(v, axis_min, axis_max, false);
+            fill(
+                pixmap,
+                bar_x,
+                y + 16.0,
+                (bar_w * frac).max(2.0),
+                18.0,
+                BRAND_ACCENT,
+            );
+        }
+        draw_text(
+            pixmap,
+            bold(),
+            15.0,
+            880.0,
+            y + 30.0,
+            INK,
+            &row.metric_label,
+        );
+        if !row.cost_label.is_empty() {
+            draw_text(
+                pixmap,
+                medium(),
+                14.0,
+                1000.0,
+                y + 30.0,
+                MUTED,
+                &row.cost_label,
+            );
+        }
+    }
+    let axis_y = top + 8.0 + rows.len() as f32 * row_h + 4.0;
+    fill(pixmap, bar_x, axis_y, bar_w, 1.0, TRACK);
+    let unit = if snapshot.rows.iter().any(|r| r.metric_label.contains('%')) {
+        "%"
+    } else {
+        snapshot.metric_unit.as_str()
+    };
+    for tick in crate::services::share_kit::axis_ticks(axis_min, axis_max) {
+        let x = bar_x + bar_w * bar_frac(tick, axis_min, axis_max, false);
+        let label = if unit == "%" {
+            format!("{tick:.0}%")
+        } else {
+            format!("{tick:.0}")
+        };
+        draw_text(
+            pixmap,
+            regular(),
+            12.0,
+            x - 10.0,
+            axis_y + 16.0,
+            MUTED,
+            &label,
+        );
+    }
+    let title = crate::services::share_kit::plain_axis_title(&snapshot.metric_name, unit);
+    draw_text(pixmap, regular(), 12.0, bar_x, axis_y + 32.0, MUTED, &title);
+    if let Some(note) = crate::services::share_kit::axis_origin_note(axis_min, unit) {
+        draw_text(
+            pixmap,
+            regular(),
+            12.0,
+            bar_x + 280.0,
+            axis_y + 32.0,
+            MUTED,
+            &note,
+        );
+    }
+    draw_text(
+        pixmap,
+        regular(),
+        12.0,
+        1000.0,
+        axis_y + 16.0,
+        MUTED,
+        "cost",
+    );
 }
 
 fn bar_frac(value: f64, min: f64, max: f64, log: bool) -> f32 {
@@ -514,7 +889,14 @@ fn offchart_footer(snapshot: &ShareSnapshot) -> Option<String> {
         .collect();
     let leader = snapshot.rows.first().map(|_| 0usize);
     let protected: Vec<usize> = leader.into_iter().chain(pareto(snapshot)).collect();
-    let idx = crate::services::share_kit::offchart_outlier(&pairs, &protected)?;
+    if snapshot.card_kind == ClaimCardKind::QualityCost && quality_cost_fallback(snapshot) {
+        return None;
+    }
+    let idx = if snapshot.card_kind == ClaimCardKind::QualityCost {
+        crate::services::share_kit::cost_cluster_outlier(&pairs, &protected)?
+    } else {
+        crate::services::share_kit::offchart_outlier(&pairs, &protected)?
+    };
     let row = snapshot.rows.get(idx)?;
     let value = if row.cost_label.is_empty() {
         row.metric_label.clone()

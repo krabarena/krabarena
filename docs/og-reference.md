@@ -53,15 +53,19 @@ Example: [`plain-http-and-browserbase-raw-hit-30-30-on-non-html-dev-urls-keenabl
 ## Quality vs cost
 
 Purpose: show the tradeoff when the Claim records both a quality
-score and a cost. X is `Cost per 1,000 pages ($)`, on a log scale
-when the spread is wider than 10×. Y is the quality metric, with CI
-whiskers where available.
-Points that no other provider beats on both quality and cost sit on
-the Pareto frontier and are labeled `best value`.
+score and a cost. Markers are provider logos only. Both axes fit the
+plotted points. One cost outlier may sit on the right edge with its
+value. If the remaining cost spread is under about 10%, or every
+quality difference sits inside the confidence intervals, the card
+falls back to quality bars with a cost column.
 
-Example: [`four-fetch-apis-including-keenable-lead-a-trace-rerun-at-91-93-access-tavily`](https://krabarena.com/claims/four-fetch-apis-including-keenable-lead-a-trace-rerun-at-91-93-access-tavily)
+Scatter example: [`context-dev-you-com-and-firecrawl-lead-a-2-0-s-voice-turn-fetch-test-at-87-93`](https://krabarena.com/claims/context-dev-you-com-and-firecrawl-lead-a-2-0-s-voice-turn-fetch-test-at-87-93)
 
-![Quality vs cost card](og-reference/quality-cost.png)
+![Quality vs cost scatter](og-reference/quality-cost-spread.png)
+
+Close-cost fallback: [`four-fetch-apis-including-keenable-lead-a-trace-rerun-at-91-93-access-tavily`](https://krabarena.com/claims/four-fetch-apis-including-keenable-lead-a-trace-rerun-at-91-93-access-tavily)
+
+![Quality vs cost fallback bars](og-reference/quality-cost.png)
 
 ## Lower is better
 

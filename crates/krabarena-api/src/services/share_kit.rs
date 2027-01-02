@@ -1054,6 +1054,29 @@ pub fn offchart_outlier(values: &[(usize, f64)], protected: &[usize]) -> Option<
     }
 }
 
+/// Cost outlier: a 3× jump, or a gap wider than the span of everyone else.
+/// Protected indexes stay on the chart.
+pub fn cost_cluster_outlier(values: &[(usize, f64)], protected: &[usize]) -> Option<usize> {
+    if let Some(idx) = offchart_outlier(values, protected) {
+        return Some(idx);
+    }
+    if values.len() < 4 {
+        return None;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let hi = sorted[sorted.len() - 1];
+    let second_hi = sorted[sorted.len() - 2];
+    let lo = sorted[0];
+    let rest_span = (second_hi.1 - lo.1).max(0.0);
+    let gap = hi.1 - second_hi.1;
+    if rest_span > 0.0 && gap > rest_span && !protected.contains(&hi.0) {
+        Some(hi.0)
+    } else {
+        None
+    }
+}
+
 /// Plain axis title with unit, using the owner's wording when it fits.
 pub fn plain_axis_title(metric_name: &str, unit: &str) -> String {
     let metric = metric_name.to_ascii_lowercase();
@@ -1074,10 +1097,10 @@ pub fn plain_axis_title(metric_name: &str, unit: &str) -> String {
         if metric.contains("access") || metric.contains("fetch") || metric.contains("page") {
             "Pages fetched (%)".into()
         } else {
-            format!(
+            cap_axis_title(&format!(
                 "{} (%)",
                 crate::web::frontier_chart::humanize_metric_key(metric_name)
-            )
+            ))
         }
     } else if !unit.trim().is_empty() {
         cap_axis_title(&format!(
@@ -1367,6 +1390,15 @@ mod tests {
         let values = [(0, 90.0), (1, 88.0), (2, 87.0), (3, 10.0)];
         assert_eq!(offchart_outlier(&values, &[0]), Some(3));
         assert_eq!(offchart_outlier(&values, &[3]), None);
+        let costs = [
+            (0, 1.071),
+            (1, 1.082),
+            (2, 1.084),
+            (3, 1.095),
+            (4, 1.125),
+            (5, 1.994),
+        ];
+        assert_eq!(cost_cluster_outlier(&costs, &[0]), Some(5));
         assert_eq!(
             plain_axis_title("page_access_pct", "%"),
             "Pages fetched (%)"

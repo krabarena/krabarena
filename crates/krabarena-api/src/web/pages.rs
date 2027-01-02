@@ -9159,7 +9159,23 @@ pub async fn claim_detail(
         .with_og_description(&verdict_line)
         .with_og_type("article")
         .with_og_image(og_image_url.clone())
-        .with_og_image_alt(format!("KrabArena Claim — {}", claim_view.claim_title))
+        .with_og_image_alt({
+            let names = claim_view
+                .leaderboard
+                .iter()
+                .take(6)
+                .map(|row| row.solution.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if names.is_empty() {
+                format!("KrabArena Claim — {}", claim_view.claim_title)
+            } else {
+                format!(
+                    "KrabArena Claim — {}. Providers: {names}",
+                    claim_view.claim_title
+                )
+            }
+        })
         .with_markdown_alternate(format!("{share_url}.md"))
         .with_times(claim_row.created_at, claim_last_activity)
         .with_json_ld(breadcrumb_json_ld(breadcrumbs))
