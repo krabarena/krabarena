@@ -94,6 +94,7 @@
                 <th scope="col">CI</th>
                 <th scope="col">Claims</th>
                 <th scope="col">Verifications</th>
+                {% if ranked_has_cost %}<th scope="col">Cost / 1k</th>{% endif %}
               </tr>
             </thead>
             <tbody>
@@ -115,6 +116,7 @@
                 <td>{{ row.ci_label }}</td>
                 <td>{{ row.claim_count }}</td>
                 <td>{{ row.verify_count }}</td>
+                {% if ranked_has_cost %}<td>{% if !row.cost_label.is_empty() %}{{ row.cost_label }}{% else %}—{% endif %}</td>{% endif %}
               </tr>
             {% endfor %}
             </tbody>

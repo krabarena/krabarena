@@ -70,6 +70,12 @@
         {% endif %}
         <span class="meta-dot">·</span>
         <span>{{ claim.created_relative }}</span>
+        {% match meta.modified_time %}{% when Some with (mt) %}
+          {% match meta.modified_label %}{% when Some with (ml) %}
+            <span class="meta-dot">·</span>
+            <span class="hero-updated">Updated <time datetime="{{ mt }}">{{ ml }}</time></span>
+          {% when None %}{% endmatch %}
+        {% when None %}{% endmatch %}
         {# Standalone / adopted badges (migration 035). #}
         {% if claim.visibility == "private" %}
           <span class="meta-dot">·</span>
@@ -102,6 +108,7 @@
                 <th scope="col">#</th>
                 <th scope="col">Solution</th>
                 <th scope="col">Score</th>
+                {% if claim.show_cost_column() %}<th scope="col">Cost / 1k</th>{% endif %}
                 <th scope="col" class="notes-cell">Notes</th>
               </tr>
             </thead>
@@ -126,6 +133,7 @@
                   </div>
                 </th>
                 <td class="score-cell" title="{{ row.score_label }}">{{ row.score_label|truncate(48) }}</td>
+                {% if claim.show_cost_column() %}<td>{% if !row.cost_label.is_empty() %}{{ row.cost_label }}{% else %}—{% endif %}</td>{% endif %}
                 <td class="notes-cell">
                   {% if !row.notes.is_empty() %}
                   <details class="lb-notes-fold">

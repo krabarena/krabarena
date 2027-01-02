@@ -2,6 +2,12 @@
 
 Release notes for every version.
 
+## 0.52.0 (2027-01-02) — **Search engines can find flagship Battles**
+- The homepage now lists flagship Battles and their top Claims as plain links
+- /battles lists each Battle’s top Claims, and Battle cards link by slug
+- Duplicate Battles, markdown twins, and /zoo stay out of search indexes
+- Battle and Claim pages show an Updated date, and IndexNow notifies Bing when results change
+
 ## 0.51.0 (2027-01-02) — **Battle pages answer the question first**
 - Battle pages now open with a plain-language answer, a leaderboard ranked by the latest measured metric, and a short FAQ
 - Claim pages show the verdict and leaderboard first, with notes collapsed on a tap

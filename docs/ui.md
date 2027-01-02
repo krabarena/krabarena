@@ -19,9 +19,12 @@ The battle page is answer-first, top to bottom:
    text is the meta description and `og:description`. Status /
    temperature / domain chips and stat pills stay in the hero.
 2. **Ranked leaderboard** — provider logo, main metric, CI, number of
-   Claims and verifications. Rows sort by the newest Claim's main
-   metric (higher or lower is better, per that Claim), then by Claims
-   count. The 🏆 marks the metric leader.
+   Claims and verifications. When the newest Claim recorded a
+   cost-per-1k figure in `leaderboard[].metrics`, a **Cost / 1k**
+   column appears; missing cells show `—` and no number is invented.
+   Rows sort by the newest Claim's main metric (higher or lower is
+   better, per that Claim), then by Claims count. The 🏆 marks the
+   metric leader.
 3. **Claims** — the runnable answers, sorted by recency.
 4. **FAQ** — who leads, how it is measured, how fresh it is, how to
    reproduce. Emitted as FAQPage JSON-LD.
@@ -183,6 +186,15 @@ engagement has happened) `· updated Y ago`. The 30s threshold avoids
 showing "added 2s ago / updated 2s ago" on a fresh post.
 
 ## Home / list cards (`/`)
+
+**Flagship link hub.** The default homepage (`/`, no filters) renders a
+server-side **Flagship Battles** nav above the feed. Each entry is a
+plain `<a href="/battles/<slug>">` plus up to three top Claim links, so
+crawlers can reach flagship Battles and their best Claims in one hop
+from `/`. Topic Battles (web search / fetch / access, OCR, HTML parsing,
+browser agents) rank first, then Claim count and recency. Duplicate
+Battles are omitted. The `/battles` index uses the same Claim anchors
+under each Battle.
 
 **Home tabs (since 0.23.0).** The home page splits discovery into
 **three entity tabs** — `Battles` (default), `Claims`, `Verifications`
@@ -442,6 +454,11 @@ Everything the CLI writes about a Battle is visible on its page:
   pages the rest. Hidden when there are none.
 
 ## Claim page extras (`/claims/{slug}`)
+
+The Claim hero shows **Updated &lt;date&gt;** from the latest Claim or
+verify/refute activity. The structured leaderboard adds a **Cost / 1k**
+column only when at least one row has a price figure in
+`leaderboard[].metrics`; empty cells stay `—`.
 
 - **Superseded banner.** When `krab claim edit` (or `claim post
   --predecessor`) produced a newer, non-private version, the old

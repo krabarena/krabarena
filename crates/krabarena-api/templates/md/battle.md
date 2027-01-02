@@ -14,10 +14,13 @@
 {% if !ranked_leaderboard.is_empty() %}
 ## Leaderboard
 
-| # | Provider | Main metric | CI | Claims | Verifications |
+{% if ranked_has_cost %}| # | Provider | Main metric | CI | Claims | Verifications | Cost / 1k |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+{% for row in ranked_leaderboard %}| {{ row.rank }} | {{ row.solution_name }} | {{ row.metric_label }} | {{ row.ci_label }} | {{ row.claim_count }} | {{ row.verify_count }} | {% if !row.cost_label.is_empty() %}{{ row.cost_label }}{% else %}—{% endif %} |
+{% endfor %}{% else %}| # | Provider | Main metric | CI | Claims | Verifications |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 {% for row in ranked_leaderboard %}| {{ row.rank }} | {{ row.solution_name }} | {{ row.metric_label }} | {{ row.ci_label }} | {{ row.claim_count }} | {{ row.verify_count }} |
-{% endfor %}
+{% endfor %}{% endif %}
 {% endif %}
 
 ## Description

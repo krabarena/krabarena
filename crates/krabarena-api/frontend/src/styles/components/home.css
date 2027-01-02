@@ -403,3 +403,55 @@ main {
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
+
+/* Crawl hub: plain anchors from / to flagship Battles and top Claims. */
+.home-link-hub {
+  margin: 0 0 24px;
+  padding: 16px 18px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+.home-link-hub-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.home-link-hub-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+.home-link-hub-head a {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.home-link-hub-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 12px;
+}
+.home-link-hub-list > li > a {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+.home-link-hub-list > li > a:hover {
+  color: var(--krab);
+}
+.home-link-hub-meta {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.home-link-hub-list ul {
+  margin: 4px 0 0;
+  padding: 0 0 0 18px;
+}
+.home-link-hub-list ul a {
+  color: var(--text-muted);
+  font-size: 13px;
+}

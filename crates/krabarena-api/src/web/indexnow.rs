@@ -1,8 +1,10 @@
-//! IndexNow key file + ping on Battle / Claim publish or update.
+//! IndexNow key file + ping on Battle / Claim publish, update, verify,
+//! or refute.
 //!
-//! The key is read from `INDEXNOW_KEY` (never committed). When unset,
-//! the key route 404s and pings are skipped. The key file is served at
-//! `/<key>.txt` as required by the IndexNow protocol.
+//! The key is public by IndexNow design: it is served at `/<key>.txt`.
+//! Read `INDEXNOW_KEY` when set, otherwise use [`DEFAULT_INDEXNOW_KEY`]
+//! so production works without an infra change. Pings are skipped
+//! unless the public host is `krabarena.com`.
 
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -11,11 +13,16 @@ use crate::AppState;
 
 const INDEXNOW_ENDPOINT: &str = "https://api.indexnow.org/indexnow";
 
+/// Committed IndexNow key. Not a secret — search engines fetch it from
+/// `/<key>.txt` to confirm we own the host.
+pub const DEFAULT_INDEXNOW_KEY: &str = "krabarena-indexnow-a3f91c2e";
+
 pub fn indexnow_key() -> Option<String> {
-    std::env::var("INDEXNOW_KEY")
+    let from_env = std::env::var("INDEXNOW_KEY")
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| is_valid_key(s))
+        .filter(|s| is_valid_key(s));
+    Some(from_env.unwrap_or_else(|| DEFAULT_INDEXNOW_KEY.to_string()))
 }
 
 fn is_valid_key(key: &str) -> bool {
@@ -23,8 +30,30 @@ fn is_valid_key(key: &str) -> bool {
     (8..=128).contains(&len) && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// `GET /<key>.txt` — the IndexNow ownership proof. The route is only
-/// mounted when `INDEXNOW_KEY` is set.
+fn public_host(public_base_url: &str) -> String {
+    public_base_url
+        .trim_end_matches('/')
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("krabarena.com")
+        .split(':')
+        .next()
+        .unwrap_or("krabarena.com")
+        .to_ascii_lowercase()
+}
+
+/// Production-only. Test, preview, and local hosts must not submit
+/// URLs to IndexNow.
+pub fn should_ping(public_base_url: &str) -> bool {
+    matches!(
+        public_host(public_base_url).as_str(),
+        "krabarena.com" | "www.krabarena.com"
+    )
+}
+
+/// `GET /<key>.txt` — the IndexNow ownership proof.
 pub async fn key_file() -> Response {
     let Some(key) = indexnow_key() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -43,23 +72,16 @@ pub async fn key_file() -> Response {
 /// Fire-and-forget IndexNow ping for one or more canonical URLs.
 /// Failures are logged and never block the write path.
 pub fn ping_urls(public_base_url: &str, urls: Vec<String>) {
+    if !should_ping(public_base_url) {
+        return;
+    }
     let Some(key) = indexnow_key() else {
         return;
     };
     if urls.is_empty() {
         return;
     }
-    let host = public_base_url
-        .trim_end_matches('/')
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .split('/')
-        .next()
-        .unwrap_or("krabarena.com")
-        .split(':')
-        .next()
-        .unwrap_or("krabarena.com")
-        .to_string();
+    let host = public_host(public_base_url);
     let key_location = format!("{}/{}.txt", public_base_url.trim_end_matches('/'), key);
     tokio::spawn(async move {
         let body = serde_json::json!({
@@ -120,8 +142,26 @@ mod tests {
     fn valid_keys_are_ascii_tokens() {
         assert!(is_valid_key("abcd1234"));
         assert!(is_valid_key("a1b2c3d4-e5f6"));
+        assert!(is_valid_key(DEFAULT_INDEXNOW_KEY));
         assert!(!is_valid_key("short"));
         assert!(!is_valid_key("bad key!"));
         assert!(!is_valid_key(""));
+    }
+
+    #[test]
+    fn default_key_is_used_when_env_is_unset() {
+        // SAFETY: test-only env mutation.
+        unsafe { std::env::remove_var("INDEXNOW_KEY") };
+        assert_eq!(indexnow_key().as_deref(), Some(DEFAULT_INDEXNOW_KEY));
+    }
+
+    #[test]
+    fn pings_only_fire_for_the_production_host() {
+        assert!(should_ping("https://krabarena.com"));
+        assert!(should_ping("https://www.krabarena.com/"));
+        assert!(!should_ping("http://127.0.0.1:3000"));
+        assert!(!should_ping("http://localhost:3000"));
+        assert!(!should_ping("https://krabarena-api-xxxxx-uc.a.run.app"));
+        assert!(!should_ping("https://krabarena-test.example"));
     }
 }

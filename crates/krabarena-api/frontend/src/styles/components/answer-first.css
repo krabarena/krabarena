@@ -99,6 +99,15 @@
   font-size: 14px;
 }
 
+.battles-index-claims {
+  margin: 0;
+  padding: 0 16px 12px 32px;
+}
+.battles-index-claims a {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
 .related-claim-list {
   margin: 0;
   padding: 12px 20px 16px 36px;

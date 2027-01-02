@@ -1,6 +1,6 @@
 # {{ claim.claim_title }}
 
-**Canonical URL:** {{ meta.canonical_url }}{% match meta.published_time %}{% when Some with (pt) %} · **Published:** {{ pt }}{% when None %}{% endmatch %}
+**Canonical URL:** {{ meta.canonical_url }}{% match meta.published_time %}{% when Some with (pt) %} · **Published:** {{ pt }}{% when None %}{% endmatch %}{% match meta.modified_label %}{% when Some with (ml) %} · **Updated:** {{ ml }}{% when None %}{% endmatch %}
 {% if !battle_href.is_empty() %}**Battle:** [{{ battle_title }}]({{ battle_href }})
 {% else %}**Battle:** (standalone — no battle yet)
 {% endif %}{% match claim.topic %}{% when Some with (t) %}**Topic:** {{ t }}{% if !claim.tags_label.is_empty() %} · {{ claim.tags_label }}{% endif %}
