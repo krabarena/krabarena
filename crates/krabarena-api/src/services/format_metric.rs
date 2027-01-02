@@ -91,10 +91,41 @@ pub fn format_metric(
             value: format_number(score, 4),
             unit,
         },
+        Dimension::Fraction => format_fraction(score, metric_name),
         Dimension::Dimensionless => FormattedMetric {
             value: format_number(score, 4),
             unit: String::new(),
         },
+    }
+}
+
+/// Fractions in 0..1 render as a plain decimal (`0.540`), or as a
+/// percentage when the metric name itself is a rate or accuracy.
+fn format_fraction(score: f64, metric_name: Option<&str>) -> FormattedMetric {
+    let implies_percent = metric_name.is_some_and(|name| {
+        let n = norm(name);
+        n.contains("accuracy")
+            || n.contains("success")
+            || n.contains("percent")
+            || n.contains("pct")
+            || n.ends_with("rate")
+            || n.contains(" rate")
+    });
+    if implies_percent && (0.0..=1.0).contains(&score) {
+        return FormattedMetric {
+            value: format_number(score * 100.0, 4),
+            unit: "%".into(),
+        };
+    }
+    if (0.0..=1.0).contains(&score) {
+        return FormattedMetric {
+            value: format!("{score:.3}"),
+            unit: String::new(),
+        };
+    }
+    FormattedMetric {
+        value: format_number(score, 4),
+        unit: String::new(),
     }
 }
 
@@ -119,6 +150,8 @@ enum Dimension {
     /// Multiplier / rate / points / any short opaque unit: the value
     /// is formatted plain and the unit passed through verbatim.
     Verbatim(String),
+    /// A 0..1 fraction whose unit word is not printed.
+    Fraction,
     Dimensionless,
 }
 
@@ -153,6 +186,7 @@ fn detect_dimension(unit_hint: Option<&str>, metric_name: Option<&str>) -> Dimen
             "cents" | "¢" => return Dimension::MoneyCents,
             "x" | "×" => return Dimension::Verbatim(u.trim().to_string()),
             "pts" | "points" => return Dimension::Verbatim(u.trim().to_string()),
+            "fraction" | "ratio" | "score" | "rate" => return Dimension::Fraction,
             _ => {}
         }
     }
@@ -445,6 +479,29 @@ mod tests {
     fn percent_spelled_variants_normalize_to_symbol() {
         assert_eq!(fm(50.0, Some("pct")).unit, "%");
         assert_eq!(fm(50.0, Some("percent")).unit, "%");
+    }
+
+    #[test]
+    fn fraction_units_are_not_printed() {
+        assert_eq!(
+            format_metric_compact(0.54, Some("fraction"), Some("Combined recall@10")),
+            "0.540"
+        );
+        assert_eq!(
+            format_metric_compact(0.54, Some("ratio"), Some("recall")),
+            "0.540"
+        );
+        assert_eq!(
+            format_metric_compact(0.54, Some("score"), Some("quality")),
+            "0.540"
+        );
+        assert_eq!(
+            format_metric_compact(0.812, Some("fraction"), Some("Task Success Rate")),
+            "81.2%"
+        );
+        assert!(
+            !format_metric_compact(0.54, Some("fraction"), Some("recall")).contains("fraction")
+        );
     }
 
     // --- Money ---

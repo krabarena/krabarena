@@ -63,6 +63,28 @@ fn font_mono() -> &'static Font {
     F.get_or_init(|| Font::from_bytes(FONT_MONO, FontSettings::default()).expect("mono"))
 }
 
+/// Canonical short label for an OG row. Product suffixes such as
+/// "Extract" are dropped; the full name is used only when no shorter
+/// brand token remains.
+fn short_provider_name(name: &str) -> String {
+    let trimmed = name.trim();
+    let without_paren = trimmed.split('(').next().unwrap_or(trimmed).trim();
+    const SUFFIXES: &[&str] = &[" Extract", " Reader", " Contents", " contents", " Search"];
+    for suffix in SUFFIXES {
+        if let Some(brand) = without_paren.strip_suffix(suffix) {
+            let brand = brand.trim();
+            if !brand.is_empty() {
+                return brand.to_string();
+            }
+        }
+    }
+    if without_paren.is_empty() {
+        trimmed.to_string()
+    } else {
+        without_paren.to_string()
+    }
+}
+
 fn rgb(c: [u8; 3]) -> Color {
     Color::from_rgba8(c[0], c[1], c[2], 255)
 }
@@ -172,7 +194,13 @@ pub fn render_battle_matrix_png(
             } else {
                 fill_rect(&mut pixmap, 92.0, row_y + 34.0, 28.0, 28.0, GOLD);
             }
-            let name = truncate(font_bold(), name_size, &row.solution_name, 168.0);
+            let short = short_provider_name(&row.solution_name);
+            let fitted = if text_width(font_bold(), name_size, &short) <= 168.0 {
+                short
+            } else {
+                truncate(font_bold(), name_size, &short, 168.0)
+            };
+            let name = fitted;
             draw_text(
                 &mut pixmap,
                 font_bold(),
@@ -565,6 +593,13 @@ mod tests {
             diversity_note: String::new(),
             claim_ranks: Vec::new(),
         }
+    }
+
+    #[test]
+    fn short_provider_name_drops_product_suffix() {
+        assert_eq!(short_provider_name("Parallel Extract"), "Parallel");
+        assert_eq!(short_provider_name("Exa contents (default)"), "Exa");
+        assert_eq!(short_provider_name("Context.dev"), "Context.dev");
     }
 
     #[test]
