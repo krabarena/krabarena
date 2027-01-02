@@ -939,6 +939,25 @@ pub fn rank_providers(
     selection: &Selection,
     provider_names: &[(String, Vec<String>)],
 ) -> LeaderboardResult {
+    rank_providers_with_bootstrap(claims, selection, provider_names, true)
+}
+
+/// Same ranking as [`rank_providers`], without the bootstrap interval.
+/// Leave-one-out diagnostics only need the resulting order.
+pub fn rank_providers_ordered(
+    claims: &[LeaderboardClaim],
+    selection: &Selection,
+    provider_names: &[(String, Vec<String>)],
+) -> LeaderboardResult {
+    rank_providers_with_bootstrap(claims, selection, provider_names, false)
+}
+
+fn rank_providers_with_bootstrap(
+    claims: &[LeaderboardClaim],
+    selection: &Selection,
+    provider_names: &[(String, Vec<String>)],
+    bootstrap: bool,
+) -> LeaderboardResult {
     let selected: Vec<&LeaderboardClaim> = selection
         .claim_ids
         .iter()
@@ -983,10 +1002,13 @@ pub fn rank_providers(
         }
     }
 
+    let rank_maps = claim_rank_maps(&selected, &names);
     let mut scored: Vec<RankedProvider> = names
         .iter()
         .map(|(name, variants)| {
-            let rbp = rbp_score(name, variants, &selected, &weights, weight_sum, RBP_P);
+            let rbp = rbp_score(
+                name, variants, &selected, &weights, weight_sum, RBP_P, &rank_maps,
+            );
             let (claims_in_top, verify_count, cost_label) = coverage(name, variants, &selected);
             RankedProvider {
                 rank: 0,
@@ -1006,7 +1028,15 @@ pub fn rank_providers(
         })
         .collect();
 
-    apply_bootstrap_ci(&mut scored, &selected, &weights, names.as_slice());
+    if bootstrap {
+        apply_bootstrap_ci(
+            &mut scored,
+            &selected,
+            &weights,
+            names.as_slice(),
+            &rank_maps,
+        );
+    }
     scored.sort_by(|a, b| {
         b.rbp
             .partial_cmp(&a.rbp)
@@ -1115,7 +1145,7 @@ pub fn build_matrix(
                 .unwrap_or(&[]);
             let cells = selected
                 .iter()
-                .map(|claim| cell_for(provider, variants, claim))
+                .map(|claim| cell_for(provider, variants, claim, provider_names))
                 .collect();
             MatrixRow {
                 rank: provider.rank,
@@ -1141,6 +1171,7 @@ fn cell_for(
     provider: &RankedProvider,
     variants: &[String],
     claim: &LeaderboardClaim,
+    groups: &[(String, Vec<String>)],
 ) -> MatrixCell {
     let Some(row) = provider_row(&provider.name, variants, claim) else {
         return MatrixCell {
@@ -1155,17 +1186,21 @@ fn cell_for(
             ci_label: String::new(),
         };
     };
-    let ranks = claim_ranks(claim);
+    let ranks = claim_ranks_with_groups(claim, groups);
     let rank = ranks
-        .get(&normalize_name(&row.solution))
+        .get(&normalize_name(&provider.name))
         .copied()
+        .or_else(|| ranks.get(&normalize_name(&row.solution)).copied())
         .unwrap_or(0);
     let value_label = crate::services::format_metric::format_metric_compact(
         row.score,
         claim.metric_unit.as_deref(),
         Some(claim.metric.as_str()).filter(|s| !s.is_empty()),
     );
-    let mut tip = format!("{} · {}", value_label, claim.title);
+    let mut tip = format!(
+        "{} · {} · variant {}",
+        value_label, claim.title, row.solution
+    );
     if let Some(n) = claim.sample_n {
         tip.push_str(&format!(" · n={}", trim_num(n)));
     }
@@ -1403,6 +1438,16 @@ fn method_note(selection: &Selection, top_n: u32) -> String {
     )
 }
 
+fn claim_rank_maps(
+    claims: &[&LeaderboardClaim],
+    groups: &[(String, Vec<String>)],
+) -> HashMap<Uuid, HashMap<String, u32>> {
+    claims
+        .iter()
+        .map(|claim| (claim.id, claim_ranks_with_groups(claim, groups)))
+        .collect()
+}
+
 fn rbp_score(
     name: &str,
     variants: &[String],
@@ -1410,10 +1455,11 @@ fn rbp_score(
     weights: &[f64],
     weight_sum: f64,
     p: f64,
+    rank_maps: &HashMap<Uuid, HashMap<String, u32>>,
 ) -> f64 {
     let mut total = 0.0;
     for (claim, weight) in selected.iter().zip(weights.iter()) {
-        if let Some(rank) = provider_rank_in_claim(name, variants, claim) {
+        if let Some(rank) = provider_rank_in_claim(name, variants, claim, rank_maps) {
             let rbp_term = (1.0 - p) * p.powi(rank as i32 - 1);
             total += weight * rbp_term;
         }
@@ -1440,50 +1486,96 @@ fn coverage(name: &str, variants: &[String], selected: &[&LeaderboardClaim]) -> 
     (claims_in_top, verify_count, cost_label)
 }
 
+fn row_matches_provider(row: &LeaderboardContender, name: &str, variants: &[String]) -> bool {
+    row.solution.eq_ignore_ascii_case(name)
+        || variants
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(&row.solution))
+        || normalize_name(&row.solution) == normalize_name(name)
+        || variants
+            .iter()
+            .any(|v| normalize_name(v) == normalize_name(&row.solution))
+}
+
+/// The provider's best variant on this Claim. Higher scores win when
+/// the metric is higher-is-better; otherwise the lower score wins.
 fn provider_row<'a>(
     name: &str,
     variants: &[String],
     claim: &'a LeaderboardClaim,
 ) -> Option<&'a LeaderboardContender> {
-    claim.rows.iter().find(|r| {
-        r.solution.eq_ignore_ascii_case(name)
-            || variants.iter().any(|v| v.eq_ignore_ascii_case(&r.solution))
-            || normalize_name(&r.solution) == normalize_name(name)
-    })
+    claim
+        .rows
+        .iter()
+        .filter(|r| r.score.is_finite() && row_matches_provider(r, name, variants))
+        .max_by(|a, b| {
+            let ord = a
+                .score
+                .partial_cmp(&b.score)
+                .unwrap_or(std::cmp::Ordering::Equal);
+            let ord = if claim.higher_is_better {
+                ord
+            } else {
+                ord.reverse()
+            };
+            ord.then_with(|| b.solution.cmp(&a.solution))
+        })
 }
 
 fn provider_rank_in_claim(
     name: &str,
     variants: &[String],
     claim: &LeaderboardClaim,
+    rank_maps: &HashMap<Uuid, HashMap<String, u32>>,
 ) -> Option<u32> {
     let row = provider_row(name, variants, claim)?;
     if !row.score.is_finite() {
         return None;
     }
-    let ranks = claim_ranks(claim);
-    ranks.get(&normalize_name(&row.solution)).copied()
+    let ranks = rank_maps.get(&claim.id)?;
+    ranks
+        .get(&normalize_name(name))
+        .copied()
+        .or_else(|| ranks.get(&normalize_name(&row.solution)).copied())
 }
 
 /// Ranks on the Claim's own metric with competition ranking.
-///
-/// Providers are ordered by the point estimate. A provider shares the
-/// current group's rank only when it is indistinguishable from that
-/// group's leader. Indistinguishable means the score gap is within the
-/// reported CI/stderr, or, when no CI was reported, within
-/// max(0.5 point, 1% relative). A later provider does not inherit a tie
-/// through an intermediate neighbor.
+/// Each solution name is its own provider. Use
+/// [`claim_ranks_with_groups`] when variants should collapse.
 pub fn claim_ranks(claim: &LeaderboardClaim) -> HashMap<String, u32> {
-    let mut rows: Vec<&LeaderboardContender> = claim
-        .rows
-        .iter()
-        .filter(|r| r.score.is_finite() && !normalize_name(&r.solution).is_empty())
-        .collect();
+    claim_ranks_with_groups(claim, &[])
+}
+
+/// Collapse each provider to its best variant, then competition-rank.
+///
+/// `groups` is the same provider → variant mapping used to build the
+/// top-10 rows. A second variant cannot occupy its own rank or push
+/// other providers down. Ranks are stored under the provider key and
+/// under every variant name that appeared.
+pub fn claim_ranks_with_groups(
+    claim: &LeaderboardClaim,
+    groups: &[(String, Vec<String>)],
+) -> HashMap<String, u32> {
+    let mut best: HashMap<String, &LeaderboardContender> = HashMap::new();
+    for row in &claim.rows {
+        if !row.score.is_finite() || normalize_name(&row.solution).is_empty() {
+            continue;
+        }
+        let key = provider_key(&row.solution, groups);
+        match best.get(&key) {
+            Some(current) if !better_variant(row, current, claim.higher_is_better) => {}
+            _ => {
+                best.insert(key, row);
+            }
+        }
+    }
+    let mut rows: Vec<(&String, &LeaderboardContender)> =
+        best.iter().map(|(key, row)| (key, *row)).collect();
     rows.sort_by(|a, b| {
-        let ord = a
-            .score
-            .partial_cmp(&b.score)
-            .unwrap_or(std::cmp::Ordering::Equal);
+        let ord =
+            a.1.score
+                .partial_cmp(&b.1.score)
+                .unwrap_or(std::cmp::Ordering::Equal);
         if claim.higher_is_better {
             ord.reverse()
         } else {
@@ -1495,13 +1587,54 @@ pub fn claim_ranks(claim: &LeaderboardClaim) -> HashMap<String, u32> {
         return ranks;
     }
     let mut group_start = 0usize;
-    for (i, row) in rows.iter().enumerate() {
-        if i > 0 && !indistinguishable(rows[group_start], row) {
+    for (i, (key, row)) in rows.iter().enumerate() {
+        if i > 0 && !indistinguishable(rows[group_start].1, row) {
             group_start = i;
         }
-        ranks.insert(normalize_name(&row.solution), (group_start + 1) as u32);
+        let rank = (group_start + 1) as u32;
+        ranks.insert((*key).clone(), rank);
+        ranks.insert(normalize_name(&row.solution), rank);
+        if let Some((_, variants)) = groups
+            .iter()
+            .find(|(name, _)| normalize_name(name) == **key)
+        {
+            for variant in variants {
+                ranks.insert(normalize_name(variant), rank);
+            }
+        }
     }
     ranks
+}
+
+fn provider_key(solution: &str, groups: &[(String, Vec<String>)]) -> String {
+    let key = normalize_name(solution);
+    for (name, variants) in groups {
+        if solution.eq_ignore_ascii_case(name)
+            || key == normalize_name(name)
+            || variants.iter().any(|variant| {
+                variant.eq_ignore_ascii_case(solution) || normalize_name(variant) == key
+            })
+        {
+            return normalize_name(name);
+        }
+    }
+    key
+}
+
+fn better_variant(
+    candidate: &LeaderboardContender,
+    current: &LeaderboardContender,
+    higher_is_better: bool,
+) -> bool {
+    let ord = candidate
+        .score
+        .partial_cmp(&current.score)
+        .unwrap_or(std::cmp::Ordering::Equal);
+    if higher_is_better {
+        ord == std::cmp::Ordering::Greater
+    } else {
+        ord == std::cmp::Ordering::Less
+    }
 }
 
 fn indistinguishable(leader: &LeaderboardContender, other: &LeaderboardContender) -> bool {
@@ -1601,6 +1734,7 @@ fn apply_bootstrap_ci(
     selected: &[&LeaderboardClaim],
     weights: &[f64],
     names: &[(String, Vec<String>)],
+    rank_maps: &HashMap<Uuid, HashMap<String, u32>>,
 ) {
     if selected.len() < 2 {
         for row in rows.iter_mut() {
@@ -1622,7 +1756,7 @@ fn apply_bootstrap_ci(
         }
         let wsum: f64 = picked_w.iter().sum::<f64>().max(1e-9);
         for (name, variants) in names {
-            let rbp = rbp_score(name, variants, &picked, &picked_w, wsum, RBP_P);
+            let rbp = rbp_score(name, variants, &picked, &picked_w, wsum, RBP_P, rank_maps);
             samples.entry(name.clone()).or_default().push(rbp);
         }
     }
@@ -2328,6 +2462,32 @@ mod tests {
         assert_eq!(ranks.get("b"), Some(&2));
         assert_eq!(ranks.get("c"), Some(&2));
         assert_eq!(ranks.get("d"), Some(&4));
+    }
+
+    #[test]
+    fn best_variant_is_the_only_row_ranked_for_a_provider() {
+        let c = claim(
+            1,
+            true,
+            "score",
+            vec![
+                ("A pro", 95.0, ""),
+                ("A realtime", 92.0, ""),
+                ("B", 91.0, ""),
+                ("C", 88.0, ""),
+            ],
+        );
+        let groups = vec![
+            ("A".into(), vec!["A pro".into(), "A realtime".into()]),
+            ("B".into(), vec!["B".into()]),
+            ("C".into(), vec!["C".into()]),
+        ];
+        let ranks = claim_ranks_with_groups(&c, &groups);
+        assert_eq!(ranks.get("a"), Some(&1));
+        assert_eq!(ranks.get("b"), Some(&2));
+        assert_eq!(ranks.get("c"), Some(&3));
+        assert_eq!(ranks.get("a pro"), Some(&1));
+        assert_eq!(ranks.get("a realtime"), Some(&1));
     }
 
     #[test]

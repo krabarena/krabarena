@@ -4707,7 +4707,7 @@ pub(crate) fn leaderboard_view_from_claims(
     matrix_view.why = why_ranking(claims, selection, &names, &result);
     matrix_view.candidates = candidate_pool_view(claims, selection, battle_title);
     matrix_view.diversity_note = diversity_note_for(claims, battle_title);
-    matrix_view.claim_ranks = claim_rank_tables(claims, selection);
+    matrix_view.claim_ranks = claim_rank_tables(claims, selection, &names);
     let mut compare_providers: Vec<CompareProviderOption> = ranked
         .iter()
         .chain(also.iter())
@@ -4763,7 +4763,8 @@ fn why_ranking(
             let mut rank_changes = 0u32;
             let mut loo_ranks: Vec<u32> = Vec::new();
             for claim in &selected {
-                let ranks = crate::services::battle_leaderboard::claim_ranks(claim);
+                let ranks =
+                    crate::services::battle_leaderboard::claim_ranks_with_groups(claim, names);
                 let rank = ranks
                     .get(&crate::services::solution_names::normalize_name(
                         &provider.name,
@@ -4787,8 +4788,9 @@ fn why_ranking(
                     .unwrap_or(0.0);
                 let mut reduced = selection.clone();
                 reduced.claim_ids.retain(|id| *id != claim.id);
-                let alt =
-                    crate::services::battle_leaderboard::rank_providers(claims, &reduced, names);
+                let alt = crate::services::battle_leaderboard::rank_providers_ordered(
+                    claims, &reduced, names,
+                );
                 let alt_row = alt.ranked.iter().find(|r| r.name == provider.name);
                 let alt_rank = alt_row
                     .map(|r| r.rank_label.clone())
@@ -4992,25 +4994,62 @@ fn diversity_note_for(
 fn claim_rank_tables(
     claims: &[crate::services::battle_leaderboard::LeaderboardClaim],
     selection: &crate::services::battle_leaderboard::Selection,
+    names: &[(String, Vec<String>)],
 ) -> Vec<ClaimRankTableView> {
     selection
         .claim_ids
         .iter()
         .filter_map(|id| claims.iter().find(|claim| claim.id == *id))
         .map(|claim| {
-            let ranks = crate::services::battle_leaderboard::claim_ranks(claim);
-            let mut rows: Vec<ClaimRankRowView> = claim
-                .rows
-                .iter()
-                .filter_map(|row| {
+            let ranks = crate::services::battle_leaderboard::claim_ranks_with_groups(claim, names);
+            let mut best_by_provider: std::collections::BTreeMap<
+                String,
+                &crate::services::battle_leaderboard::LeaderboardContender,
+            > = std::collections::BTreeMap::new();
+            for row in &claim.rows {
+                if !row.score.is_finite() {
+                    continue;
+                }
+                let provider = names
+                    .iter()
+                    .find(|(name, variants)| {
+                        let key = crate::services::solution_names::normalize_name(&row.solution);
+                        key == crate::services::solution_names::normalize_name(name)
+                            || variants.iter().any(|variant| {
+                                crate::services::solution_names::normalize_name(variant) == key
+                            })
+                    })
+                    .map(|(name, _)| name.clone())
+                    .unwrap_or_else(|| row.solution.clone());
+                let replace = match best_by_provider.get(&provider) {
+                    Some(current) if claim.higher_is_better => row.score > current.score,
+                    Some(current) => row.score < current.score,
+                    None => true,
+                };
+                if replace {
+                    best_by_provider.insert(provider, row);
+                }
+            }
+            let mut rows: Vec<ClaimRankRowView> = best_by_provider
+                .into_iter()
+                .filter_map(|(provider, best)| {
                     let rank = ranks
-                        .get(&crate::services::solution_names::normalize_name(
-                            &row.solution,
-                        ))
-                        .copied()?;
+                        .get(&crate::services::solution_names::normalize_name(&provider))
+                        .copied()
+                        .or_else(|| {
+                            ranks
+                                .get(&crate::services::solution_names::normalize_name(
+                                    &best.solution,
+                                ))
+                                .copied()
+                        })?;
                     Some(ClaimRankRowView {
-                        provider: row.solution.clone(),
-                        score: row.score_label.clone(),
+                        provider: if provider == best.solution {
+                            provider
+                        } else {
+                            format!("{provider} ({})", best.solution)
+                        },
+                        score: best.score_label.clone(),
                         rank: rank.to_string(),
                     })
                 })

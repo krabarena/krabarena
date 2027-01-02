@@ -42,8 +42,9 @@ The battle page is answer-first, top to bottom:
    per metric category unless too few other categories can fill the
    board, in which case the Candidate Claims note says the cap was
    relaxed. Within each selected Claim, providers are
-   ranked on that Claim's own metric and direction, using competition
-   ranking. Two providers tie only when their scores differ by no more
+   ranked on that Claim's own metric and direction. Each provider keeps
+   only its best variant on that Claim, then competition ranking
+   applies. The cell tooltip names the variant that was kept. Two providers tie only when their scores differ by no more
    than the Claim's reported CI/stderr, or by `max(0.5 point, 1%)` when
    no interval was reported. Ties are not chained through a neighbor.
    Those ranks are aggregated with RBP (`p = 0.8`), weighted by the selection score.

@@ -62,8 +62,12 @@ precision (`p = 0.8`), weighted by the selection score. A provider
 missing from a selected Claim scores 0 for that Claim. The table shows
 how many of the selected Claims each provider appears in.
 
-Inside each Claim, providers use competition ranking (`1, 2, 2, 4`) on
-that Claim's own metric and direction. Two providers tie only when
+Inside each Claim, each provider contributes one row: the best variant
+on that Claim, using the same variant grouping as the top-10 rows. A
+second variant cannot take its own rank or push other providers down.
+Providers then use competition ranking (`1, 2, 2, 4`) on that Claim's
+own metric and direction. The cell tooltip names the variant that was
+kept. Two providers tie only when
 their score difference is within the Claim's reported confidence
 interval or standard error. A Wilson interval filled in for display
 does not count as a reported interval. When no interval is reported,
