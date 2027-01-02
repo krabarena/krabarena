@@ -57,6 +57,12 @@ pub struct ReviewInputs<'a> {
     pub artifact_bytes: &'a [u8],
     pub artifact_hash: &'a str,
     pub artifact_filename: Option<&'a str>,
+    /// Public blob URL when the artifact was uploaded before review.
+    /// Dry-run reviews leave this unset; the harness then reads
+    /// `bundle_b64` / `files` from the request instead.
+    pub artifact_url: Option<&'a str>,
+    /// Set when re-reviewing an already published Claim.
+    pub claim_id: Option<Uuid>,
     pub predecessor_claim: Option<&'a str>,
     /// Predecessor's structured benchmark + leaderboard (the JSON
     /// already stored on the row). Passed in pre-rendered so the
@@ -402,14 +408,18 @@ pub async fn run_review(
         let rubric = super::config_service::get_review_prompt(pool).await;
 
         let review_cfg = crate::services::llm_backend::ReviewLlmConfig::from_env();
+        let artifact_files: Vec<String> = files.list_files().into_iter().map(|f| f.path).collect();
         match crate::services::llm_backend::run_live_review(
             &review_cfg,
             gemini,
             agentic_inputs,
             &rubric,
             AgenticBudget::default(),
-            None,
+            inputs.claim_id,
             inputs.battle_id,
+            inputs.artifact_url,
+            Some(inputs.artifact_bytes),
+            &artifact_files,
         )
         .await
         {
@@ -444,6 +454,10 @@ pub async fn run_review(
             review_id: Uuid::nil(),
             live_verdict: String::new(),
             live_model: model_name.clone(),
+            claim_id: inputs.claim_id,
+            battle_id: inputs.battle_id,
+            artifact_url: inputs.artifact_url.map(str::to_string),
+            artifact_bytes: inputs.artifact_bytes.to_vec(),
             battle: battle_ctx.clone(),
             claim: inputs.claim.to_string(),
             predecessor_claim: inputs.predecessor_claim.map(str::to_string),

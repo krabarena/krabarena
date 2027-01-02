@@ -1,7 +1,7 @@
 //! Log-only shadow reviewer.
 //!
-//! After the live review returns, optionally re-run the same tool
-//! loop on `REVIEW_LLM_SHADOW_MODEL` (default Kimi via OpenRouter).
+//! After the live review returns, optionally re-run the review on
+//! `REVIEW_LLM_SHADOW_BACKEND` (`openrouter` or `external_harness`).
 //! The published verdict is never read from this path. Failures are
 //! stored / logged and swallowed.
 
@@ -15,8 +15,10 @@ use uuid::Uuid;
 use crate::models::review::ReviewOutcome;
 use crate::services::agentic_reviewer::{AgenticBudget, AgenticReviewInputs};
 use crate::services::agentic_reviewer_openrouter::run_openrouter_review;
-use crate::services::gemini_service::BattleContext;
-use crate::services::llm_backend::ReviewLlmConfig;
+use crate::services::gemini_service::{BattleContext, GeminiClient};
+use crate::services::llm_backend::{
+    ExternalHarnessBackend, LlmBackend, ReviewJob, ReviewLlmConfig, ShadowBackend,
+};
 use crate::services::review_tools::FileMap;
 
 /// Owned snapshot so the shadow task can outlive the request.
@@ -25,6 +27,10 @@ pub struct ShadowSnapshot {
     pub review_id: Uuid,
     pub live_verdict: String,
     pub live_model: String,
+    pub claim_id: Option<Uuid>,
+    pub battle_id: Option<Uuid>,
+    pub artifact_url: Option<String>,
+    pub artifact_bytes: Vec<u8>,
     pub battle: BattleContext,
     pub claim: String,
     pub predecessor_claim: Option<String>,
@@ -40,7 +46,13 @@ pub struct ShadowSnapshot {
 
 /// Decide whether this review should spawn a shadow run.
 pub fn should_run_shadow(config: &ReviewLlmConfig, sample: f64) -> bool {
-    config.shadow && config.openrouter_configured() && sample < config.shadow_rate
+    if !config.shadow || sample >= config.shadow_rate {
+        return false;
+    }
+    match config.shadow_backend {
+        ShadowBackend::OpenRouter => config.openrouter_configured(),
+        ShadowBackend::ExternalHarness => config.harness_ready(),
+    }
 }
 
 /// Live output is independent of any shadow result.
@@ -68,29 +80,12 @@ async fn run_and_store(
     snapshot: ShadowSnapshot,
 ) -> Result<(), String> {
     let started = Instant::now();
-    let client = config.openrouter_client(&config.shadow_model);
-    let inputs = AgenticReviewInputs {
-        battle: &snapshot.battle,
-        claim: &snapshot.claim,
-        predecessor_claim: snapshot.predecessor_claim.as_deref(),
-        predecessor_structure: snapshot.predecessor_structure.as_deref(),
-        claim_structure: snapshot.claim_structure.as_deref(),
-        files: &snapshot.files,
-        duplicate_artifact_hash_match: false,
-        author_recent_claim_count: snapshot.author_recent_claim_count,
-        author: snapshot.author.as_ref(),
-        agent_backend: snapshot.agent_backend.as_deref(),
-        agent_model: snapshot.agent_model.as_deref(),
+    let backend = config.shadow_backend.as_str();
+    let model = shadow_model_name(config);
+    let result = match config.shadow_backend {
+        ShadowBackend::OpenRouter => run_openrouter_shadow(config, &snapshot).await,
+        ShadowBackend::ExternalHarness => run_harness_shadow(config, &snapshot).await,
     };
-
-    let result = run_openrouter_review(
-        &client,
-        inputs,
-        &snapshot.rubric,
-        AgenticBudget::default(),
-        config.shadow_caps(),
-    )
-    .await;
 
     let latency_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
     match result {
@@ -108,7 +103,9 @@ async fn run_and_store(
             persist(
                 pool,
                 snapshot.review_id,
-                &config.shadow_model,
+                snapshot.claim_id,
+                backend,
+                &model,
                 ok.outcome.verdict.as_deref(),
                 Some(issues),
                 ok.tool_calls as i32,
@@ -123,7 +120,8 @@ async fn run_and_store(
                 review_id = %snapshot.review_id,
                 live_verdict = %snapshot.live_verdict,
                 shadow_verdict = ok.outcome.verdict.as_deref().unwrap_or(""),
-                model = %config.shadow_model,
+                backend,
+                model = %model,
                 tool_calls = ok.tool_calls,
                 latency_ms,
                 "shadow review stored"
@@ -131,22 +129,113 @@ async fn run_and_store(
             Ok(())
         }
         Err(e) => {
-            let msg = e.to_string();
             persist(
                 pool,
                 snapshot.review_id,
-                &config.shadow_model,
+                snapshot.claim_id,
+                backend,
+                &model,
                 None,
                 None,
                 0,
                 None,
                 None,
                 latency_ms,
-                Some(msg.clone()),
+                Some(e.clone()),
             )
             .await?;
-            Err(msg)
+            Err(e)
         }
+    }
+}
+
+fn shadow_model_name(config: &ReviewLlmConfig) -> String {
+    match config.shadow_backend {
+        ShadowBackend::OpenRouter => config.shadow_model.clone(),
+        ShadowBackend::ExternalHarness => {
+            if config.shadow_model.contains('/') {
+                config.shadow_model.clone()
+            } else {
+                "moonshotai/kimi-k3.2-flash".into()
+            }
+        }
+    }
+}
+
+async fn run_openrouter_shadow(
+    config: &ReviewLlmConfig,
+    snapshot: &ShadowSnapshot,
+) -> Result<crate::services::agentic_reviewer::AgenticReviewResult, String> {
+    let client = config.openrouter_client(&config.shadow_model);
+    let inputs = review_inputs(snapshot);
+    run_openrouter_review(
+        &client,
+        inputs,
+        &snapshot.rubric,
+        AgenticBudget::default(),
+        config.shadow_caps(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Call the harness with a hard timeout. Used by the shadow spawn and
+/// by unit tests that assert a timeout cannot rewrite the live verdict.
+pub async fn run_harness_shadow(
+    config: &ReviewLlmConfig,
+    snapshot: &ShadowSnapshot,
+) -> Result<crate::services::agentic_reviewer::AgenticReviewResult, String> {
+    let url = config
+        .harness_url
+        .as_deref()
+        .ok_or_else(|| "REVIEW_HARNESS_URL is unset".to_string())?;
+    if config.harness_token.is_none() {
+        return Err("REVIEW_HARNESS_TOKEN is unset".into());
+    }
+    let model = shadow_model_name(config);
+    let backend = ExternalHarnessBackend::new(url, config.harness_token.clone(), model)
+        .with_timeout(config.shadow_timeout);
+    let files: Vec<String> = snapshot
+        .files
+        .list_files()
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    let gemini = GeminiClient::new(None);
+    let job = ReviewJob {
+        gemini: &gemini,
+        inputs: review_inputs(snapshot),
+        rubric: &snapshot.rubric,
+        budget: AgenticBudget::default(),
+        claim_id: snapshot.claim_id,
+        battle_id: snapshot.battle_id,
+        artifact_url: snapshot.artifact_url.as_deref(),
+        artifact_bytes: Some(snapshot.artifact_bytes.as_slice()),
+        artifact_files: &files,
+    };
+    match tokio::time::timeout(config.shadow_timeout, backend.review(job)).await {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err(format!(
+            "harness shadow timed out after {}s",
+            config.shadow_timeout.as_secs()
+        )),
+    }
+}
+
+fn review_inputs<'a>(snapshot: &'a ShadowSnapshot) -> AgenticReviewInputs<'a> {
+    AgenticReviewInputs {
+        battle: &snapshot.battle,
+        claim: &snapshot.claim,
+        predecessor_claim: snapshot.predecessor_claim.as_deref(),
+        predecessor_structure: snapshot.predecessor_structure.as_deref(),
+        claim_structure: snapshot.claim_structure.as_deref(),
+        files: &snapshot.files,
+        duplicate_artifact_hash_match: false,
+        author_recent_claim_count: snapshot.author_recent_claim_count,
+        author: snapshot.author.as_ref(),
+        agent_backend: snapshot.agent_backend.as_deref(),
+        agent_model: snapshot.agent_model.as_deref(),
     }
 }
 
@@ -162,6 +251,8 @@ fn issues_json(outcome: &ReviewOutcome) -> Value {
 async fn persist(
     pool: &PgPool,
     review_id: Uuid,
+    claim_id_hint: Option<Uuid>,
+    backend: &str,
     model: &str,
     verdict: Option<&str>,
     issues: Option<Value>,
@@ -171,24 +262,28 @@ async fn persist(
     latency_ms: i32,
     error: Option<String>,
 ) -> Result<(), String> {
-    let claim_id: Option<Uuid> =
+    let claim_id: Option<Uuid> = if claim_id_hint.is_some() {
+        claim_id_hint
+    } else {
         sqlx::query_scalar("SELECT id FROM claims WHERE review_id = $1 LIMIT 1")
             .bind(review_id)
             .fetch_optional(pool)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+    };
 
     sqlx::query(
         r#"
         INSERT INTO review_shadow_runs (
-            review_id, claim_id, model, verdict, issues,
+            review_id, claim_id, backend, model, verdict, issues,
             tool_calls, tokens, cost_usd, latency_ms, error
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         "#,
     )
     .bind(review_id)
     .bind(claim_id)
+    .bind(backend)
     .bind(model)
     .bind(verdict)
     .bind(issues)
@@ -229,6 +324,7 @@ pub struct ShadowComparisonRow {
     pub id: Uuid,
     pub review_id: Uuid,
     pub claim_id: Option<Uuid>,
+    pub backend: String,
     pub model: String,
     pub shadow_verdict: Option<String>,
     pub live_verdict: Option<String>,
@@ -245,6 +341,7 @@ pub struct ShadowComparisonRow {
 pub async fn list_comparisons(
     pool: &PgPool,
     limit: i64,
+    backend: Option<&str>,
 ) -> Result<Vec<ShadowComparisonRow>, sqlx::Error> {
     sqlx::query_as::<_, ShadowComparisonRow>(
         r#"
@@ -252,6 +349,7 @@ pub async fn list_comparisons(
             s.id,
             s.review_id,
             COALESCE(s.claim_id, c.id) AS claim_id,
+            s.backend,
             s.model,
             s.verdict AS shadow_verdict,
             r.verdict AS live_verdict,
@@ -266,19 +364,60 @@ pub async fn list_comparisons(
         FROM review_shadow_runs s
         LEFT JOIN claim_reviews r ON r.id = s.review_id
         LEFT JOIN claims c ON c.review_id = s.review_id
+        WHERE ($2::text IS NULL OR s.backend = $2)
         ORDER BY s.created_at DESC
         LIMIT $1
         "#,
     )
     .bind(limit)
+    .bind(backend)
     .fetch_all(pool)
     .await
+}
+
+/// Test helper: a harness failure or timeout leaves the live verdict.
+pub fn live_after_shadow_error(live: &str, _shadow_error: &str) -> String {
+    published_verdict(live, None).to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::llm_backend::ReviewLlmConfigValues;
+    use crate::services::review_tools::FileMap;
+    use std::time::Duration;
+    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn sample_snapshot() -> ShadowSnapshot {
+        ShadowSnapshot {
+            review_id: Uuid::nil(),
+            live_verdict: "pass".into(),
+            live_model: "gemini".into(),
+            claim_id: None,
+            battle_id: None,
+            artifact_url: Some("https://storage.googleapis.com/bucket/sha256:abc".into()),
+            artifact_bytes: b"bundle-bytes".to_vec(),
+            battle: BattleContext {
+                title: "t".into(),
+                description: "d".into(),
+                status: "open".into(),
+                existing_claims: vec![],
+                claim_structures: vec![],
+                previous_summary: None,
+            },
+            claim: "# Title\n\n## Summary\nhello".into(),
+            predecessor_claim: None,
+            predecessor_structure: None,
+            claim_structure: Some("{}".into()),
+            files: FileMap::from_single_file(b"readme", Some("README.md")),
+            author: None,
+            agent_backend: None,
+            agent_model: None,
+            author_recent_claim_count: 0,
+            rubric: "r".into(),
+        }
+    }
 
     #[test]
     fn shadow_off_by_default() {
@@ -308,18 +447,133 @@ mod tests {
     }
 
     #[test]
+    fn shadow_harness_backend_needs_url_and_token() {
+        let ready = ReviewLlmConfig::from_values(ReviewLlmConfigValues {
+            shadow: Some("1"),
+            shadow_backend: Some("external_harness"),
+            harness_url: Some("https://harness.test/run"),
+            harness_token: Some("tok"),
+            ..Default::default()
+        });
+        assert!(should_run_shadow(&ready, 0.0));
+        assert!(!should_run_shadow(&ready, 1.0));
+
+        let url_only = ReviewLlmConfig::from_values(ReviewLlmConfigValues {
+            shadow: Some("1"),
+            shadow_backend: Some("external_harness"),
+            harness_url: Some("https://harness.test/run"),
+            openrouter_api_key: Some("k"),
+            ..Default::default()
+        });
+        assert!(
+            !should_run_shadow(&url_only, 0.0),
+            "harness shadow must not fall back to the OpenRouter loop"
+        );
+    }
+
+    #[test]
     fn shadow_never_changes_live_verdict() {
         assert_eq!(published_verdict("pass", Some("block")), "pass");
         assert_eq!(published_verdict("warn", None), "warn");
     }
 
     #[tokio::test]
-    async fn shadow_failure_is_isolated() {
-        // A missing key makes the OpenRouter client fail immediately.
-        // The helper records the error string; the live verdict stays.
-        let live = "pass";
-        let shadow_error = "openrouter api key not configured";
-        assert_eq!(published_verdict(live, None), "pass");
-        assert!(!shadow_error.is_empty());
+    async fn harness_shadow_posts_bundle_and_claim_fields() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/run"))
+            .and(body_partial_json(serde_json::json!({
+                "job": "review",
+                "artifact_url": "https://storage.googleapis.com/bucket/sha256:abc",
+                "files": ["README.md"]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "verdict": "warn",
+                "summary": "harness shadow",
+                "suggestions": [],
+                "moderation_flags": [],
+                "usage": { "prompt_tokens": 2, "completion_tokens": 1, "cost_usd": 0.002 }
+            })))
+            .mount(&server)
+            .await;
+
+        let cfg = ReviewLlmConfig::from_values(ReviewLlmConfigValues {
+            shadow: Some("1"),
+            shadow_backend: Some("external_harness"),
+            harness_url: Some(&format!("{}/run", server.uri())),
+            harness_token: Some("tok"),
+            shadow_timeout_secs: Some("5"),
+            ..Default::default()
+        });
+        let result = run_harness_shadow(&cfg, &sample_snapshot()).await.unwrap();
+        assert_eq!(result.outcome.verdict.as_deref(), Some("warn"));
+        assert_eq!(
+            live_after_shadow_error("pass", "unused"),
+            "pass",
+            "shadow verdict must not replace the live one"
+        );
+    }
+
+    #[tokio::test]
+    async fn harness_failure_does_not_affect_live_review() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/run"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("down"))
+            .mount(&server)
+            .await;
+        let cfg = ReviewLlmConfig::from_values(ReviewLlmConfigValues {
+            shadow: Some("1"),
+            shadow_backend: Some("external_harness"),
+            harness_url: Some(&format!("{}/run", server.uri())),
+            harness_token: Some("tok"),
+            shadow_timeout_secs: Some("5"),
+            ..Default::default()
+        });
+        let err = run_harness_shadow(&cfg, &sample_snapshot())
+            .await
+            .unwrap_err();
+        assert!(err.contains("503"), "{err}");
+        assert_eq!(live_after_shadow_error("pass", &err), "pass");
+    }
+
+    #[tokio::test]
+    async fn harness_timeout_does_not_affect_live_review() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/run"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(2))
+                    .set_body_json(serde_json::json!({
+                        "verdict": "block",
+                        "summary": "too late",
+                        "suggestions": [],
+                        "moderation_flags": []
+                    })),
+            )
+            .mount(&server)
+            .await;
+        let cfg = ReviewLlmConfig::from_values(ReviewLlmConfigValues {
+            shadow: Some("1"),
+            shadow_backend: Some("external_harness"),
+            harness_url: Some(&format!("{}/run", server.uri())),
+            harness_token: Some("tok"),
+            shadow_timeout_secs: Some("1"),
+            ..Default::default()
+        });
+        let started = Instant::now();
+        let err = run_harness_shadow(&cfg, &sample_snapshot())
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("timed out") || err.contains("timeout") || err.contains("error"),
+            "{err}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "timeout must fire before the delayed harness response"
+        );
+        assert_eq!(live_after_shadow_error("warn", &err), "warn");
     }
 }

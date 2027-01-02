@@ -52,19 +52,24 @@ pub struct SummaryLlmConfig {
     pub provider: SummaryProvider,
     pub model: String,
     pub shadow: bool,
+    pub shadow_backend: crate::services::llm_backend::ShadowBackend,
     pub openrouter_api_key: Option<String>,
     pub openrouter_base_url: String,
 }
 
 impl SummaryLlmConfig {
     pub fn from_env() -> Self {
-        Self::from_values(
+        let mut cfg = Self::from_values(
             std::env::var("SUMMARY_LLM_PROVIDER").ok().as_deref(),
             std::env::var("SUMMARY_LLM_MODEL").ok().as_deref(),
             std::env::var("SUMMARY_LLM_SHADOW").ok().as_deref(),
             std::env::var("OPENROUTER_API_KEY").ok().as_deref(),
             std::env::var("OPENROUTER_BASE_URL").ok().as_deref(),
-        )
+        );
+        cfg.shadow_backend = crate::services::llm_backend::parse_shadow_backend(
+            std::env::var("SUMMARY_LLM_SHADOW_BACKEND").ok().as_deref(),
+        );
+        cfg
     }
 
     /// Parse config from explicit values so unit tests don't mutate
@@ -87,6 +92,7 @@ impl SummaryLlmConfig {
             provider,
             model,
             shadow,
+            shadow_backend: crate::services::llm_backend::ShadowBackend::OpenRouter,
             openrouter_api_key,
             openrouter_base_url,
         }
@@ -164,6 +170,7 @@ pub fn log_startup(config: &SummaryLlmConfig) {
         provider = config.provider.as_str(),
         model = %config.model,
         shadow = config.shadow,
+        shadow_backend = config.shadow_backend.as_str(),
         openrouter_configured = config.openrouter_configured(),
         "summary LLM provider selected"
     );
@@ -195,6 +202,7 @@ pub struct JobCall<'a> {
     pub json_object: bool,
     pub claim_id: Option<uuid::Uuid>,
     pub battle_id: Option<uuid::Uuid>,
+    pub artifact_url: Option<&'a str>,
 }
 
 /// Run one summary job: live provider, OpenRouter validation +
@@ -215,6 +223,14 @@ where
     let shadow = config.shadow;
     let job = call.job;
 
+    // Harness shadow is fire-and-forget: it never joins the live
+    // future and never changes the published summary.
+    if shadow
+        && config.shadow_backend == crate::services::llm_backend::ShadowBackend::ExternalHarness
+    {
+        spawn_harness_summary_shadow(gemini, config, call);
+    }
+
     // Optional sandboxed harness. Defaults stay on the existing
     // Gemini / OpenRouter selection; this branch only runs when
     // SUMMARY_LLM_PROVIDER=external_harness. Failures fall through
@@ -230,6 +246,7 @@ where
                 call,
                 claim_id: call.claim_id,
                 battle_id: call.battle_id,
+                artifact_url: call.artifact_url,
                 summary_config: config,
             },
         )
@@ -268,7 +285,7 @@ where
 
     let openrouter_attempt = || async { run_openrouter(config, call).await };
 
-    if shadow {
+    if shadow && config.shadow_backend == crate::services::llm_backend::ShadowBackend::OpenRouter {
         let (or_res, gem_res) = tokio::join!(openrouter_attempt(), gemini_call());
         log_shadow(job, live, &or_res, &gem_res, &validate_openrouter);
         return pick_live(job, live, gemini, or_res, gem_res, &validate_openrouter);
@@ -306,6 +323,98 @@ where
             }
         }
     }
+}
+
+fn spawn_harness_summary_shadow(
+    gemini: &GeminiClient,
+    config: &SummaryLlmConfig,
+    call: JobCall<'_>,
+) {
+    let review_cfg = crate::services::llm_backend::ReviewLlmConfig::from_env();
+    if !review_cfg.harness_ready() {
+        tracing::warn!(
+            event = "summary_llm.shadow.harness_unconfigured",
+            job = call.job,
+            "SUMMARY_LLM_SHADOW_BACKEND=external_harness but REVIEW_HARNESS_URL or REVIEW_HARNESS_TOKEN is unset"
+        );
+        return;
+    }
+    let gemini = gemini.clone();
+    let config = config.clone();
+    let job = call.job;
+    let system = call.system.to_string();
+    let user = call.user.to_string();
+    let temperature = call.temperature;
+    let max_tokens = call.max_tokens;
+    let json_object = call.json_object;
+    let claim_id = call.claim_id;
+    let battle_id = call.battle_id;
+    let artifact_url = call.artifact_url.map(str::to_string);
+    tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let timeout = review_cfg.shadow_timeout;
+        let result = tokio::time::timeout(timeout, async {
+            crate::services::llm_backend::summarize_via_backend(
+                crate::services::llm_backend::ReviewProvider::ExternalHarness,
+                &review_cfg,
+                crate::services::llm_backend::SummaryJob {
+                    gemini: &gemini,
+                    call: JobCall {
+                        job,
+                        system: &system,
+                        user: &user,
+                        temperature,
+                        max_tokens,
+                        timeout,
+                        json_object,
+                        claim_id,
+                        battle_id,
+                        artifact_url: artifact_url.as_deref(),
+                    },
+                    claim_id,
+                    battle_id,
+                    artifact_url: artifact_url.as_deref(),
+                    summary_config: &config,
+                },
+            )
+            .await
+        })
+        .await;
+        let latency_ms = started.elapsed().as_millis();
+        match result {
+            Ok(Ok(done)) => {
+                tracing::info!(
+                    event = "summary_llm.shadow",
+                    job,
+                    candidate_provider = "external_harness",
+                    model = %done.model,
+                    latency_ms,
+                    candidate_ok = true,
+                    candidate_preview = %preview(&done.text),
+                    "summary shadow candidate (not published)"
+                );
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    event = "summary_llm.shadow",
+                    job,
+                    candidate_provider = "external_harness",
+                    latency_ms,
+                    error = %e,
+                    "harness summary shadow failed; live summary unchanged"
+                );
+            }
+            Err(_) => {
+                tracing::warn!(
+                    event = "summary_llm.shadow",
+                    job,
+                    candidate_provider = "external_harness",
+                    latency_ms,
+                    "harness summary shadow timed out; live summary unchanged"
+                );
+            }
+        }
+    });
 }
 
 fn pick_live<V>(
@@ -865,6 +974,7 @@ mod tests {
                 json_object: false,
                 claim_id: None,
                 battle_id: None,
+                artifact_url: None,
             },
             &gemini,
             &config,
@@ -955,6 +1065,7 @@ mod tests {
                 json_object: false,
                 claim_id: None,
                 battle_id: None,
+                artifact_url: None,
             },
             &gemini,
             &config,

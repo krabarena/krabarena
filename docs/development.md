@@ -82,14 +82,22 @@ Open <http://127.0.0.1:3000>. `curl localhost:3000/health` should report
   `SUMMARY_LLM_PROVIDER=external_harness` posts the summary job to
   `REVIEW_HARNESS_URL` (optional `REVIEW_HARNESS_TOKEN`); a missing
   or invalid harness response falls back to the previous path.
+  `SUMMARY_LLM_SHADOW=1` with `SUMMARY_LLM_SHADOW_BACKEND=external_harness`
+  posts a log-only summary job to the harness after the live summary
+  returns; the harness call never blocks or replaces the published text.
 - KrabReviewer uses `REVIEW_LLM_PROVIDER` (`gemini`, `openrouter`,
   or `external_harness`). The default stays Gemini. OpenRouter and
   the harness fall back to Gemini on error or invalid output.
-  `REVIEW_LLM_SHADOW=1` re-runs the same tool loop on
-  `REVIEW_LLM_SHADOW_MODEL` (default `moonshotai/kimi-k3.2-flash`)
-  after the live review returns, stores the result in
-  `review_shadow_runs`, and never changes the published verdict.
-  Admins list live vs shadow verdicts at `GET /v1/admin/review-shadow`.
+  `REVIEW_LLM_SHADOW=1` runs a log-only second review after the live
+  review returns, stores the result in `review_shadow_runs`, and never
+  changes the published verdict. `REVIEW_LLM_SHADOW_BACKEND` is
+  `openrouter` (default: the OpenRouter tool loop on
+  `REVIEW_LLM_SHADOW_MODEL`) or `external_harness` (POST to
+  `REVIEW_HARNESS_URL` with `REVIEW_HARNESS_TOKEN`, ~150 s timeout).
+  Harness requests include `claim_id` when the Claim already exists,
+  plus `artifact_url`, the file list, and `bundle_b64` so the harness
+  can inspect the bundle before publish. Admins list live vs shadow
+  verdicts at `GET /v1/admin/review-shadow?backend=external_harness`.
 
 ### 4. Point the CLI at your local server
 

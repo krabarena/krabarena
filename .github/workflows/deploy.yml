@@ -78,7 +78,7 @@ jobs:
           BOOTSTRAP: ${{ github.event.inputs.bootstrap_migrations == 'true' && 'true' || 'false' }}
         run: |
           IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REPO }}/krabarena-api:${{ steps.tag.outputs.tag }}"
-          BASE_REMOVE="RECAPTCHA_ENTERPRISE_API_KEY,REDIS_URL,DISCORD_MONITOR_BOT_TOKEN,DISCORD_MONITOR_CHANNEL_ID,KRABSCOUT_WEBHOOK_SECRET,KRABSCOUT_WEBHOOK_URL,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY,OPENROUTER_API_KEY,REVIEW_HARNESS_TOKEN,REVIEW_LLM_SHADOW"
+          BASE_REMOVE="RECAPTCHA_ENTERPRISE_API_KEY,REDIS_URL,DISCORD_MONITOR_BOT_TOKEN,DISCORD_MONITOR_CHANNEL_ID,KRABSCOUT_WEBHOOK_SECRET,KRABSCOUT_WEBHOOK_URL,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY,OPENROUTER_API_KEY,REVIEW_HARNESS_TOKEN,REVIEW_HARNESS_URL,REVIEW_LLM_SHADOW,REVIEW_LLM_SHADOW_BACKEND,SUMMARY_LLM_SHADOW,SUMMARY_LLM_SHADOW_BACKEND"
           if [ "$BOOTSTRAP" = "true" ]; then
             REMOVE_VARS="$BASE_REMOVE"
             MIGRATE_VARS=",BOOTSTRAP_SQLX_MIGRATIONS=true,SQLX_AUTO_MIGRATE=true"
@@ -121,15 +121,22 @@ jobs:
             echo "Mounting SEMANTIC_SCHOLAR_API_KEY from Secret Manager secret semantic-scholar-api-key"
           fi
           SHADOW_VARS=""
+          SHADOW_ON=0
           if optional_secret_present openrouter-api-key "${{ vars.GCP_PROJECT_ID }}" "Secret openrouter-api-key is absent; Battle/Claim summaries stay on Gemini"; then
             SECRETS="${SECRETS},OPENROUTER_API_KEY=openrouter-api-key:latest"
             echo "Mounting OPENROUTER_API_KEY from Secret Manager secret openrouter-api-key"
-            SHADOW_VARS=",REVIEW_LLM_SHADOW=1"
+            SHADOW_ON=1
             echo "REVIEW_LLM_SHADOW=1 (OpenRouter secret is mounted; live reviewer stays Gemini)"
           fi
           if optional_secret_present review-harness-token "${{ vars.GCP_PROJECT_ID }}" "Secret review-harness-token is absent; external harness stays unused"; then
             SECRETS="${SECRETS},REVIEW_HARNESS_TOKEN=review-harness-token:latest"
             echo "Mounting REVIEW_HARNESS_TOKEN from Secret Manager secret review-harness-token"
+            SHADOW_ON=1
+            SHADOW_VARS="${SHADOW_VARS},REVIEW_LLM_SHADOW_BACKEND=external_harness,REVIEW_HARNESS_URL=https://andrey-13573--krabarena-agent-harness-fastapi-app.us-east.modal.run/run,SUMMARY_LLM_SHADOW=1,SUMMARY_LLM_SHADOW_BACKEND=external_harness"
+            echo "Shadow reviewer and summarizer will call the external harness; live Gemini/OpenRouter paths stay unchanged"
+          fi
+          if [ "$SHADOW_ON" = "1" ]; then
+            SHADOW_VARS=",REVIEW_LLM_SHADOW=1${SHADOW_VARS}"
           fi
           gcloud run deploy ${{ env.SERVICE }} \
             --image "${IMAGE}" \

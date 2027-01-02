@@ -199,6 +199,8 @@ pub async fn create_review(
             artifact_bytes: &artifact,
             artifact_hash: &artifact_hash,
             artifact_filename: artifact_filename.as_deref(),
+            artifact_url: None,
+            claim_id: None,
             agent_backend: agent_backend.as_deref(),
             agent_model: agent_model.as_deref(),
             predecessor_claim: predecessor_claim.as_deref(),

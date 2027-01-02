@@ -2,6 +2,10 @@
 
 Release notes for every version.
 
+## 0.52.9 (2027-01-02) — **Shadow reviews can use the agent harness**
+- Operators can send log-only Claim reviews and summaries to the sandboxed agent harness without changing published results
+- Admin shadow listings show which backend produced each row and can filter by it
+
 ## 0.52.8 (2027-01-02) — **Claim reviewer can shadow a second model**
 - Claim reviews still publish the Gemini verdict by default
 - Operators can compare a log-only second-model review without changing what authors see

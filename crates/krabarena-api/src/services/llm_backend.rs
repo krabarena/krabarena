@@ -6,11 +6,11 @@
 //! - [`OpenRouterBackend`] — OpenAI-style tool loop / chat via the
 //!   existing OpenRouter client.
 //! - [`ExternalHarnessBackend`] — HTTP POST to `REVIEW_HARNESS_URL`.
-//!   Stub for a future sandboxed agent service; no real harness is
-//!   deployed yet.
 //!
 //! Defaults stay Gemini for the live reviewer. Summaries keep the
 //! existing `SUMMARY_LLM_*` selection unless the harness is chosen.
+//! Shadow reviews can target OpenRouter or the harness independently
+//! of the live provider (`REVIEW_LLM_SHADOW_BACKEND`).
 
 use std::time::Duration;
 
@@ -48,6 +48,30 @@ impl ReviewProvider {
     }
 }
 
+/// Log-only shadow backend. Independent of the live reviewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShadowBackend {
+    OpenRouter,
+    ExternalHarness,
+}
+
+impl ShadowBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "openrouter",
+            Self::ExternalHarness => "external_harness",
+        }
+    }
+}
+
+/// Harness shadow calls wait this long unless
+/// `REVIEW_LLM_SHADOW_TIMEOUT_SECS` is set.
+pub const HARNESS_SHADOW_TIMEOUT_SECS: u64 = 150;
+/// OpenRouter shadow default, unchanged from the first shadow rollout.
+pub const OPENROUTER_SHADOW_TIMEOUT_SECS: u64 = 90;
+/// Match the harness artifact cap so a huge bundle is not posted inline.
+pub const HARNESS_BUNDLE_MAX_BYTES: usize = 50 * 1024 * 1024;
+
 /// Parsed reviewer + shadow + harness config. Built from explicit
 /// values so unit tests never mutate process env.
 #[derive(Debug, Clone)]
@@ -55,6 +79,7 @@ pub struct ReviewLlmConfig {
     pub provider: ReviewProvider,
     pub model: String,
     pub shadow: bool,
+    pub shadow_backend: ShadowBackend,
     pub shadow_model: String,
     pub shadow_rate: f64,
     pub shadow_timeout: Duration,
@@ -72,6 +97,7 @@ impl ReviewLlmConfig {
             provider: std::env::var("REVIEW_LLM_PROVIDER").ok().as_deref(),
             model: std::env::var("REVIEW_LLM_MODEL").ok().as_deref(),
             shadow: std::env::var("REVIEW_LLM_SHADOW").ok().as_deref(),
+            shadow_backend: std::env::var("REVIEW_LLM_SHADOW_BACKEND").ok().as_deref(),
             shadow_model: std::env::var("REVIEW_LLM_SHADOW_MODEL").ok().as_deref(),
             shadow_rate: std::env::var("REVIEW_LLM_SHADOW_RATE").ok().as_deref(),
             shadow_timeout_secs: std::env::var("REVIEW_LLM_SHADOW_TIMEOUT_SECS")
@@ -101,14 +127,20 @@ impl ReviewLlmConfig {
             ReviewProvider::OpenRouter => OPENROUTER_DEFAULT_MODEL.to_string(),
             ReviewProvider::Gemini | ReviewProvider::ExternalHarness => gemini_default,
         });
+        let shadow_backend = parse_shadow_backend(v.shadow_backend);
+        let default_timeout = match shadow_backend {
+            ShadowBackend::ExternalHarness => HARNESS_SHADOW_TIMEOUT_SECS,
+            ShadowBackend::OpenRouter => OPENROUTER_SHADOW_TIMEOUT_SECS,
+        };
         Self {
             provider,
             model,
             shadow: parse_flag(v.shadow),
+            shadow_backend,
             shadow_model: nonempty(v.shadow_model)
                 .unwrap_or_else(|| OPENROUTER_DEFAULT_MODEL.to_string()),
             shadow_rate: parse_rate(v.shadow_rate),
-            shadow_timeout: Duration::from_secs(parse_u64(v.shadow_timeout_secs, 90)),
+            shadow_timeout: Duration::from_secs(parse_u64(v.shadow_timeout_secs, default_timeout)),
             shadow_max_tokens: parse_u64(v.shadow_max_tokens, 200_000) as u32,
             shadow_max_cost_usd: parse_f64(v.shadow_max_cost_usd, 0.05),
             openrouter_api_key,
@@ -125,6 +157,11 @@ impl ReviewLlmConfig {
 
     pub fn harness_configured(&self) -> bool {
         self.harness_url.is_some()
+    }
+
+    /// Shadow harness calls need both the URL and the bearer token.
+    pub fn harness_ready(&self) -> bool {
+        self.harness_url.is_some() && self.harness_token.is_some()
     }
 
     pub fn openrouter_client(&self, model: &str) -> OpenRouterClient {
@@ -150,6 +187,7 @@ pub struct ReviewLlmConfigValues<'a> {
     pub provider: Option<&'a str>,
     pub model: Option<&'a str>,
     pub shadow: Option<&'a str>,
+    pub shadow_backend: Option<&'a str>,
     pub shadow_model: Option<&'a str>,
     pub shadow_rate: Option<&'a str>,
     pub shadow_timeout_secs: Option<&'a str>,
@@ -188,6 +226,26 @@ pub fn parse_review_provider(raw: Option<&str>, harness_url_present: bool) -> Re
             ReviewProvider::Gemini
         }
         None => ReviewProvider::Gemini,
+    }
+}
+
+pub fn parse_shadow_backend(raw: Option<&str>) -> ShadowBackend {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) if v.eq_ignore_ascii_case("openrouter") => ShadowBackend::OpenRouter,
+        Some(v)
+            if v.eq_ignore_ascii_case("external_harness") || v.eq_ignore_ascii_case("harness") =>
+        {
+            ShadowBackend::ExternalHarness
+        }
+        Some(other) => {
+            tracing::warn!(
+                event = "review_llm.shadow_backend.unknown",
+                value = other,
+                "unknown REVIEW_LLM_SHADOW_BACKEND; using openrouter"
+            );
+            ShadowBackend::OpenRouter
+        }
+        None => ShadowBackend::OpenRouter,
     }
 }
 
@@ -233,10 +291,12 @@ pub fn log_startup(config: &ReviewLlmConfig) {
         provider = config.provider.as_str(),
         model = %config.model,
         shadow = config.shadow,
+        shadow_backend = config.shadow_backend.as_str(),
         shadow_model = %config.shadow_model,
         shadow_rate = config.shadow_rate,
         openrouter_configured = config.openrouter_configured(),
         harness_configured = config.harness_configured(),
+        harness_ready = config.harness_ready(),
         "review LLM provider selected"
     );
 }
@@ -250,6 +310,9 @@ pub struct ReviewJob<'a> {
     pub budget: AgenticBudget,
     pub claim_id: Option<Uuid>,
     pub battle_id: Option<Uuid>,
+    pub artifact_url: Option<&'a str>,
+    pub artifact_bytes: Option<&'a [u8]>,
+    pub artifact_files: &'a [String],
 }
 
 /// Inputs for one summary job. Battle summaries pass `battle_id`;
@@ -259,6 +322,7 @@ pub struct SummaryJob<'a> {
     pub call: JobCall<'a>,
     pub claim_id: Option<Uuid>,
     pub battle_id: Option<Uuid>,
+    pub artifact_url: Option<&'a str>,
     pub summary_config: &'a SummaryLlmConfig,
 }
 
@@ -388,11 +452,12 @@ impl LlmBackend for OpenRouterBackend {
     }
 }
 
-/// HTTP stub for a future sandboxed harness (Modal or similar).
+/// HTTP client for the sandboxed harness (`POST REVIEW_HARNESS_URL`).
 ///
-/// POST `{job, claim_id|battle_id, model}` to `REVIEW_HARNESS_URL`
-/// with `Authorization: Bearer $REVIEW_HARNESS_TOKEN` when the token
-/// is set. The response is the same structured verdict / summary JSON
+/// POST `{job, claim_id|battle_id, model, claim, claim_structure,
+/// artifact_url, files, bundle_b64}` with
+/// `Authorization: Bearer $REVIEW_HARNESS_TOKEN` when the token is
+/// set. The response is the same structured verdict / summary JSON
 /// the in-process backends produce.
 pub struct ExternalHarnessBackend {
     http: reqwest::Client,
@@ -404,8 +469,9 @@ pub struct ExternalHarnessBackend {
 
 impl ExternalHarnessBackend {
     pub fn new(url: impl Into<String>, token: Option<String>, model: impl Into<String>) -> Self {
+        let timeout = Duration::from_secs(HARNESS_SHADOW_TIMEOUT_SECS);
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
+            .timeout(timeout)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -413,7 +479,7 @@ impl ExternalHarnessBackend {
             url: url.into(),
             token,
             model: model.into(),
-            timeout: Duration::from_secs(120),
+            timeout,
         }
     }
 
@@ -456,14 +522,16 @@ impl LlmBackend for ExternalHarnessBackend {
     }
 
     async fn review(&self, job: ReviewJob<'_>) -> Result<AgenticReviewResult, BackendError> {
-        let body = json!({
-            "job": "review",
-            "claim_id": job.claim_id,
-            "battle_id": job.battle_id,
-            "model": self.model,
-            "claim": job.inputs.claim,
-            "claim_structure": job.inputs.claim_structure,
-        });
+        let body = harness_review_body(
+            job.claim_id,
+            job.battle_id,
+            &self.model,
+            job.inputs.claim,
+            job.inputs.claim_structure,
+            job.artifact_url,
+            job.artifact_files,
+            job.artifact_bytes,
+        );
         let payload = self.post(body).await?;
         let outcome = parse_harness_review(&payload)?;
         if !review_output_is_valid(&outcome) {
@@ -482,12 +550,13 @@ impl LlmBackend for ExternalHarnessBackend {
     }
 
     async fn summarize(&self, job: SummaryJob<'_>) -> Result<SummaryJobResult, BackendError> {
-        let body = json!({
-            "job": "summary",
-            "claim_id": job.claim_id,
-            "battle_id": job.battle_id,
-            "model": self.model,
-        });
+        let body = harness_summary_body(
+            job.claim_id,
+            job.battle_id,
+            &self.model,
+            job.artifact_url,
+            job.call.job,
+        );
         let payload = self.post(body).await?;
         let text = parse_harness_summary(&payload)?;
         Ok(SummaryJobResult {
@@ -495,6 +564,65 @@ impl LlmBackend for ExternalHarnessBackend {
             model: self.model.clone(),
         })
     }
+}
+
+/// Build the `/run` review body. `claim_id` is often unset because the
+/// live review runs before the Claim row exists; `artifact_url` and
+/// `bundle_b64` let the harness inspect the bundle anyway.
+#[allow(clippy::too_many_arguments)]
+pub fn harness_review_body(
+    claim_id: Option<Uuid>,
+    battle_id: Option<Uuid>,
+    model: &str,
+    claim: &str,
+    claim_structure: Option<&str>,
+    artifact_url: Option<&str>,
+    artifact_files: &[String],
+    artifact_bytes: Option<&[u8]>,
+) -> Value {
+    let bundle_b64 = artifact_bytes.and_then(|bytes| {
+        if bytes.is_empty() || bytes.len() > HARNESS_BUNDLE_MAX_BYTES {
+            None
+        } else {
+            Some(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                bytes,
+            ))
+        }
+    });
+    json!({
+        "job": "review",
+        "claim_id": claim_id,
+        "battle_id": battle_id,
+        "model": model,
+        "claim": claim,
+        "claim_structure": claim_structure,
+        "artifact_url": artifact_url,
+        "files": artifact_files,
+        "bundle_b64": bundle_b64,
+    })
+}
+
+pub fn harness_summary_body(
+    claim_id: Option<Uuid>,
+    battle_id: Option<Uuid>,
+    model: &str,
+    artifact_url: Option<&str>,
+    job_name: &str,
+) -> Value {
+    let summary_type = if job_name.contains("presentation") || claim_id.is_some() {
+        "claim"
+    } else {
+        "battle"
+    };
+    json!({
+        "job": "summary",
+        "claim_id": claim_id,
+        "battle_id": battle_id,
+        "model": model,
+        "artifact_url": artifact_url,
+        "summary_type": summary_type,
+    })
 }
 
 pub fn parse_harness_review(payload: &Value) -> Result<ReviewOutcome, BackendError> {
@@ -593,6 +721,7 @@ async fn gemini_summary_chat(gemini: &GeminiClient, call: JobCall<'_>) -> Result
 
 /// Live reviewer: selected backend, Gemini fallback on error or
 /// invalid structured output. Default provider is Gemini.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_live_review(
     config: &ReviewLlmConfig,
     job_gemini: &GeminiClient,
@@ -601,6 +730,9 @@ pub async fn run_live_review(
     budget: AgenticBudget,
     claim_id: Option<Uuid>,
     battle_id: Option<Uuid>,
+    artifact_url: Option<&str>,
+    artifact_bytes: Option<&[u8]>,
+    artifact_files: &[String],
 ) -> Result<(AgenticReviewResult, String), BackendError> {
     let gemini_backend = GeminiBackend::new(if config.provider == ReviewProvider::Gemini {
         config.model.clone()
@@ -612,7 +744,15 @@ pub async fn run_live_review(
         ReviewProvider::Gemini => {
             let result = gemini_backend
                 .review(review_job(
-                    job_gemini, inputs, rubric, budget, claim_id, battle_id,
+                    job_gemini,
+                    inputs,
+                    rubric,
+                    budget,
+                    claim_id,
+                    battle_id,
+                    artifact_url,
+                    artifact_bytes,
+                    artifact_files,
                 ))
                 .await?;
             Ok((result, gemini_backend.model().to_string()))
@@ -625,7 +765,15 @@ pub async fn run_live_review(
                 );
                 let result = gemini_backend
                     .review(review_job(
-                        job_gemini, inputs, rubric, budget, claim_id, battle_id,
+                        job_gemini,
+                        inputs,
+                        rubric,
+                        budget,
+                        claim_id,
+                        battle_id,
+                        artifact_url,
+                        artifact_bytes,
+                        artifact_files,
                     ))
                     .await?;
                 return Ok((result, gemini_backend.model().to_string()));
@@ -639,6 +787,9 @@ pub async fn run_live_review(
                     budget,
                     claim_id,
                     battle_id,
+                    artifact_url,
+                    artifact_bytes,
+                    artifact_files,
                 ))
                 .await
             {
@@ -652,7 +803,15 @@ pub async fn run_live_review(
                     );
                     let result = gemini_backend
                         .review(review_job(
-                            job_gemini, inputs, rubric, budget, claim_id, battle_id,
+                            job_gemini,
+                            inputs,
+                            rubric,
+                            budget,
+                            claim_id,
+                            battle_id,
+                            artifact_url,
+                            artifact_bytes,
+                            artifact_files,
                         ))
                         .await?;
                     Ok((result, gemini_backend.model().to_string()))
@@ -665,7 +824,15 @@ pub async fn run_live_review(
                     );
                     let result = gemini_backend
                         .review(review_job(
-                            job_gemini, inputs, rubric, budget, claim_id, battle_id,
+                            job_gemini,
+                            inputs,
+                            rubric,
+                            budget,
+                            claim_id,
+                            battle_id,
+                            artifact_url,
+                            artifact_bytes,
+                            artifact_files,
                         ))
                         .await?;
                     Ok((result, gemini_backend.model().to_string()))
@@ -676,7 +843,15 @@ pub async fn run_live_review(
             let Some(url) = config.harness_url.as_deref() else {
                 let result = gemini_backend
                     .review(review_job(
-                        job_gemini, inputs, rubric, budget, claim_id, battle_id,
+                        job_gemini,
+                        inputs,
+                        rubric,
+                        budget,
+                        claim_id,
+                        battle_id,
+                        artifact_url,
+                        artifact_bytes,
+                        artifact_files,
                     ))
                     .await?;
                 return Ok((result, gemini_backend.model().to_string()));
@@ -694,6 +869,9 @@ pub async fn run_live_review(
                     budget,
                     claim_id,
                     battle_id,
+                    artifact_url,
+                    artifact_bytes,
+                    artifact_files,
                 ))
                 .await
             {
@@ -707,7 +885,15 @@ pub async fn run_live_review(
                     );
                     let result = gemini_backend
                         .review(review_job(
-                            job_gemini, inputs, rubric, budget, claim_id, battle_id,
+                            job_gemini,
+                            inputs,
+                            rubric,
+                            budget,
+                            claim_id,
+                            battle_id,
+                            artifact_url,
+                            artifact_bytes,
+                            artifact_files,
                         ))
                         .await?;
                     Ok((result, gemini_backend.model().to_string()))
@@ -720,7 +906,15 @@ pub async fn run_live_review(
                     );
                     let result = gemini_backend
                         .review(review_job(
-                            job_gemini, inputs, rubric, budget, claim_id, battle_id,
+                            job_gemini,
+                            inputs,
+                            rubric,
+                            budget,
+                            claim_id,
+                            battle_id,
+                            artifact_url,
+                            artifact_bytes,
+                            artifact_files,
                         ))
                         .await?;
                     Ok((result, gemini_backend.model().to_string()))
@@ -730,6 +924,7 @@ pub async fn run_live_review(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn review_job<'a>(
     gemini: &'a GeminiClient,
     inputs: AgenticReviewInputs<'a>,
@@ -737,6 +932,9 @@ fn review_job<'a>(
     budget: AgenticBudget,
     claim_id: Option<Uuid>,
     battle_id: Option<Uuid>,
+    artifact_url: Option<&'a str>,
+    artifact_bytes: Option<&'a [u8]>,
+    artifact_files: &'a [String],
 ) -> ReviewJob<'a> {
     ReviewJob {
         gemini,
@@ -745,6 +943,9 @@ fn review_job<'a>(
         budget,
         claim_id,
         battle_id,
+        artifact_url,
+        artifact_bytes,
+        artifact_files,
     }
 }
 
@@ -826,7 +1027,76 @@ mod tests {
         assert!(!cfg.shadow);
         assert_eq!(cfg.shadow_model, OPENROUTER_DEFAULT_MODEL);
         assert_eq!(cfg.shadow_rate, 1.0);
+        assert_eq!(cfg.shadow_backend, ShadowBackend::OpenRouter);
+        assert_eq!(
+            cfg.shadow_timeout,
+            Duration::from_secs(OPENROUTER_SHADOW_TIMEOUT_SECS)
+        );
         assert_eq!(cfg.model, crate::services::gemini_service::DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn shadow_backend_selects_harness_and_timeout() {
+        assert_eq!(parse_shadow_backend(None), ShadowBackend::OpenRouter);
+        assert_eq!(
+            parse_shadow_backend(Some("openrouter")),
+            ShadowBackend::OpenRouter
+        );
+        assert_eq!(
+            parse_shadow_backend(Some("external_harness")),
+            ShadowBackend::ExternalHarness
+        );
+        assert_eq!(
+            parse_shadow_backend(Some("harness")),
+            ShadowBackend::ExternalHarness
+        );
+        assert_eq!(
+            parse_shadow_backend(Some("nope")),
+            ShadowBackend::OpenRouter
+        );
+
+        let cfg = ReviewLlmConfig::from_values(ReviewLlmConfigValues {
+            shadow: Some("1"),
+            shadow_backend: Some("external_harness"),
+            harness_url: Some("https://harness.test/run"),
+            harness_token: Some("tok"),
+            ..Default::default()
+        });
+        assert_eq!(cfg.shadow_backend, ShadowBackend::ExternalHarness);
+        assert!(cfg.harness_ready());
+        assert_eq!(
+            cfg.shadow_timeout,
+            Duration::from_secs(HARNESS_SHADOW_TIMEOUT_SECS)
+        );
+
+        let missing_token = ReviewLlmConfig::from_values(ReviewLlmConfigValues {
+            shadow_backend: Some("external_harness"),
+            harness_url: Some("https://harness.test/run"),
+            ..Default::default()
+        });
+        assert!(!missing_token.harness_ready());
+    }
+
+    #[test]
+    fn harness_review_body_includes_claim_and_bundle() {
+        let claim_id = Uuid::nil();
+        let body = harness_review_body(
+            Some(claim_id),
+            None,
+            "sandbox-model",
+            "# Title",
+            Some("{}"),
+            Some("https://storage.googleapis.com/bucket/sha256:abc"),
+            &["README.md".into()],
+            Some(b"bundle-bytes"),
+        );
+        assert_eq!(body["claim_id"], claim_id.to_string());
+        assert_eq!(
+            body["artifact_url"],
+            "https://storage.googleapis.com/bucket/sha256:abc"
+        );
+        assert_eq!(body["files"][0], "README.md");
+        assert!(body["bundle_b64"].as_str().unwrap().len() > 4);
     }
 
     #[test]
@@ -932,6 +1202,9 @@ mod tests {
                 budget: AgenticBudget::default(),
                 claim_id: None,
                 battle_id: None,
+                artifact_url: None,
+                artifact_bytes: None,
+                artifact_files: &[],
             })
             .await
             .unwrap();
@@ -972,9 +1245,11 @@ mod tests {
                     json_object: false,
                     claim_id: None,
                     battle_id: None,
+                    artifact_url: None,
                 },
                 claim_id: None,
                 battle_id: None,
+                artifact_url: None,
                 summary_config: &summary_cfg,
             })
             .await
@@ -1021,6 +1296,9 @@ mod tests {
                 budget: AgenticBudget::default(),
                 claim_id: None,
                 battle_id: None,
+                artifact_url: None,
+                artifact_bytes: None,
+                artifact_files: &[],
             })
             .await
             .unwrap_err();
@@ -1090,6 +1368,9 @@ mod tests {
             AgenticBudget::default(),
             None,
             None,
+            None,
+            None,
+            &[],
         )
         .await
         .unwrap_err();
