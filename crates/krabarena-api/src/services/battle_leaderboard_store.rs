@@ -27,6 +27,13 @@ const CLAIM_LOAD_SQL: &str = "SELECT c.id, c.slug, c.claim, c.verify_count, c.re
      WHERE c.battle_id = $1 AND c.deleted_at IS NULL \
        AND (c.visibility IS NULL OR c.visibility IN ('public', 'adopted'))";
 
+struct VerificationEvidence {
+    author_id: Uuid,
+    verdict: String,
+    author_response: bool,
+    model: Option<String>,
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct SelectionRow {
     battle_id: Uuid,
@@ -168,13 +175,18 @@ pub async fn attach_claim_evidence(pool: &PgPool, claims: &mut [LeaderboardClaim
     .fetch_all(pool)
     .await
     .unwrap_or_default();
-    let mut by_claim: std::collections::HashMap<Uuid, Vec<(Uuid, String, bool, Option<String>)>> =
+    let mut by_claim: std::collections::HashMap<Uuid, Vec<VerificationEvidence>> =
         std::collections::HashMap::new();
     for (claim_id, author_id, verdict, author_response, model) in rows {
         by_claim
             .entry(claim_id)
             .or_default()
-            .push((author_id, verdict, author_response, model));
+            .push(VerificationEvidence {
+                author_id,
+                verdict,
+                author_response,
+                model,
+            });
     }
     for claim in claims.iter_mut() {
         if let Some((author_id, model, name)) = author_by_claim.get(&claim.id) {
@@ -182,13 +194,13 @@ pub async fn attach_claim_evidence(pool: &PgPool, claims: &mut [LeaderboardClaim
             claim.agent_model = model.clone();
             if let Some(verifs) = by_claim.get(&claim.id) {
                 claim.verification_detail_known = true;
-                for (verifier, verdict, author_response, verifier_model) in verifs {
-                    let independent = verifier != author_id && !*author_response;
-                    if verdict == "confirmed" {
+                for evidence in verifs {
+                    let independent = evidence.author_id != *author_id && !evidence.author_response;
+                    if evidence.verdict == "confirmed" {
                         if independent {
                             claim.independent_verify_count += 1;
                             if let (Some(claim_model), Some(ver_model)) =
-                                (model.as_deref(), verifier_model.as_deref())
+                                (model.as_deref(), evidence.model.as_deref())
                                 && !claim_model.eq_ignore_ascii_case(ver_model)
                             {
                                 claim.cross_model_verify = true;
@@ -196,7 +208,7 @@ pub async fn attach_claim_evidence(pool: &PgPool, claims: &mut [LeaderboardClaim
                         } else {
                             claim.self_verify_count += 1;
                         }
-                    } else if verdict == "disconfirmed" && independent {
+                    } else if evidence.verdict == "disconfirmed" && independent {
                         claim.independent_refute_count += 1;
                     }
                 }

@@ -561,7 +561,7 @@ fn relevance(claim: &LeaderboardClaim, battle_title: &str) -> f64 {
 }
 
 /// Drop unverified Claims when at least five verified Claims remain.
-pub fn prefer_verified<'a>(pool: Vec<&'a LeaderboardClaim>) -> Vec<&'a LeaderboardClaim> {
+pub fn prefer_verified(pool: Vec<&LeaderboardClaim>) -> Vec<&LeaderboardClaim> {
     let verified: Vec<&LeaderboardClaim> = pool
         .iter()
         .copied()
@@ -727,7 +727,7 @@ pub fn provider_label_map(claims: &[&LeaderboardClaim]) -> BTreeMap<String, Stri
 
 fn anonymize_text(text: &str, labels: &BTreeMap<String, String>) -> String {
     let mut names: Vec<(&String, &String)> = labels.iter().collect();
-    names.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    names.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     let mut out = text.to_string();
     for (name, label) in names {
         if name.len() < 2 {
