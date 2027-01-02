@@ -113,7 +113,7 @@
               <tr>
                 <th scope="col" class="lb-sticky">#</th>
                 <th scope="col" class="lb-sticky lb-sticky-name">Provider</th>
-                <th scope="col">RBP</th>
+                <th scope="col" class="lb-num lb-sticky-score">Score</th>
                 {% for col in leaderboard_matrix.columns %}
                 <th scope="col" class="lb-claim-col">
                   <button type="button" class="lb-sort" data-sort-col="{{ loop.index0 }}" title="{{ col.title }} · {{ col.metric_label }}">
@@ -121,7 +121,7 @@
                   </button>
                 </th>
                 {% endfor %}
-                <th scope="col">In</th>
+                <th scope="col" class="lb-in">In</th>
               </tr>
             </thead>
             <tbody>
@@ -136,7 +136,7 @@
                       {% when None %}
                         <div class="lang-logo" data-logo-bg="{{ row.logo_color }}" data-logo-fg="{{ row.logo_text_color }}">{{ row.logo_initials }}</div>
                     {% endmatch %}
-                    <div class="lang-name">
+                    <div class="lang-name" title="{{ row.solution_name }}">
                       {% match row.vendor_href %}
                         {% when Some with (href) %}<a href="{{ href }}" class="c-link-inherit">{{ row.solution_name }}</a>
                         {% when None %}{{ row.solution_name }}
@@ -144,18 +144,19 @@
                     </div>
                   </div>
                 </th>
-                <td class="lb-rbp">
-                  <div class="lb-rbp-track" title="RBP {{ row.rbp_label }} · CI {{ row.ci_label }}">
+                <td class="lb-rbp lb-num lb-sticky-score">
+                  <span class="lb-rbp-val">{{ row.rbp_label }}</span>
+                  <span class="lb-in-inline">{{ row.in_top_label }}</span>
+                  <div class="lb-rbp-track" title="Score {{ row.rbp_label }} · CI {{ row.ci_label }}">
                     <span class="lb-rbp-bar" data-bar-pct="{{ row.rbp_bar_pct }}"></span>
                     <span class="lb-rbp-ci" data-ci-low="{{ row.ci_low_pct }}" data-ci-high="{{ row.ci_high_pct }}"></span>
                   </div>
-                  <span class="lb-rbp-val">{{ row.rbp_label }}</span>
                 </td>
                 {% for cell in row.cells %}
-                <td class="lb-cell tone-{{ cell.tone }}{% if cell.is_best %} is-best{% endif %}" data-tone="{{ cell.tone }}" data-sort-rank="{{ cell.sort_rank }}" title="{{ cell.tooltip }}">
+                <td class="lb-cell lb-num tone-{{ cell.tone }}{% if cell.is_best %} is-best{% endif %}" data-tone="{{ cell.tone }}" data-sort-rank="{{ cell.sort_rank }}" title="{{ cell.tooltip }}">
                   {% if cell.present %}
                   <span class="lb-chip-val">{{ cell.value_label }}</span>
-                  <span class="lb-chip-rank">{{ cell.rank_label }}</span>
+                  <span class="lb-chip-rank">#{{ cell.rank_label }}</span>
                   {% else %}
                   <span class="lb-cell-empty">—</span>
                   {% endif %}
@@ -187,7 +188,8 @@
                   <span class="lang-logo" data-logo-bg="{{ row.logo_color }}" data-logo-fg="{{ row.logo_text_color }}">{{ row.logo_initials }}</span>
               {% endmatch %}
               <strong class="lb-mobile-name">{{ row.solution_name }}</strong>
-              <span class="lb-rbp-track" title="RBP {{ row.rbp_label }}">
+              <span class="lb-mobile-score">{{ row.rbp_label }}</span>
+              <span class="lb-rbp-track" title="Score {{ row.rbp_label }}">
                 <span class="lb-rbp-bar" data-bar-pct="{{ row.rbp_bar_pct }}"></span>
               </span>
               <span class="lb-rank-strip" aria-hidden="true">
@@ -195,34 +197,21 @@
                 <span class="lb-sq tone-{{ cell.tone }}" title="{{ cell.tooltip }}"></span>
                 {% endfor %}
               </span>
-              <span class="u-visually-hidden">RBP {{ row.rbp_label }}, in {{ row.in_top_label }} selected benchmarks</span>
+              <span class="u-visually-hidden">Score {{ row.rbp_label }}, in {{ row.in_top_label }} selected benchmarks</span>
             </summary>
-            <table class="lb-mini">
-              <caption class="u-visually-hidden">{{ row.solution_name }} by benchmark</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Benchmark</th>
-                  <th scope="col">Value</th>
-                  <th scope="col">Rank</th>
-                  <th scope="col">n</th>
-                  <th scope="col">CI</th>
-                </tr>
-              </thead>
-              <tbody>
-                {% for cell in row.cells %}
-                <tr class="tone-{{ cell.tone }}">
-                  <th scope="row"><a href="{{ cell.column_href }}">{{ cell.short_name }}</a></th>
-                  <td>{% if cell.present %}{{ cell.value_label }}{% else %}—{% endif %}</td>
-                  <td>{% if cell.present %}{{ cell.rank_label }}{% else %}—{% endif %}</td>
-                  <td>{% if !cell.sample_label.is_empty() %}{{ cell.sample_label }}{% else %}—{% endif %}</td>
-                  <td>{% if !cell.ci_label.is_empty() %}{{ cell.ci_label }}{% else %}—{% endif %}</td>
-                </tr>
-                {% endfor %}
-              </tbody>
-            </table>
+            <div class="lb-mini-list">
+              {% for cell in row.cells %}
+              <div class="lb-mini-item tone-{{ cell.tone }}">
+                <a href="{{ cell.column_href }}">{{ cell.short_name }}</a>
+                <span class="lb-num">{% if cell.present %}{{ cell.value_label }} <span class="lb-chip-rank">#{{ cell.rank_label }}</span>{% else %}—{% endif %}</span>
+                <span class="lb-mini-meta">{% if !cell.sample_label.is_empty() %}{{ cell.sample_label }}{% else %}n —{% endif %}{% if !cell.ci_label.is_empty() %} · {{ cell.ci_label }}{% endif %}</span>
+              </div>
+              {% endfor %}
+            </div>
           </details>
           {% endfor %}
         </div>
+        <p class="lb-score-note">Score = rank-biased aggregate across the 5 selected Claims, weighted by recency; providers are scored only on Claims they appear in.</p>
         <div class="lb-cuts">
           <details data-lb-why>
             <summary>Why this ranking</summary>

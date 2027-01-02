@@ -17,6 +17,7 @@ const FONT_INTER_BLACK: &[u8] = include_bytes!("../../static/fonts/Inter-Black.t
 const FONT_INTER_BOLD: &[u8] = include_bytes!("../../static/fonts/Inter-Bold.ttf");
 const FONT_INTER_MEDIUM: &[u8] = include_bytes!("../../static/fonts/Inter-Medium.ttf");
 const FONT_INTER_REGULAR: &[u8] = include_bytes!("../../static/fonts/Inter-Regular.ttf");
+const FONT_MONO: &[u8] = include_bytes!("../../static/fonts/JetBrainsMono-Regular.ttf");
 
 const BG: [u8; 3] = [0x05, 0x07, 0x0d];
 const INK: [u8; 3] = [0xea, 0xff, 0xf1];
@@ -56,6 +57,10 @@ fn font_regular() -> &'static Font {
     F.get_or_init(|| {
         Font::from_bytes(FONT_INTER_REGULAR, FontSettings::default()).expect("regular")
     })
+}
+fn font_mono() -> &'static Font {
+    static F: OnceLock<Font> = OnceLock::new();
+    F.get_or_init(|| Font::from_bytes(FONT_MONO, FontSettings::default()).expect("mono"))
 }
 
 fn rgb(c: [u8; 3]) -> Color {
@@ -114,17 +119,30 @@ pub fn render_battle_matrix_png(
         );
     } else {
         let table_top = y + 18.0;
-        let name_x = 168.0;
-        let col_w = 250.0;
-        let first_col = 430.0;
+        let name_x = 124.0;
+        let score_right = 400.0;
+        let col_w = 258.0;
+        let first_col = 412.0;
+        let header_size = 15.0;
+        let name_size = 25.0;
+        let value_size = 23.0;
+        draw_text_right(
+            &mut pixmap,
+            font_medium(),
+            header_size,
+            score_right,
+            table_top,
+            MUTED,
+            "Score",
+        );
         for (i, col) in cols.iter().enumerate() {
-            let x = first_col + i as f32 * col_w;
-            let label = truncate(font_medium(), 16.0, &col.header, col_w - 16.0);
-            draw_text(
+            let right = first_col + (i as f32 + 1.0) * col_w - 12.0;
+            let label = truncate(font_medium(), header_size, &col.header, col_w - 20.0);
+            draw_text_right(
                 &mut pixmap,
                 font_medium(),
-                16.0,
-                x,
+                header_size,
+                right,
                 table_top,
                 MUTED,
                 &label,
@@ -141,8 +159,8 @@ pub fn render_battle_matrix_png(
             draw_text(
                 &mut pixmap,
                 font_bold(),
-                22.0,
-                56.0,
+                24.0,
+                52.0,
                 row_y + 56.0,
                 if row.rank == 1 { GOLD } else { MUTED },
                 rank,
@@ -150,36 +168,78 @@ pub fn render_battle_matrix_png(
             if let Some(bytes) = logos.get(&row.solution_name)
                 && let Some(logo) = decode_logo(bytes, 28)
             {
-                blit_rgba(&mut pixmap, &logo, 28, 28, 100, (row_y + 34.0) as i32);
+                blit_rgba(&mut pixmap, &logo, 28, 28, 92, (row_y + 34.0) as i32);
             } else {
-                fill_rect(&mut pixmap, 100.0, row_y + 34.0, 28.0, 28.0, GOLD);
+                fill_rect(&mut pixmap, 92.0, row_y + 34.0, 28.0, 28.0, GOLD);
             }
-            let name = truncate(font_bold(), 22.0, &row.solution_name, 240.0);
+            let name = truncate(font_bold(), name_size, &row.solution_name, 168.0);
             draw_text(
                 &mut pixmap,
                 font_bold(),
-                22.0,
+                name_size,
                 name_x,
                 row_y + 56.0,
                 INK,
                 &name,
             );
+            draw_text_right(
+                &mut pixmap,
+                font_mono(),
+                value_size,
+                score_right,
+                row_y + 56.0,
+                INK,
+                &row.rbp_label,
+            );
             for (c, cell) in row.cells.iter().take(3).enumerate() {
                 let x = first_col + c as f32 * col_w;
                 let tone = tone_fill(&cell.tone);
-                fill_rect(&mut pixmap, x - 10.0, row_y + 18.0, 168.0, 60.0, tone);
+                fill_rect(&mut pixmap, x, row_y + 18.0, col_w - 12.0, 60.0, tone);
                 if cell.is_best {
-                    fill_rect(&mut pixmap, x - 10.0, row_y + 18.0, 168.0, 3.0, GOLD);
-                    fill_rect(&mut pixmap, x - 10.0, row_y + 75.0, 168.0, 3.0, GOLD);
+                    fill_rect(&mut pixmap, x, row_y + 18.0, col_w - 12.0, 3.0, GOLD);
+                    fill_rect(&mut pixmap, x, row_y + 75.0, col_w - 12.0, 3.0, GOLD);
                 }
-                let raw = if cell.present {
-                    cell.value_label.as_str()
-                } else {
-                    "—"
-                };
-                let value = truncate(font_bold(), 20.0, raw, col_w - 36.0);
                 let ink = if cell.tone == "best" { BG } else { INK };
-                draw_text(&mut pixmap, font_bold(), 20.0, x, row_y + 56.0, ink, &value);
+                let muted = if cell.tone == "best" { BG } else { MUTED };
+                let right = x + col_w - 24.0;
+                if cell.present {
+                    let rank = format!("#{}", cell.rank_label);
+                    let rank_w = text_width(font_mono(), 15.0, &rank);
+                    draw_text_right(
+                        &mut pixmap,
+                        font_mono(),
+                        15.0,
+                        right,
+                        row_y + 56.0,
+                        muted,
+                        &rank,
+                    );
+                    let value = truncate(
+                        font_mono(),
+                        value_size,
+                        &cell.value_label,
+                        col_w - 40.0 - rank_w,
+                    );
+                    draw_text_right(
+                        &mut pixmap,
+                        font_mono(),
+                        value_size,
+                        right - rank_w - 8.0,
+                        row_y + 56.0,
+                        ink,
+                        &value,
+                    );
+                } else {
+                    draw_text_right(
+                        &mut pixmap,
+                        font_mono(),
+                        value_size,
+                        right,
+                        row_y + 56.0,
+                        ink,
+                        "—",
+                    );
+                }
             }
         }
     }
@@ -346,6 +406,19 @@ fn text_width(font: &Font, size: f32, text: &str) -> f32 {
     text.chars()
         .map(|c| font.metrics(c, size).advance_width)
         .sum()
+}
+
+fn draw_text_right(
+    pixmap: &mut Pixmap,
+    font: &Font,
+    size: f32,
+    right: f32,
+    baseline: f32,
+    color: [u8; 3],
+    text: &str,
+) {
+    let x = right - text_width(font, size, text);
+    draw_text(pixmap, font, size, x, baseline, color, text);
 }
 
 fn draw_text(

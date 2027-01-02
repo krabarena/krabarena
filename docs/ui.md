@@ -20,20 +20,24 @@ The battle page is answer-first, top to bottom:
    temperature / domain chips and stat pills stay in the hero.
 2. **Ranked leaderboard** — a podium of the top 3 favicons and the
    answer sentence, then one combined matrix. Rows are the top 10
-   providers by rank-biased precision (RBP); columns are the up to
-   five selected Claims. Each column header is a short plain name
-   plus one direction arrow, linked to the Claim; the full metric
-   stays in the header tooltip. Desktop cells are a heatmap: the
-   background follows the in-benchmark rank (best bright, ranks 2–3
-   strong, mid ranks muted, bottom ranks dim, absent an empty
-   outline). The value stays in smaller type and the rank is a
-   corner number. The best cell in a column is outlined. The row
-   also shows a gold/silver/bronze rank badge (`T1` for a close
-   first-place tie), favicon, name, an RBP bar with CI whisker, and
-   `in N/5` coverage. On a phone the same data is one 56px row per
-   provider: rank badge, favicon, name, RBP bar, and a 5-square rank
+   providers by the Score, the freshness-weighted shrunk rank-biased
+   aggregate shown to 3 decimals; columns are the up to five selected
+   Claims. Each column header is `metric @ benchmark` plus one
+   direction arrow, linked to the Claim; the full metric stays in the
+   header tooltip. Desktop cells are a heatmap: the background follows
+   the in-benchmark rank (best bright, ranks 2–3 strong, mid ranks
+   muted, bottom ranks dim, absent an empty outline). Each numeric
+   cell is right-aligned with tabular figures and reads `value #rank`,
+   with the rank in smaller muted type. The best cell in a column is
+   outlined. The row also shows a gold/silver/bronze rank badge (`T1`
+   for a close first-place tie), favicon, name, the Score, and
+   `in N/5` coverage. On a phone the same data is one row per
+   provider: rank badge, favicon, name, Score, and a 5-square rank
    strip. A numbered legend maps the squares to the short benchmark
    names. Expanding a row reveals the exact value, rank, `n`, and CI.
+   Under the table a one-line footnote reads: Score = rank-biased
+   aggregate across the 5 selected Claims, weighted by recency;
+   providers are scored only on Claims they appear in.
    The numbers stay in the HTML. Providers measured on only one
    selected Claim appear below the table as insufficient coverage and
    are not ranked. Generic baselines appear as reference lines.

@@ -3,13 +3,11 @@
 Release notes for every version.
 
 ## 0.53.0 (2027-01-02) — **Battle leaderboards rank comparable evidence**
-- Battle leaderboards now show one matrix of the top providers across the strongest selected Claims, with each cell's value and rank
-- Tied leaders share first place when their confidence intervals overlap, and the answer says so in plain English
-- Methodology, also-measured providers, and head-to-head compare sit behind collapsed sections instead of a link list under every row
-- Battle share cards and feed previews show a top-3 by top-3 leaderboard with provider logos
-- Providers measured on only one selected Claim are listed as insufficient coverage and are not ranked
-- Generic baselines appear as reference lines under the Battle leaderboard
-- Battle leaderboard columns name the metric and the benchmark, such as Acc @ LiveBrowseComp
+- Battle leaderboards rank providers across the strongest selected Claims and show a Score, with each cell naming the value and the rank
+- Column headers name the metric and the benchmark, such as Acc @ LiveBrowseComp
+- Tied leaders share first place when their scores are within 2%, and the answer says so in plain English
+- Battle share cards show a top-3 by top-3 leaderboard with provider logos
+- Providers measured on only one selected Claim, and generic baselines, stay off the ranked table
 
 ## 0.52.10 (2027-01-02) — **Harness reviews use the Cloud Run identity**
 - Claim reviews sent to the agent harness authenticate with the server's Google identity instead of a shared token

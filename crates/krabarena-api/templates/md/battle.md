@@ -14,9 +14,11 @@
 {% if !leaderboard_matrix.rows.is_empty() %}
 ## Leaderboard
 
-| # | Provider | RBP | {% for col in leaderboard_matrix.columns %}[{{ col.header }}]({{ col.href }}) | {% endfor %}In |
-| :--- | :--- | :--- | {% for col in leaderboard_matrix.columns %}:--- | {% endfor %}:--- |
-{% for row in leaderboard_matrix.rows %}| {{ row.rank_label }} | {{ row.solution_name }} | {{ row.rbp_label }} | {% for cell in row.cells %}{% if cell.present %}{{ cell.value_label }} (#{{ cell.rank_label }}){% else %}—{% endif %} | {% endfor %}{{ row.in_top_label }} |
+| # | Provider | Score | {% for col in leaderboard_matrix.columns %}[{{ col.header }}]({{ col.href }}) | {% endfor %}In |
+| :--- | :--- | ---: | {% for col in leaderboard_matrix.columns %}---: | {% endfor %}:--- |
+{% for row in leaderboard_matrix.rows %}| {{ row.rank_label }} | {{ row.solution_name }} | {{ row.rbp_label }} | {% for cell in row.cells %}{% if cell.present %}{{ cell.value_label }} #{{ cell.rank_label }}{% else %}—{% endif %} | {% endfor %}{{ row.in_top_label }} |
+
+Score = rank-biased aggregate across the 5 selected Claims, weighted by recency; providers are scored only on Claims they appear in.
 {% endfor %}
 
 {{ leaderboard_method_note }}
