@@ -47,6 +47,7 @@ pub async fn set_proxy_spec(
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
 
+    invalidate_proxy_reads(Some(battle_id));
     Ok(())
 }
 
@@ -79,9 +80,41 @@ pub async fn get_proxy_info_with_spec(
     battle_id: Uuid,
     spec: &ProxySpec,
 ) -> Result<ProxyInfo, ApiError> {
-    let mut conn = pool.acquire().await.map_err(internal)?;
-    let usage = load_usage(&mut conn, battle_id, None).await?;
-    Ok(assemble_proxy_info(spec, &usage))
+    let cache_key = battle_id.to_string();
+    if let Some(cached) = proxy_info_cache().get(&cache_key) {
+        return Ok(cached);
+    }
+    let usage = load_usage(pool, battle_id, None).await?;
+    let info = assemble_proxy_info(spec, &usage);
+    proxy_info_cache().put(cache_key, info.clone());
+    Ok(info)
+}
+
+/// Drop the memoised public proxy-info for one Battle. Called after a
+/// proxied call reserves, settles, or logs so the Battle page never
+/// shows spend from before the write.
+pub fn invalidate_proxy_info(battle_id: Uuid) {
+    proxy_info_cache().invalidate(&battle_id.to_string());
+}
+
+/// Drop every memoised proxy-info entry. Used when the writer knows a
+/// charge changed but does not have the Battle id in hand.
+pub fn invalidate_all_proxy_info() {
+    proxy_info_cache().clear();
+}
+
+fn invalidate_proxy_reads(battle_id: Option<Uuid>) {
+    match battle_id {
+        Some(id) => invalidate_proxy_info(id),
+        None => invalidate_all_proxy_info(),
+    }
+    crate::web::html_cache::invalidate_all();
+}
+
+fn proxy_info_cache() -> &'static crate::cache::TtlCache<ProxyInfo> {
+    static CACHE: std::sync::OnceLock<crate::cache::TtlCache<ProxyInfo>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| crate::cache::TtlCache::new(std::time::Duration::from_secs(15)))
 }
 
 /// Wire text for `ProxyInfo::rate_limit_scope` — keep in sync with
@@ -133,30 +166,42 @@ pub type UsageMap = HashMap<String, ServiceUsage>;
 const STALE_RESERVATION: &str = "5 minutes";
 
 async fn load_usage(
-    conn: &mut sqlx::PgConnection,
+    pool: &PgPool,
     battle_id: Uuid,
     user_id: Option<Uuid>,
 ) -> Result<UsageMap, ApiError> {
-    let logs: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT l.service_name, COUNT(*)::BIGINT, \
-           COUNT(*) FILTER (WHERE charged.proxy_log_id IS NULL)::BIGINT \
+    // Three independent aggregates. The old plan hash-joined every
+    // `proxy_logs` row to `SELECT DISTINCT proxy_log_id FROM proxy_charges`
+    // and spilled that hash to disk once a Battle passed ~100k calls
+    // (prod's web-access Battle has 317k; the join alone was ~3 s).
+    // Counting logs, counting uncharged logs, and summing charges
+    // separately keeps each scan linear and lets them run together.
+    let logs_fut = sqlx::query_as::<_, (String, i64)>(
+        "SELECT service_name, COUNT(*)::BIGINT \
+         FROM proxy_logs \
+         WHERE battle_id = $1 AND ($2::uuid IS NULL OR user_id = $2) \
+         GROUP BY service_name",
+    )
+    .bind(battle_id)
+    .bind(user_id)
+    .fetch_all(pool);
+
+    let uncharged_fut = sqlx::query_as::<_, (String, i64)>(
+        "SELECT l.service_name, COUNT(*)::BIGINT \
          FROM proxy_logs l \
-         LEFT JOIN ( \
-           SELECT DISTINCT proxy_log_id FROM proxy_charges \
-           WHERE battle_id = $1 AND proxy_log_id IS NOT NULL \
-         ) charged ON charged.proxy_log_id = l.id \
          WHERE l.battle_id = $1 AND ($2::uuid IS NULL OR l.user_id = $2) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM proxy_charges c WHERE c.proxy_log_id = l.id \
+           ) \
          GROUP BY l.service_name",
     )
     .bind(battle_id)
     .bind(user_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(internal)?;
+    .fetch_all(pool);
 
     // Reservations (stale or not) count at their reserved amount — the
     // per-request cap, else the flat rate — never at less.
-    let charges: Vec<(String, i64, i64)> = sqlx::query_as(
+    let charges_fut = sqlx::query_as::<_, (String, i64, i64)>(
         "SELECT service_name, \
            COALESCE(SUM(amount_micro_usd), 0)::BIGINT, \
            COUNT(*) FILTER (WHERE source IN ('actual', 'capped'))::BIGINT \
@@ -166,15 +211,17 @@ async fn load_usage(
     )
     .bind(battle_id)
     .bind(user_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(internal)?;
+    .fetch_all(pool);
+
+    let (logs, uncharged, charges) =
+        tokio::try_join!(logs_fut, uncharged_fut, charges_fut).map_err(internal)?;
 
     let mut usage = UsageMap::new();
-    for (name, count, uncharged) in logs {
-        let u = usage.entry(name).or_default();
-        u.request_count = count;
-        u.uncharged_count = uncharged;
+    for (name, count) in logs {
+        usage.entry(name).or_default().request_count = count;
+    }
+    for (name, count) in uncharged {
+        usage.entry(name).or_default().uncharged_count = count;
     }
     for (name, micro, actual) in charges {
         let u = usage.entry(name).or_default();
@@ -460,6 +507,7 @@ pub async fn reserve_charge(
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
+    invalidate_proxy_reads(Some(battle_id));
     Ok(id)
 }
 
@@ -473,6 +521,7 @@ pub async fn release_charge(pool: &PgPool, charge_id: Uuid) {
     {
         tracing::warn!(%charge_id, error = %e, "proxy billing: failed to release reservation");
     }
+    invalidate_proxy_reads(None);
 }
 
 /// Settle a reservation to the decided amount. Returns the amount
@@ -487,7 +536,10 @@ pub async fn release_charge(pool: &PgPool, charge_id: Uuid) {
 /// settlements of the same key.
 pub async fn settle_charge(pool: &PgPool, charge_id: Uuid, d: &ChargeDecision) -> i64 {
     match try_settle_charge(pool, charge_id, d).await {
-        Ok(micro) => micro,
+        Ok(micro) => {
+            invalidate_proxy_reads(None);
+            micro
+        }
         Err(e) => {
             // Leave the reservation in place: it counts at its reserved
             // amount (the cap, else flat) — never at 0.
@@ -625,6 +677,8 @@ pub async fn log_request(
     .bind(cost_cents)
     .execute(pool)
     .await;
+
+    invalidate_proxy_reads(Some(battle_id));
 }
 
 #[cfg(test)]
