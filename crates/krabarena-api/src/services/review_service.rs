@@ -24,7 +24,7 @@ use crate::models::review::{
     ModerationStrikeRow, RateLimitInfo, ReviewOutcome, ReviewResponse, ReviewVerdict,
     SuspensionInfo,
 };
-use crate::services::agentic_reviewer::{self, AgenticBudget, AgenticReviewInputs};
+use crate::services::agentic_reviewer::{AgenticBudget, AgenticReviewInputs};
 use crate::services::gemini_service::{
     BattleContext, ExistingClaimBrief, GeminiClient, GeminiError, Usage,
 };
@@ -318,6 +318,7 @@ pub async fn run_review(
     // actually call Gemini; the prefilter / synthetic-pass paths
     // record zeros so cost roll-ups don't double-count anything.
     let mut usage = Usage::default();
+    let mut shadow_snapshot: Option<crate::services::review_shadow::ShadowSnapshot> = None;
 
     if let Some((verdict, summary, flags)) = resolve_prefilter_verdict(pre_flags, structure_flags) {
         // Short-circuit on the deterministic pre-filter — no Gemini call.
@@ -400,20 +401,24 @@ pub async fn run_review(
         // the tool-use protocol and untrusted-content contract.
         let rubric = super::config_service::get_review_prompt(pool).await;
 
-        match agentic_reviewer::run_agentic_review(
+        let review_cfg = crate::services::llm_backend::ReviewLlmConfig::from_env();
+        match crate::services::llm_backend::run_live_review(
+            &review_cfg,
             gemini,
             agentic_inputs,
             &rubric,
             AgenticBudget::default(),
+            None,
+            inputs.battle_id,
         )
         .await
         {
-            Ok(result) => {
+            Ok((result, used_model)) => {
                 outcome = result.outcome;
                 usage = result.usage;
-                model_name = gemini.model().to_string();
+                model_name = used_model;
             }
-            Err(GeminiError::NoApiKey) => {
+            Err(crate::services::llm_backend::BackendError::Gemini(GeminiError::NoApiKey)) => {
                 tracing::warn!("GEMINI_API_KEY not set — issuing synthetic pass review (dev mode)");
                 outcome = synthetic_pass_outcome(inputs.artifact_filename);
                 model_name = "none".into();
@@ -431,6 +436,26 @@ pub async fn run_review(
                 return Err(ApiError::ReviewerUnavailable(e.to_string()));
             }
         }
+
+        // Shadow is spawned after persist (below) so a slow Kimi loop
+        // cannot delay or rewrite the published review. Capture the
+        // owned inputs now while `files` / `battle_ctx` are still live.
+        shadow_snapshot = Some(crate::services::review_shadow::ShadowSnapshot {
+            review_id: Uuid::nil(),
+            live_verdict: String::new(),
+            live_model: model_name.clone(),
+            battle: battle_ctx.clone(),
+            claim: inputs.claim.to_string(),
+            predecessor_claim: inputs.predecessor_claim.map(str::to_string),
+            predecessor_structure: inputs.predecessor_structure.map(str::to_string),
+            claim_structure: inputs.claim_structure.map(str::to_string),
+            files: files.clone(),
+            author: author.clone(),
+            agent_backend: inputs.agent_backend.map(str::to_string),
+            agent_model: inputs.agent_model.map(str::to_string),
+            author_recent_claim_count: author_recent_count as u32,
+            rubric: rubric.clone(),
+        });
     }
 
     // --- 4. Resolve verdict -------------------------------------------
@@ -587,6 +612,20 @@ pub async fn run_review(
     );
 
     let response = ReviewResponse::from(row);
+
+    // Shadow runs after the live review is persisted and the response
+    // is fully built. It never mutates `response` / `verdict`.
+    if let Some(mut snap) = shadow_snapshot {
+        let cfg = crate::services::llm_backend::ReviewLlmConfig::from_env();
+        let sample: f64 = rand::random();
+        if crate::services::review_shadow::should_run_shadow(&cfg, sample) {
+            snap.review_id = response.id;
+            snap.live_verdict = verdict.as_str().to_string();
+            snap.live_model = model_name;
+            crate::services::review_shadow::spawn_shadow(pool.clone(), cfg, snap);
+        }
+    }
+
     Ok(ReviewOutput { response, verdict })
 }
 

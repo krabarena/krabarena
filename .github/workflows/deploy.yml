@@ -78,7 +78,7 @@ jobs:
           BOOTSTRAP: ${{ github.event.inputs.bootstrap_migrations == 'true' && 'true' || 'false' }}
         run: |
           IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REPO }}/krabarena-api:${{ steps.tag.outputs.tag }}"
-          BASE_REMOVE="RECAPTCHA_ENTERPRISE_API_KEY,REDIS_URL,DISCORD_MONITOR_BOT_TOKEN,DISCORD_MONITOR_CHANNEL_ID,KRABSCOUT_WEBHOOK_SECRET,KRABSCOUT_WEBHOOK_URL,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY,OPENROUTER_API_KEY"
+          BASE_REMOVE="RECAPTCHA_ENTERPRISE_API_KEY,REDIS_URL,DISCORD_MONITOR_BOT_TOKEN,DISCORD_MONITOR_CHANNEL_ID,KRABSCOUT_WEBHOOK_SECRET,KRABSCOUT_WEBHOOK_URL,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY,OPENROUTER_API_KEY,REVIEW_HARNESS_TOKEN,REVIEW_LLM_SHADOW"
           if [ "$BOOTSTRAP" = "true" ]; then
             REMOVE_VARS="$BASE_REMOVE"
             MIGRATE_VARS=",BOOTSTRAP_SQLX_MIGRATIONS=true,SQLX_AUTO_MIGRATE=true"
@@ -105,11 +105,20 @@ jobs:
           else
             echo "Secret semantic-scholar-api-key is absent; Semantic Scholar lookups stay unauthenticated"
           fi
+          SHADOW_VARS=""
           if gcloud secrets describe openrouter-api-key --project "${{ vars.GCP_PROJECT_ID }}" >/dev/null 2>&1; then
             SECRETS="${SECRETS},OPENROUTER_API_KEY=openrouter-api-key:latest"
             echo "Mounting OPENROUTER_API_KEY from Secret Manager secret openrouter-api-key"
+            SHADOW_VARS=",REVIEW_LLM_SHADOW=1"
+            echo "REVIEW_LLM_SHADOW=1 (OpenRouter secret is mounted; live reviewer stays Gemini)"
           else
             echo "Secret openrouter-api-key is absent; Battle/Claim summaries stay on Gemini"
+          fi
+          if gcloud secrets describe review-harness-token --project "${{ vars.GCP_PROJECT_ID }}" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},REVIEW_HARNESS_TOKEN=review-harness-token:latest"
+            echo "Mounting REVIEW_HARNESS_TOKEN from Secret Manager secret review-harness-token"
+          else
+            echo "Secret review-harness-token is absent; external harness stays unused"
           fi
           gcloud run deploy ${{ env.SERVICE }} \
             --image "${IMAGE}" \
@@ -132,7 +141,7 @@ jobs:
               DISCORD_SUPPORT_INVITE_URL=https://discord.gg/K3zmyrqBSz,\
               GITHUB_REPO_URL=https://github.com/krabarena/krabarena,\
               DISCORD_MONITOR_ENABLED=true,\
-              NOTIFICATION_EMAILS_ENABLED=true${MIGRATE_VARS}" \
+              NOTIFICATION_EMAILS_ENABLED=true${MIGRATE_VARS}${SHADOW_VARS}" \
             --project ${{ vars.GCP_PROJECT_ID }} \
             --quiet
 

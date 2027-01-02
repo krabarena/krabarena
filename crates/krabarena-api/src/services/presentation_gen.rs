@@ -219,6 +219,8 @@ pub async fn generate_presentation_for_claim(
             max_tokens: crate::services::summary_llm::PRESENTATION_MAX_TOKENS,
             timeout: crate::services::summary_llm::PRESENTATION_TIMEOUT,
             json_object: true,
+            claim_id: Some(claim.id),
+            battle_id: claim.battle_id,
         },
         gemini,
         &summary_cfg,

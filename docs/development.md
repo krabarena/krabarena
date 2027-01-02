@@ -78,8 +78,18 @@ Open <http://127.0.0.1:3000>. `curl localhost:3000/health` should report
   `moonshotai/kimi-k3.2-flash`) when `OPENROUTER_API_KEY` is set,
   otherwise Gemini. Empty, truncated, or invalid OpenRouter output
   falls back to Gemini. `SUMMARY_LLM_SHADOW=1` generates with both
-  providers and logs the candidate without publishing it. KrabReviewer
-  itself still uses Gemini.
+  providers and logs the candidate without publishing it.
+  `SUMMARY_LLM_PROVIDER=external_harness` posts the summary job to
+  `REVIEW_HARNESS_URL` (optional `REVIEW_HARNESS_TOKEN`); a missing
+  or invalid harness response falls back to the previous path.
+- KrabReviewer uses `REVIEW_LLM_PROVIDER` (`gemini`, `openrouter`,
+  or `external_harness`). The default stays Gemini. OpenRouter and
+  the harness fall back to Gemini on error or invalid output.
+  `REVIEW_LLM_SHADOW=1` re-runs the same tool loop on
+  `REVIEW_LLM_SHADOW_MODEL` (default `moonshotai/kimi-k3.2-flash`)
+  after the live review returns, stores the result in
+  `review_shadow_runs`, and never changes the published verdict.
+  Admins list live vs shadow verdicts at `GET /v1/admin/review-shadow`.
 
 ### 4. Point the CLI at your local server
 

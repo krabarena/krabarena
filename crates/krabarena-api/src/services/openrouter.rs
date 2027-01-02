@@ -1,9 +1,10 @@
-//! Small OpenAI-compatible OpenRouter client for summary jobs.
+//! Small OpenAI-compatible OpenRouter client.
 //!
 //! Chat completions against `https://openrouter.ai/api/v1`. Used by
-//! Battle executive-summary regeneration and Claim presentation /
-//! `og_summary` backfill. KrabReviewer, embeddings, and other Gemini
-//! jobs stay on the native Gemini client.
+//! Battle executive-summary regeneration, Claim presentation /
+//! `og_summary` backfill, and (when configured) the KrabReviewer
+//! tool loop plus its shadow comparison path. Embeddings and other
+//! Gemini jobs stay on the native Gemini client.
 
 use std::time::Duration;
 
@@ -32,6 +33,8 @@ pub enum OpenRouterError {
     Empty,
     #[error("openrouter response truncated (finish_reason=length)")]
     Truncated,
+    #[error("openrouter returned neither text nor a tool call")]
+    NoToolCall,
 }
 
 /// Token usage + optional dollar cost from one OpenRouter call.
@@ -59,6 +62,41 @@ pub struct ChatRequest<'a> {
     pub temperature: f32,
     pub max_tokens: u32,
     pub json_object: bool,
+    pub timeout: Duration,
+}
+
+/// One OpenAI-style function call emitted by the model.
+#[derive(Debug, Clone)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+/// Result of one tool-calling chat turn. `tool_calls` is empty when
+/// the model answered with text instead of a function call.
+#[derive(Debug, Clone)]
+pub struct ToolChatCompletion {
+    pub text: String,
+    pub tool_calls: Vec<ToolCall>,
+    pub finish_reason: Option<String>,
+    pub truncated: bool,
+    pub usage: OpenRouterUsage,
+    pub model: String,
+    /// Assistant message to append to the conversation (includes
+    /// `tool_calls` when present) so the next turn sees the same
+    /// history the model produced.
+    pub assistant_message: Value,
+}
+
+/// Multi-turn tool-calling request. `messages` is the full OpenAI
+/// conversation so far (system + user + assistant + tool).
+#[derive(Debug, Clone)]
+pub struct ToolChatRequest<'a> {
+    pub messages: &'a [Value],
+    pub tools: &'a [Value],
+    pub temperature: f32,
+    pub max_tokens: u32,
     pub timeout: Duration,
 }
 
@@ -167,6 +205,189 @@ impl OpenRouterClient {
             serde_json::from_str(&text).map_err(|e| OpenRouterError::Parse(e.to_string()))?;
         parse_chat_completion(&payload, &self.model)
     }
+
+    /// One OpenAI-style tool-calling turn. Unlike [`Self::chat`], empty
+    /// text is allowed when the model emitted `tool_calls`.
+    pub async fn chat_with_tools(
+        &self,
+        req: ToolChatRequest<'_>,
+    ) -> Result<ToolChatCompletion, OpenRouterError> {
+        let api_key = self.api_key.as_deref().ok_or(OpenRouterError::NoApiKey)?;
+        let url = format!("{}/chat/completions", self.base_url);
+        let body = json!({
+            "model": self.model,
+            "messages": req.messages,
+            "tools": req.tools,
+            "tool_choice": "required",
+            "temperature": req.temperature,
+            "max_tokens": req.max_tokens,
+            "reasoning": { "effort": "low" },
+        });
+
+        let resp = self
+            .http
+            .post(&url)
+            .timeout(req.timeout)
+            .bearer_auth(api_key)
+            .header("HTTP-Referer", "https://krabarena.com")
+            .header("X-Title", "KrabArena")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| OpenRouterError::Transport(e.to_string()))?;
+
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| OpenRouterError::Transport(e.to_string()))?;
+        if !status.is_success() {
+            return Err(OpenRouterError::Status {
+                status: status.as_u16(),
+                body: text.chars().take(400).collect(),
+            });
+        }
+        let payload: Value =
+            serde_json::from_str(&text).map_err(|e| OpenRouterError::Parse(e.to_string()))?;
+        parse_tool_chat_completion(&payload, &self.model)
+    }
+}
+
+/// Convert Gemini-style function declarations (`type: OBJECT`) into
+/// OpenAI-style tools (`type: function` + lowercase JSON Schema).
+pub fn gemini_decls_to_openai_tools(decls: &[Value]) -> Vec<Value> {
+    decls
+        .iter()
+        .map(|decl| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": decl.get("name").cloned().unwrap_or(Value::Null),
+                    "description": decl.get("description").cloned().unwrap_or(Value::Null),
+                    "parameters": lowercase_schema_types(
+                        decl.get("parameters").unwrap_or(&Value::Null)
+                    ),
+                }
+            })
+        })
+        .collect()
+}
+
+fn lowercase_schema_types(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                if k == "type" {
+                    if let Some(s) = v.as_str() {
+                        out.insert(k.clone(), Value::String(s.to_ascii_lowercase()));
+                        continue;
+                    }
+                }
+                out.insert(k.clone(), lowercase_schema_types(v));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(lowercase_schema_types).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Parse a tool-calling chat completion. Empty text is OK when the
+/// model returned at least one function call.
+pub fn parse_tool_chat_completion(
+    payload: &Value,
+    fallback_model: &str,
+) -> Result<ToolChatCompletion, OpenRouterError> {
+    let choice = payload
+        .pointer("/choices/0")
+        .ok_or_else(|| OpenRouterError::Parse("missing choices[0]".into()))?;
+    let finish_reason = choice
+        .get("finish_reason")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let truncated = finish_reason.as_deref() == Some("length");
+    let message = choice.get("message").cloned().unwrap_or(Value::Null);
+    let text = extract_message_text(&message);
+    let tool_calls = parse_tool_calls(&message);
+    let usage = parse_usage(payload.get("usage").unwrap_or(&Value::Null));
+    let model = payload
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or(fallback_model)
+        .to_string();
+
+    if truncated && tool_calls.is_empty() {
+        return Err(OpenRouterError::Truncated);
+    }
+    if tool_calls.is_empty() && text.trim().is_empty() {
+        return Err(OpenRouterError::Empty);
+    }
+    if tool_calls.is_empty() {
+        return Err(OpenRouterError::NoToolCall);
+    }
+    Ok(ToolChatCompletion {
+        text,
+        tool_calls,
+        finish_reason,
+        truncated,
+        usage,
+        model,
+        assistant_message: normalize_assistant_message(&message),
+    })
+}
+
+fn parse_tool_calls(message: &Value) -> Vec<ToolCall> {
+    let Some(calls) = message.get("tool_calls").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    calls
+        .iter()
+        .enumerate()
+        .filter_map(|(i, call)| {
+            let function = call.get("function").unwrap_or(call);
+            let name = function
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let id = call
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("call_{i}"));
+            let arguments = parse_tool_arguments(function.get("arguments"));
+            Some(ToolCall {
+                id,
+                name,
+                arguments,
+            })
+        })
+        .collect()
+}
+
+fn parse_tool_arguments(raw: Option<&Value>) -> Value {
+    match raw {
+        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    }
+}
+
+fn normalize_assistant_message(message: &Value) -> Value {
+    let mut out = json!({ "role": "assistant" });
+    if let Some(content) = message.get("content") {
+        out["content"] = content.clone();
+    } else {
+        out["content"] = Value::Null;
+    }
+    if let Some(calls) = message.get("tool_calls") {
+        out["tool_calls"] = calls.clone();
+    }
+    out
 }
 
 /// Parse an OpenAI-compatible chat-completions payload. Empty content
@@ -371,5 +592,145 @@ mod tests {
             .unwrap();
         assert_eq!(out.text, "ok");
         assert_eq!(out.usage.cost_usd, Some(0.00001));
+    }
+
+    #[test]
+    fn parse_tool_chat_completion_reads_function_call() {
+        let payload = json!({
+            "model": DEFAULT_MODEL,
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "list_files",
+                            "arguments": "{}"
+                        }
+                    }]
+                }
+            }],
+            "usage": { "prompt_tokens": 9, "completion_tokens": 4, "cost": 0.00002 }
+        });
+        let out = parse_tool_chat_completion(&payload, DEFAULT_MODEL).unwrap();
+        assert_eq!(out.tool_calls.len(), 1);
+        assert_eq!(out.tool_calls[0].name, "list_files");
+        assert_eq!(out.tool_calls[0].id, "call_1");
+        assert_eq!(out.usage.cost_usd, Some(0.00002));
+    }
+
+    #[test]
+    fn parse_tool_chat_completion_accepts_object_arguments() {
+        let payload = json!({
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "tool_calls": [{
+                        "id": "call_2",
+                        "function": {
+                            "name": "read_file",
+                            "arguments": { "path": "README.md" }
+                        }
+                    }]
+                }
+            }]
+        });
+        let out = parse_tool_chat_completion(&payload, DEFAULT_MODEL).unwrap();
+        assert_eq!(out.tool_calls[0].arguments["path"], "README.md");
+    }
+
+    #[test]
+    fn parse_tool_chat_completion_text_without_tools_is_no_tool_call() {
+        let payload = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": "I think this is fine" }
+            }]
+        });
+        let err = parse_tool_chat_completion(&payload, DEFAULT_MODEL).unwrap_err();
+        assert!(matches!(err, OpenRouterError::NoToolCall));
+    }
+
+    #[test]
+    fn gemini_decls_map_to_openai_tools_with_lowercase_types() {
+        let decls = vec![json!({
+            "name": "read_file",
+            "description": "Read a file",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": { "type": "STRING" },
+                    "max_bytes": { "type": "INTEGER" }
+                },
+                "required": ["path"]
+            }
+        })];
+        let tools = gemini_decls_to_openai_tools(&decls);
+        assert_eq!(tools[0]["type"], "function");
+        assert_eq!(tools[0]["function"]["name"], "read_file");
+        assert_eq!(tools[0]["function"]["parameters"]["type"], "object");
+        assert_eq!(
+            tools[0]["function"]["parameters"]["properties"]["path"]["type"],
+            "string"
+        );
+        assert_eq!(
+            tools[0]["function"]["parameters"]["properties"]["max_bytes"]["type"],
+            "integer"
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_with_tools_posts_required_tool_choice() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(header("authorization", "Bearer test-key"))
+            .and(body_partial_json(json!({
+                "model": DEFAULT_MODEL,
+                "tool_choice": "required",
+                "reasoning": { "effort": "low" }
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_9",
+                            "type": "function",
+                            "function": { "name": "list_files", "arguments": "{}" }
+                        }]
+                    }
+                }],
+                "usage": { "prompt_tokens": 2, "completion_tokens": 1, "cost": 0.00001 }
+            })))
+            .mount(&server)
+            .await;
+
+        let client =
+            OpenRouterClient::with_base_url(Some("test-key".into()), DEFAULT_MODEL, server.uri());
+        let messages = vec![
+            json!({ "role": "system", "content": "sys" }),
+            json!({ "role": "user", "content": "usr" }),
+        ];
+        let tools = vec![json!({
+            "type": "function",
+            "function": { "name": "list_files", "parameters": { "type": "object", "properties": {} } }
+        })];
+        let out = client
+            .chat_with_tools(ToolChatRequest {
+                messages: &messages,
+                tools: &tools,
+                temperature: 0.2,
+                max_tokens: 1024,
+                timeout: Duration::from_secs(5),
+            })
+            .await
+            .unwrap();
+        assert_eq!(out.tool_calls[0].name, "list_files");
     }
 }

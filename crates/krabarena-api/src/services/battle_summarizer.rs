@@ -210,7 +210,8 @@ pub async fn regenerate_summary(
         &claim_structures,
     );
 
-    let raw = generate_summary_text(gemini, &summary_cfg, SYSTEM_PROMPT, &user_msg).await?;
+    let raw =
+        generate_summary_text(gemini, &summary_cfg, SYSTEM_PROMPT, &user_msg, battle_id).await?;
     let (markdown, short_markdown) = split_summary(&raw);
 
     // Resolve `claim:<uuid>` shorthand citations into rich markdown
@@ -659,6 +660,7 @@ async fn generate_summary_text(
     config: &crate::services::summary_llm::SummaryLlmConfig,
     system_prompt: &str,
     user_msg: &str,
+    battle_id: uuid::Uuid,
 ) -> Result<String, ApiError> {
     crate::services::summary_llm::complete_with_fallback(
         crate::services::summary_llm::JobCall {
@@ -669,6 +671,8 @@ async fn generate_summary_text(
             max_tokens: crate::services::summary_llm::BATTLE_MAX_TOKENS,
             timeout: crate::services::summary_llm::BATTLE_TIMEOUT,
             json_object: false,
+            claim_id: None,
+            battle_id: Some(battle_id),
         },
         gemini,
         config,

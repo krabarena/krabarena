@@ -154,6 +154,10 @@ fn build_router(state: AppState) -> Router {
         // crawler visits, UA audits, etc. The user_logs table records
         // HTML GETs only; see services/user_log.rs.
         .route("/v1/admin/logs", get(routes::admin::list_logs))
+        .route(
+            "/v1/admin/review-shadow",
+            get(routes::admin::list_review_shadow),
+        )
         // Same path slot accepts UUID *or* email (`get_user` resolves);
         // PATCH only accepts UUID. Both are gated by `require_admin`.
         .route(
@@ -1191,6 +1195,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let gemini = services::gemini_service::GeminiClient::new(gemini_api_key);
     services::summary_llm::log_startup(&services::summary_llm::SummaryLlmConfig::from_env());
+    services::llm_backend::log_startup(&services::llm_backend::ReviewLlmConfig::from_env());
 
     // GA4 — only emit the gtag.js snippet when the env is set. Dev
     // and test envs leave `GA_MEASUREMENT_ID` unset so localhost /
@@ -1506,6 +1511,20 @@ mod tests {
     /// `logs_require_admin_role` (the handler calls `require_admin`);
     /// a live DB role check needs Postgres, which this lazy pool does
     /// not have.
+    #[tokio::test]
+    async fn admin_review_shadow_requires_a_token() {
+        let response = build_router(test_state())
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/admin/review-shadow")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("router should respond");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
     #[tokio::test]
     async fn admin_logs_requires_a_token() {
         let response = build_router(test_state())

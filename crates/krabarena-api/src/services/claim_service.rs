@@ -252,8 +252,12 @@ pub async fn create_claim(
     }
 
     let review_id = row.review_id;
+    let claim_id = row.id;
     let mut resp = ClaimResponse::from(row);
     populate_review_cost(pool, review_id, &mut resp).await;
+    if let Some(rid) = review_id {
+        crate::services::review_shadow::attach_claim_id(pool, rid, claim_id).await;
+    }
 
     Ok(resp)
 }
