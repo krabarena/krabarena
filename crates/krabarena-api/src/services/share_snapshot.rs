@@ -543,7 +543,7 @@ fn claim_sample_label(
 /// Resolve a provider logo without hotlinking at paint time.
 /// Prefer a battle-curated self-hosted URL, then the vendor map, then
 /// a Google S2 favicon URL that the OG route fetches and caches.
-fn resolve_logo_url(
+pub(crate) fn resolve_logo_url(
     name: &str,
     solutions: &[crate::models::battle::BattleSolution],
     patterns: &[crate::services::solution_names::CompiledVendor],
@@ -582,7 +582,49 @@ fn resolve_logo_url(
     if let Some(resolved) = lookup_vendor_logo(name, patterns) {
         return Some(resolved.url);
     }
-    lookup_vendor(name, patterns).map(|v| favicon_url(&v.domain))
+    if let Some(vendor) = lookup_vendor(name, patterns) {
+        return Some(favicon_url(&vendor.domain));
+    }
+    vendor_domain_mentioned(name, patterns)
+        .or_else(|| static_vendor_domain(name).map(str::to_string))
+        .map(|domain| favicon_url(&domain))
+}
+
+fn static_vendor_domain(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    const VENDORS: &[(&str, &str)] = &[
+        ("keenable", "keenable.ai"),
+        ("firecrawl", "firecrawl.dev"),
+        ("jina", "jina.ai"),
+        ("tinyfish", "tinyfish.ai"),
+        ("browserbase", "browserbase.com"),
+        ("context.dev", "context.dev"),
+        ("contextdev", "context.dev"),
+        ("tavily", "tavily.com"),
+        ("you.com", "you.com"),
+        ("exa", "exa.ai"),
+    ];
+    VENDORS
+        .iter()
+        .find(|(stem, _)| lower.contains(stem))
+        .map(|(_, domain)| *domain)
+}
+
+/// Match a vendor when the solution name carries a variant suffix,
+/// such as `Keenable realtime` or `Browserbase raw+trafilatura`.
+fn vendor_domain_mentioned(
+    name: &str,
+    patterns: &[crate::services::solution_names::CompiledVendor],
+) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    patterns.iter().find_map(|vendor| {
+        let stem = vendor.domain.split('.').next().unwrap_or("");
+        if stem.len() >= 4 && lower.contains(stem) {
+            Some(vendor.domain.clone())
+        } else {
+            None
+        }
+    })
 }
 
 fn favicon_url(domain: &str) -> String {
@@ -649,5 +691,45 @@ async fn load_public_claim(pool: &sqlx::PgPool, id_or_slug: &str) -> Option<Clai
         Some(claim)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::solution_names::CompiledVendor;
+    use regex::Regex;
+
+    fn vendor(pattern: &str, domain: &str) -> CompiledVendor {
+        CompiledVendor {
+            regex: Regex::new(&format!("(?i){pattern}")).unwrap(),
+            domain: domain.into(),
+            stored_url: None,
+            brand_color: None,
+        }
+    }
+
+    #[test]
+    fn variant_names_resolve_vendor_favicons() {
+        // Bug: "Keenable realtime", "Firecrawl scrape", and
+        // "Browserbase raw+trafilatura" rendered as letter tiles.
+        let patterns = vec![
+            vendor(r"^keenable\b", "keenable.ai"),
+            vendor(r"^exa\b", "exa.ai"),
+        ];
+        for (name, domain) in [
+            ("Keenable realtime", "keenable.ai"),
+            ("Firecrawl scrape", "firecrawl.dev"),
+            ("Firecrawl maxAge=0 (diag.)", "firecrawl.dev"),
+            ("Jina Reader", "jina.ai"),
+            ("TinyFish", "tinyfish.ai"),
+            ("Browserbase raw+trafilatura", "browserbase.com"),
+        ] {
+            let url = resolve_logo_url(name, &[], &patterns).expect(name);
+            assert!(
+                url.contains(domain),
+                "{name} resolved to {url}, expected {domain}"
+            );
+        }
     }
 }

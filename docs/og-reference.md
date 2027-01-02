@@ -10,7 +10,7 @@ with direction, provider favicons, and a footer with `n`, the date,
 the method in small type, and `krabarena.com`.
 
 Every chart axis carries 3–5 round tick labels with units and a
-plain title such as `Pages fetched (%)` or `Cost per 1,000 pages ($)`.
+plain title such as `Pages fetched (%)` or `Cost per 1,000 ($)`.
 The domain fits the plotted values, with padding, and does not start
 at zero when the differences would otherwise disappear. A bar axis
 that starts above zero says so. Values that span more than about 10×
@@ -54,14 +54,23 @@ Example: [`plain-http-and-browserbase-raw-hit-30-30-on-non-html-dev-urls-keenabl
 
 Purpose: show the tradeoff when the Claim records both a quality
 score and a cost. Markers are provider logos only. Both axes fit the
-plotted points. One cost outlier may sit on the right edge with its
-value. If the remaining cost spread is under about 10%, or every
-quality difference sits inside the confidence intervals, the card
-falls back to quality bars with a cost column.
+plotted points. The Pareto frontier is the set of non-dominated
+points: no other provider is both cheaper and better. Those points
+get a gold ring and a step line, and the takeaway names the best
+quality and the cheapest frontier point. One cost outlier may sit on
+the right edge with a small arrow. If fewer than four distinct costs
+are present, a cost tier holds three or more providers, the remaining
+cost spread is under about 10%, or every quality difference sits
+inside the confidence intervals, the card falls back to quality bars
+with a cost column.
 
-Scatter example: [`context-dev-you-com-and-firecrawl-lead-a-2-0-s-voice-turn-fetch-test-at-87-93`](https://krabarena.com/claims/context-dev-you-com-and-firecrawl-lead-a-2-0-s-voice-turn-fetch-test-at-87-93)
+Scatter example: [`context-dev-firecrawl-keenable-and-parallel-lead-fetch-test-with-90-98-working`](https://krabarena.com/claims/context-dev-firecrawl-keenable-and-parallel-lead-fetch-test-with-90-98-working)
 
 ![Quality vs cost scatter](og-reference/quality-cost-spread.png)
+
+Discrete-cost fallback: [`context-dev-you-com-and-firecrawl-lead-a-2-0-s-voice-turn-fetch-test-at-87-93`](https://krabarena.com/claims/context-dev-you-com-and-firecrawl-lead-a-2-0-s-voice-turn-fetch-test-at-87-93)
+
+![Quality vs cost discrete-cost bars](og-reference/quality-cost-voice.png)
 
 Close-cost fallback: [`four-fetch-apis-including-keenable-lead-a-trace-rerun-at-91-93-access-tavily`](https://krabarena.com/claims/four-fetch-apis-including-keenable-lead-a-trace-rerun-at-91-93-access-tavily)
 

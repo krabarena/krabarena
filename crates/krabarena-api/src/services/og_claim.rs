@@ -152,36 +152,9 @@ fn takeaway(snapshot: &ShareSnapshot) -> String {
             format!("No winner — every provider scored {score}.")
         }
         ClaimCardKind::QualityCost if quality_cost_fallback(snapshot) => {
-            let cheapest = snapshot
-                .rows
-                .iter()
-                .filter(|r| r.cost.is_some())
-                .min_by(|a, b| {
-                    a.cost
-                        .partial_cmp(&b.cost)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-            match cheapest {
-                Some(row) => format!(
-                    "Quality tied; {} is cheapest at {}.",
-                    crate::services::share_kit::display_provider_name(&row.name),
-                    row.cost_label
-                ),
-                None => snapshot.verdict.clone(),
-            }
+            quality_cost_fallback_takeaway(snapshot)
         }
-        ClaimCardKind::QualityCost => {
-            let best = pareto(snapshot).into_iter().next();
-            match best.and_then(|i| snapshot.rows.get(i)) {
-                Some(row) => format!(
-                    "Best value: {} at {} and {}.",
-                    crate::services::share_kit::display_provider_name(&row.name),
-                    row.metric_label,
-                    row.cost_label
-                ),
-                None => snapshot.verdict.clone(),
-            }
-        }
+        ClaimCardKind::QualityCost => frontier_takeaway(snapshot),
         ClaimCardKind::HeadToHead => {
             let a = &snapshot.rows[0];
             let b = snapshot.rows.get(1);
@@ -375,6 +348,12 @@ fn quality_cost_fallback(snapshot: &ShareSnapshot) -> bool {
     if pairs.len() < 3 {
         return false;
     }
+    // Scatter needs a real cost axis. Fewer than 4 distinct prices, or
+    // four prices with a stacked tier of 3+ providers, becomes bars.
+    let distinct = distinct_cost_count(&pairs);
+    if distinct < 4 || (distinct <= 4 && max_cost_tier_size(&pairs) >= 3) {
+        return true;
+    }
     let protected = quality_cost_protected(snapshot);
     let outlier = crate::services::share_kit::cost_cluster_outlier(&pairs, &protected);
     let costs: Vec<f64> = pairs
@@ -391,6 +370,123 @@ fn quality_cost_fallback(snapshot: &ShareSnapshot) -> bool {
         }
     }
     quality_within_ci(snapshot)
+}
+
+fn max_cost_tier_size(pairs: &[(usize, f64)]) -> usize {
+    let mut counts = std::collections::BTreeMap::<i64, usize>::new();
+    for (_, cost) in pairs {
+        *counts.entry((cost * 100.0).round() as i64).or_default() += 1;
+    }
+    counts.values().copied().max().unwrap_or(0)
+}
+
+fn distinct_cost_count(pairs: &[(usize, f64)]) -> usize {
+    let mut cents: Vec<i64> = pairs
+        .iter()
+        .map(|(_, cost)| (cost * 100.0).round() as i64)
+        .collect();
+    cents.sort_unstable();
+    cents.dedup();
+    cents.len()
+}
+
+fn quality_cost_fallback_takeaway(snapshot: &ShareSnapshot) -> String {
+    let mut rows: Vec<&crate::services::share_kit::ShareRow> = snapshot
+        .rows
+        .iter()
+        .filter(|r| r.cost.is_some() && r.metric_value.is_some())
+        .collect();
+    if rows.is_empty() {
+        return snapshot.verdict.clone();
+    }
+    rows.sort_by(|a, b| {
+        a.cost
+            .partial_cmp(&b.cost)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let cheapest_cost = rows[0].cost.unwrap_or(0.0);
+    let cheapest = rows
+        .iter()
+        .filter(|r| (r.cost.unwrap_or(0.0) - cheapest_cost).abs() < 0.005)
+        .max_by(|a, b| {
+            a.metric_value
+                .partial_cmp(&b.metric_value)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .copied();
+    let best = rows.iter().copied().max_by(|a, b| {
+        a.metric_value
+            .partial_cmp(&b.metric_value)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    match (cheapest, best) {
+        (Some(cheap), Some(best)) if discrete_cost_axis(snapshot) => {
+            format!(
+                "Cheapest tier: {} {} at {}; best tier: {} {} at {}.",
+                crate::services::share_kit::display_provider_name(&cheap.name),
+                cheap.metric_label,
+                cheap.cost_label,
+                crate::services::share_kit::display_provider_name(&best.name),
+                best.metric_label,
+                best.cost_label
+            )
+        }
+        (Some(cheap), _) => format!(
+            "Quality tied; {} is cheapest at {}.",
+            crate::services::share_kit::display_provider_name(&cheap.name),
+            cheap.cost_label
+        ),
+        _ => snapshot.verdict.clone(),
+    }
+}
+
+fn cost_pairs(snapshot: &ShareSnapshot) -> Vec<(usize, f64)> {
+    snapshot
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| Some((i, r.cost?)))
+        .collect()
+}
+
+fn discrete_cost_axis(snapshot: &ShareSnapshot) -> bool {
+    let pairs = cost_pairs(snapshot);
+    let distinct = distinct_cost_count(&pairs);
+    distinct < 4 || (distinct <= 4 && max_cost_tier_size(&pairs) >= 3)
+}
+
+fn frontier_takeaway(snapshot: &ShareSnapshot) -> String {
+    let front = pareto(snapshot);
+    let best = front.iter().copied().max_by(|a, b| {
+        snapshot.rows[*a]
+            .metric_value
+            .partial_cmp(&snapshot.rows[*b].metric_value)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let cheap = front.iter().copied().min_by(|a, b| {
+        snapshot.rows[*a]
+            .cost
+            .partial_cmp(&snapshot.rows[*b].cost)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                snapshot.rows[*b]
+                    .metric_value
+                    .partial_cmp(&snapshot.rows[*a].metric_value)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
+    match (best, cheap) {
+        (Some(best), Some(cheap)) => format!(
+            "Best quality: {} {} at {}; cheapest: {} {} at {}.",
+            shown_name(snapshot, best),
+            snapshot.rows[best].metric_label,
+            snapshot.rows[best].cost_label,
+            shown_name(snapshot, cheap),
+            snapshot.rows[cheap].metric_label,
+            snapshot.rows[cheap].cost_label
+        ),
+        _ => snapshot.verdict.clone(),
+    }
 }
 
 fn quality_cost_protected(snapshot: &ShareSnapshot) -> Vec<usize> {
@@ -501,9 +597,13 @@ fn draw_quality_cost(
         .iter()
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
-    let qpad = ((qmax - qmin) * 0.10).max(0.4);
+    let qpad = ((qmax - qmin) * 0.10).max(if qmax <= 2.0 { 0.02 } else { 0.4 });
+    let raw_qmin = qmin;
     qmin -= qpad;
     qmax += qpad;
+    if raw_qmin >= 0.0 {
+        qmin = qmin.max(0.0);
+    }
     let x_of = |c: f64| {
         let t = if log {
             (c.max(1e-6).ln() - cmin.max(1e-6).ln()) / (cmax.ln() - cmin.max(1e-6).ln()).max(1e-9)
@@ -554,14 +654,21 @@ fn draw_quality_cost(
         fill(pixmap, left - 6.0, y, 6.0, 1.0, MUTED);
         let label = if y_unit == "%" {
             format!("{tick:.0}%")
+        } else if qmax <= 2.0 {
+            format!("{tick:.2}")
         } else if y_unit.is_empty() {
             format!("{tick:.0}")
         } else {
-            format!("{tick:.0} {y_unit}")
+            format!("{tick:.1}")
         };
-        draw_text(pixmap, regular(), 12.0, 70.0, y + 4.0, MUTED, &label);
+        draw_text(pixmap, regular(), 12.0, 78.0, y + 4.0, MUTED, &label);
     }
-    let x_title = crate::services::share_kit::plain_axis_title("cost_usd_per_1000", "$");
+    let cost_metric = if snapshot.rows.iter().any(|r| r.cost_label.contains("/1k")) {
+        "cost_usd_per_1000"
+    } else {
+        "cost"
+    };
+    let x_title = crate::services::share_kit::plain_axis_title(cost_metric, "$");
     draw_text(
         pixmap,
         regular(),
@@ -571,12 +678,7 @@ fn draw_quality_cost(
         MUTED,
         &x_title,
     );
-    let y_title = trunc(
-        regular(),
-        12.0,
-        &crate::services::share_kit::plain_axis_title(&snapshot.metric_name, y_unit),
-        220.0,
-    );
+    let y_title = crate::services::share_kit::plain_axis_title(&snapshot.metric_name, y_unit);
     draw_text(
         pixmap,
         regular(),
@@ -586,21 +688,51 @@ fn draw_quality_cost(
         MUTED,
         &y_title,
     );
+    let better_x = 48.0 + text_width(regular(), 12.0, &y_title) + 18.0;
     if let Some(note) = crate::services::share_kit::axis_origin_note(qmin, y_unit) {
         draw_text(
             pixmap,
             regular(),
             12.0,
-            430.0,
+            (better_x + 78.0).max(430.0),
             chart_top - 18.0,
             MUTED,
             &note,
         );
     }
-    line(pixmap, 62.0, chart_top + 2.0, 50.0, chart_top - 10.0, GOLD);
-    line(pixmap, 50.0, chart_top - 10.0, 58.0, chart_top - 10.0, GOLD);
-    line(pixmap, 50.0, chart_top - 10.0, 50.0, chart_top - 2.0, GOLD);
-    draw_text(pixmap, bold(), 13.0, 68.0, chart_top - 2.0, GOLD, "better");
+    line(
+        pixmap,
+        better_x + 12.0,
+        chart_top - 8.0,
+        better_x,
+        chart_top - 20.0,
+        GOLD,
+    );
+    line(
+        pixmap,
+        better_x,
+        chart_top - 20.0,
+        better_x + 8.0,
+        chart_top - 20.0,
+        GOLD,
+    );
+    line(
+        pixmap,
+        better_x,
+        chart_top - 20.0,
+        better_x,
+        chart_top - 12.0,
+        GOLD,
+    );
+    draw_text(
+        pixmap,
+        bold(),
+        13.0,
+        better_x + 16.0,
+        chart_top - 12.0,
+        GOLD,
+        "better",
+    );
 
     let mut ordered = front.clone();
     ordered.retain(|i| Some(*i) != outlier);
@@ -616,7 +748,9 @@ fn draw_quality_cost(
         if let (Some(ca), Some(qa), Some(cb), Some(qb)) =
             (a.cost, a.metric_value, b.cost, b.metric_value)
         {
-            line(pixmap, x_of(ca), y_of(qa), x_of(cb), y_of(qb), BRAND_ACCENT);
+            let (x0, y0, x1, y1) = (x_of(ca), y_of(qa), x_of(cb), y_of(qb));
+            line(pixmap, x0, y0, x1, y0, BRAND_ACCENT);
+            line(pixmap, x1, y0, x1, y1, BRAND_ACCENT);
         }
     }
 
@@ -625,14 +759,14 @@ fn draw_quality_cost(
         .iter()
         .map(|(i, cost, qual)| {
             let edge = outlier == Some(*i);
-            let x = if edge { right + 36.0 } else { x_of(*cost) };
+            let x = if edge { 1122.0 } else { x_of(*cost) };
             let y = y_of(*qual);
             (*i, x, y, edge)
         })
         .collect();
     repel_logos(
         &mut marks,
-        logo * 1.35,
+        logo * 1.45,
         left + 28.0,
         right - 28.0,
         chart_top + 28.0,
@@ -657,19 +791,19 @@ fn draw_quality_cost(
             &snapshot.rows[*i],
         );
         if *edge {
+            // Park the outlier in the right gutter so it cannot sit on a
+            // plotted logo. The footer still names the provider.
+            draw_text(pixmap, bold(), 16.0, right + 10.0, *y + 5.0, GOLD, "→");
             let value = format!(
-                "{}  {}",
+                "{} {}",
                 snapshot.rows[*i].cost_label, snapshot.rows[*i].metric_label
             );
-            draw_text(
-                pixmap,
-                bold(),
-                13.0,
-                (*x - 70.0).max(right - 40.0),
-                *y + logo / 2.0 + 16.0,
-                GOLD,
-                &value,
-            );
+            let lw = text_width(bold(), 11.0, &value);
+            let lx = (*x - lw / 2.0).clamp(right + 28.0, 1192.0 - lw);
+            let ly = *y + logo / 2.0 + 14.0;
+            if ly < bottom - 2.0 {
+                draw_text(pixmap, bold(), 11.0, lx, ly, GOLD, &value);
+            }
         }
     }
 }
@@ -758,8 +892,19 @@ fn draw_quality_cost_bars(
     logos: &[Option<Vec<u8>>],
     top: f32,
 ) {
-    let rows: Vec<(usize, &crate::services::share_kit::ShareRow)> =
-        snapshot.rows.iter().enumerate().take(5).collect();
+    let mut rows: Vec<(usize, &crate::services::share_kit::ShareRow)> =
+        snapshot.rows.iter().enumerate().collect();
+    rows.sort_by(|a, b| {
+        a.1.cost
+            .partial_cmp(&b.1.cost)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                b.1.metric_value
+                    .partial_cmp(&a.1.metric_value)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
+    rows.truncate(10);
     let vals: Vec<f64> = rows.iter().filter_map(|(_, r)| r.metric_value).collect();
     let raw_min = vals.iter().copied().fold(f64::INFINITY, f64::min);
     let raw_max = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -768,45 +913,55 @@ fn draw_quality_cost_bars(
     let axis_max = raw_max + pad;
     let bar_x = 340.0;
     let bar_w = 520.0;
-    let row_h = 58.0;
-    for (i, row) in &rows {
-        let y = top + 8.0 + *i as f32 * row_h;
+    let compact = rows.len() > 6;
+    let row_h = if compact { 34.0 } else { 48.0 };
+    let logo_size = if compact { 24.0 } else { 32.0 };
+    let name_size = if compact { 14.0 } else { 16.0 };
+    for (slot, (i, row)) in rows.iter().enumerate() {
+        let y = top + 8.0 + slot as f32 * row_h;
         draw_logo(
             pixmap,
             logos.get(*i).and_then(|b| b.as_deref()),
             48.0,
-            y + 8.0,
-            32.0,
+            y + if compact { 4.0 } else { 8.0 },
+            logo_size,
             row,
         );
         let name = shown_name(snapshot, *i);
         draw_text(
             pixmap,
             medium(),
-            16.0,
+            name_size,
             90.0,
-            y + 30.0,
+            y + if compact { 22.0 } else { 30.0 },
             INK,
-            &trunc(medium(), 16.0, &name, 230.0),
+            &trunc(medium(), name_size, &name, 230.0),
         );
-        fill(pixmap, bar_x, y + 16.0, bar_w, 18.0, TRACK);
+        fill(
+            pixmap,
+            bar_x,
+            y + if compact { 10.0 } else { 16.0 },
+            bar_w,
+            if compact { 14.0 } else { 18.0 },
+            TRACK,
+        );
         if let Some(v) = row.metric_value {
             let frac = bar_frac(v, axis_min, axis_max, false);
             fill(
                 pixmap,
                 bar_x,
-                y + 16.0,
+                y + if compact { 10.0 } else { 16.0 },
                 (bar_w * frac).max(2.0),
-                18.0,
+                if compact { 14.0 } else { 18.0 },
                 BRAND_ACCENT,
             );
         }
         draw_text(
             pixmap,
             bold(),
-            15.0,
+            if compact { 13.0 } else { 15.0 },
             880.0,
-            y + 30.0,
+            y + if compact { 22.0 } else { 30.0 },
             INK,
             &row.metric_label,
         );
@@ -814,9 +969,9 @@ fn draw_quality_cost_bars(
             draw_text(
                 pixmap,
                 medium(),
-                14.0,
+                if compact { 12.0 } else { 14.0 },
                 1000.0,
-                y + 30.0,
+                y + if compact { 22.0 } else { 30.0 },
                 MUTED,
                 &row.cost_label,
             );
@@ -1786,4 +1941,86 @@ fn wrap(font: &Font, size: f32, text: &str, max: f32, lines: usize) -> Vec<Strin
         out.push(cur);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::share_kit::{ClaimCardKind, ShareKind, ShareRow, ShareSnapshot};
+    use chrono::{TimeZone, Utc};
+
+    fn row(rank: u32, name: &str, score: f64, cost: f64) -> ShareRow {
+        let mut row = ShareRow::new(rank, name, format!("{score:.1}%"), Some(score));
+        row.cost = Some(cost);
+        row.cost_label = format!("${cost:.2}/1k");
+        row
+    }
+
+    fn snap(rows: Vec<ShareRow>) -> ShareSnapshot {
+        ShareSnapshot {
+            kind: ShareKind::Claim,
+            title: "Voice fetch".into(),
+            question: "What is the best Web Fetch API for AI Agents?".into(),
+            verdict: "Context.dev leads.".into(),
+            canonical_url: "https://krabarena.com/claims/voice".into(),
+            sample_label: "n = 60 URLs".into(),
+            metric_name: "In-budget usable rate at <=2.0 s over 120 attempts (2 passes)".into(),
+            higher_is_better: true,
+            metric_unit: "%".into(),
+            card_kind: ClaimCardKind::QualityCost,
+            updated_at: Utc.with_ymd_and_hms(2026, 12, 21, 0, 0, 0).unwrap(),
+            rows,
+        }
+    }
+
+    #[test]
+    fn pareto_keeps_only_non_dominated_points() {
+        // Bug: the accent ring sat on the $0 point while the takeaway named
+        // Context.dev, and the frontier was a diagonal instead of a step.
+        let snapshot = snap(vec![
+            row(1, "Context.dev", 93.3, 1.0),
+            row(2, "You.com", 92.5, 1.0),
+            row(3, "Plain HTTP+trafilatura", 85.0, 0.0),
+            row(4, "Tavily", 82.5, 1.6),
+            row(5, "TinyFish", 66.7, 0.0),
+        ]);
+        let mut front = pareto(&snapshot);
+        front.sort_unstable();
+        assert_eq!(front, vec![0, 2]);
+        let takeaway = frontier_takeaway(&snapshot);
+        assert!(takeaway.starts_with("Best quality: Context.dev 93.3% at $1.00/1k"));
+        assert!(takeaway.contains("cheapest: Plain HTTP+trafilatura 85.0% at $0.00/1k"));
+        assert!(!takeaway.contains("Best value"));
+    }
+
+    #[test]
+    fn discrete_costs_fall_back_to_bars() {
+        // $0 and $1 stacks are not a scatter. Four prices with a 3+ tier
+        // also fall back; five spread prices stay on the scatter.
+        let stacked = snap(vec![
+            row(1, "Context.dev", 93.3, 1.0),
+            row(2, "You.com", 92.5, 1.0),
+            row(3, "Firecrawl", 86.7, 1.0),
+            row(4, "Plain HTTP+trafilatura", 85.0, 0.0),
+            row(5, "Tavily", 82.5, 1.6),
+            row(6, "Browserbase raw+trafilatura", 80.8, 4.0),
+            row(7, "TinyFish", 66.7, 0.0),
+            row(8, "Jina Reader", 57.5, 0.0),
+        ]);
+        assert!(quality_cost_fallback(&stacked));
+        let takeaway = quality_cost_fallback_takeaway(&stacked);
+        assert!(takeaway.contains("Cheapest tier:"));
+        assert!(takeaway.contains("best tier:"));
+
+        let spread = snap(vec![
+            row(1, "Web IQ", 69.6, 7.0),
+            row(2, "Exa", 69.1, 7.0),
+            row(3, "Firecrawl", 68.5, 1.0),
+            row(4, "Keenable", 66.4, 1.0),
+            row(5, "You.com", 64.6, 5.0),
+            row(6, "Tavily", 61.2, 8.0),
+            row(7, "Bright Data SERP", 52.1, 1.5),
+        ]);
+        assert!(!quality_cost_fallback(&spread));
+    }
 }

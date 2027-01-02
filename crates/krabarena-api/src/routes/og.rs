@@ -296,7 +296,7 @@ async fn fetch_share_logos(
     snapshot: &crate::services::share_kit::ShareSnapshot,
 ) -> Vec<Option<Vec<u8>>> {
     let mut out = Vec::new();
-    for row in snapshot.rows.iter().take(5) {
+    for row in snapshot.rows.iter() {
         let bytes = match row.logo_url.as_deref() {
             Some(url) if !url.is_empty() => fetch_logo_bytes(blob_store_url, url).await,
             _ => None,

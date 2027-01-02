@@ -63,6 +63,36 @@ fn is_cost_key(key: &str) -> bool {
     k.contains("cost") || k.contains("usd") || k.contains("price")
 }
 
+/// Prefer the provider price over an agent-LLM side cost when a Claim
+/// records both. HashMap order must not decide the scatter x-axis.
+fn preferred_cost(metrics: &serde_json::Map<String, serde_json::Value>) -> Option<(String, f64)> {
+    metrics
+        .iter()
+        .filter_map(|(k, v)| {
+            let value = v.as_f64()?;
+            if is_cost_key(k) {
+                Some((cost_key_rank(k), k.clone(), value))
+            } else {
+                None
+            }
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, key, value)| (key, value))
+}
+
+fn cost_key_rank(key: &str) -> u8 {
+    let k = key.to_ascii_lowercase();
+    if k.contains("1k") || k.contains("1000") {
+        0
+    } else if k.contains("search_cost") || k.contains("api_cost") {
+        1
+    } else if k.contains("agent_llm") || k.contains("llm_cost") {
+        3
+    } else {
+        2
+    }
+}
+
 fn is_ci_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     k.contains("ci95") || k.ends_with("_ci") || k.contains("ci_low") || k.contains("ci_high")
@@ -151,14 +181,9 @@ pub fn attach_claim_metrics(snapshot: &mut ShareSnapshot, structure: &serde_json
                     row.ci_high = Some(hi);
                 }
             }
-            if let Some((key, value)) = metrics
-                .iter()
-                .find(|(k, v)| is_cost_key(k) && v.as_f64().is_some())
-            {
-                if let Some(v) = value.as_f64() {
-                    row.cost = Some(v);
-                    row.cost_label = format_cost(v, key);
-                }
+            if let Some((key, value)) = preferred_cost(metrics) {
+                row.cost = Some(value);
+                row.cost_label = format_cost(value, &key);
             }
             if let Some((_, value)) = metrics
                 .iter()
@@ -191,7 +216,7 @@ pub fn attach_claim_metrics(snapshot: &mut ShareSnapshot, structure: &serde_json
 fn format_cost(value: f64, key: &str) -> String {
     if key.to_ascii_lowercase().contains("1k") || key.contains("1000") {
         format!("${value:.2}/1k")
-    } else if value < 0.01 {
+    } else if value > 0.0 && value < 0.01 {
         format!("${value:.4}")
     } else {
         format!("${value:.2}")
@@ -1083,12 +1108,22 @@ pub fn plain_axis_title(metric_name: &str, unit: &str) -> String {
     let unit_l = unit.to_ascii_lowercase();
     if metric.contains("cost") || unit_l.contains('$') || metric.contains("usd") {
         if metric.contains("1k") || metric.contains("1000") || metric.contains("1,000") {
-            "Cost per 1,000 pages ($)".into()
+            "Cost per 1,000 ($)".into()
         } else {
             "Cost ($)".into()
         }
     } else if metric.contains("latency") || unit_l == "ms" {
         "Latency (ms)".into()
+    } else if metric.contains("searchdrift") || metric.contains("f1") {
+        "SearchDrift F1".into()
+    } else if metric.contains("usable")
+        && (metric.contains("2 s") || metric.contains("2.0 s") || metric.contains("2s"))
+    {
+        "Usable in 2 s (%)".into()
+    } else if metric.contains("working") {
+        "Working responses (%)".into()
+    } else if metric.contains("accuracy") {
+        "Accuracy (%)".into()
     } else if unit_l.contains('%')
         || metric.contains("pct")
         || metric.contains("rate")
@@ -1106,13 +1141,24 @@ pub fn plain_axis_title(metric_name: &str, unit: &str) -> String {
         cap_axis_title(&format!(
             "{} ({})",
             crate::web::frontier_chart::humanize_metric_key(metric_name),
-            unit.trim()
+            short_unit(unit)
         ))
     } else {
         cap_axis_title(&crate::web::frontier_chart::humanize_metric_key(
             metric_name,
         ))
     }
+}
+
+fn short_unit(unit: &str) -> String {
+    let trimmed = unit.trim();
+    if let Some((head, _)) = trimmed.split_once('(') {
+        let head = head.trim();
+        if !head.is_empty() {
+            return head.to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 fn cap_axis_title(title: &str) -> String {
@@ -1131,8 +1177,10 @@ pub fn axis_origin_note(min: f64, unit: &str) -> Option<String> {
         Some(format!("axis starts at {min:.0}%"))
     } else if unit.is_empty() {
         Some(format!("axis starts at {min:.0}"))
+    } else if min < 2.0 {
+        Some(format!("axis starts at {min:.2}"))
     } else {
-        Some(format!("axis starts at {min:.0} {unit}"))
+        Some(format!("axis starts at {min:.0} {}", short_unit(unit)))
     }
 }
 
@@ -1405,7 +1453,22 @@ mod tests {
         );
         assert_eq!(
             plain_axis_title("cost_usd_per_1000", "$"),
-            "Cost per 1,000 pages ($)"
+            "Cost per 1,000 ($)"
+        );
+        assert_eq!(
+            plain_axis_title(
+                "In-budget usable rate at <=2.0 s over 120 attempts (2 passes)",
+                "%"
+            ),
+            "Usable in 2 s (%)"
+        );
+        assert_eq!(
+            plain_axis_title("Mean SearchDrift F1 at top 5", "F1 (0-1)"),
+            "SearchDrift F1"
+        );
+        assert_eq!(
+            plain_axis_title("Answer accuracy: share of the 24 graded questions", "%"),
+            "Accuracy (%)"
         );
     }
 
@@ -1434,6 +1497,26 @@ mod tests {
         ]);
         assert_eq!(names[0], "Firecrawl Local 0.1.1 · Chrome");
         assert_eq!(names[1], "Firecrawl Local 0.1.1 · no br.");
+    }
+
+    #[test]
+    fn claim_cost_prefers_search_price_over_agent_llm_cost() {
+        // HashMap order used to pick agent_llm_cost_usd, so the OpenFinSearch
+        // scatter plotted $0.03–$0.10 instead of the search prices.
+        let mut snapshot = sample_snapshot();
+        snapshot.kind = ShareKind::Claim;
+        snapshot.rows = vec![ShareRow::new(1, "Exa", "91.7", Some(91.7))];
+        let structure = serde_json::json!({
+            "leaderboard": [{
+                "solution": "Exa",
+                "metrics": {
+                    "agent_llm_cost_usd": 0.1049,
+                    "search_cost_usd": 0.268
+                }
+            }]
+        });
+        attach_claim_metrics(&mut snapshot, &structure);
+        assert_eq!(snapshot.rows[0].cost, Some(0.268));
     }
 
     #[test]
