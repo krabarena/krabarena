@@ -323,6 +323,19 @@
               {% endfor %}
             </ul>
           </details>
+          {% if !insufficient_coverage.is_empty() || !leaderboard_baselines.is_empty() %}
+          <div class="lb-reference-lines" data-lb-reference-lines>
+            <p class="lb-reference-title">Reference lines</p>
+            <ul class="lb-also">
+              {% for row in insufficient_coverage %}
+              <li>{{ row.solution_name }} · insufficient coverage · {{ row.in_top_label }}</li>
+              {% endfor %}
+              {% for row in leaderboard_baselines %}
+              <li>{{ row.solution_name }} · baseline · {{ row.in_top_label }} · RBP {{ row.metric_label }}</li>
+              {% endfor %}
+            </ul>
+          </div>
+          {% endif %}
           {% if !leaderboard_notes.is_empty() %}
           <details data-lb-notes open>
             <summary>Behind the cut</summary>

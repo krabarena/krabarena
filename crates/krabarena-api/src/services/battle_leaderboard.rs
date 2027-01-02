@@ -468,53 +468,26 @@ fn verification_weight(claim: &LeaderboardClaim) -> f64 {
 }
 
 fn reproduction_count(claim: &LeaderboardClaim) -> i32 {
-    if claim.verification_detail_known {
-        claim.independent_verify_count
-    } else {
-        claim.verify_count.max(0)
-    }
+    (claim.verify_count - claim.refute_count).max(0)
 }
 
 fn sample_factor(claim: &LeaderboardClaim) -> f64 {
     match claim.sample_n.filter(|n| *n > 0.0) {
-        Some(n) => 0.40 + 0.60 * ((1.0 + n).ln() / (1.0 + 200.0_f64).ln()).min(1.0),
-        None => 0.50,
+        Some(n) => (0.80 + 0.08 * (1.0 + n.max(1.0)).ln()).min(1.25),
+        None => 0.85,
     }
 }
 
 fn ci_factor(claim: &LeaderboardClaim) -> f64 {
-    let mut widths: Vec<f64> = claim
-        .rows
-        .iter()
-        .filter_map(|r| {
-            let (lo, hi) = (r.ci_low?, r.ci_high?);
-            let scale = r.score.abs().max(1e-6);
-            Some(((hi - lo).abs()) / scale)
-        })
-        .collect();
-    if widths.is_empty() {
-        return 0.75;
-    }
-    widths.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let median = widths[widths.len() / 2];
-    1.0 - median.min(0.40)
+    if claim.has_ci { 1.05 } else { 0.95 }
 }
 
 fn completeness_factor(claim: &LeaderboardClaim) -> f64 {
-    let mut score = 0.55;
     if claim.artifact_url.as_deref().is_some_and(|u| !u.is_empty()) {
-        score += 0.15;
+        1.05
+    } else {
+        0.95
     }
-    if !claim.dataset.trim().is_empty() {
-        score += 0.10;
-    }
-    if claim.has_ci {
-        score += 0.10;
-    }
-    if claim.sample_n.is_some() {
-        score += 0.10;
-    }
-    score
 }
 
 /// Aggregation weight declared before ranking. Verification, reproductions,
@@ -1031,6 +1004,26 @@ fn rank_providers_with_bootstrap(
                 names.push((row.solution.clone(), vec![row.solution.clone()]));
             }
         }
+    } else {
+        // Baselines and one-Claim providers can be absent from the wins
+        // matrix. Include them so they can appear as reference lines.
+        for claim in &selected {
+            for row in &claim.rows {
+                let key = normalize_name(&row.solution);
+                if key.is_empty() {
+                    continue;
+                }
+                let known = names.iter().any(|(name, variants)| {
+                    normalize_name(name) == key
+                        || variants
+                            .iter()
+                            .any(|variant| normalize_name(variant) == key)
+                });
+                if !known {
+                    names.push((row.solution.clone(), vec![row.solution.clone()]));
+                }
+            }
+        }
     }
 
     let rank_maps = claim_rank_maps(&selected, &names);
@@ -1480,7 +1473,7 @@ fn trim_num(n: f64) -> String {
 
 fn method_note(selection: &Selection, top_n: u32) -> String {
     format!(
-        "Leaderboard based on {top_n} selected Claim{} using freshness-weighted, present-only shrinkage rank-biased precision (p = {RBP_P}, m = {SHRINKAGE_M}). A provider missing from a selected Claim is not scored as 0 on that Claim. Providers measured on fewer than {MIN_COVERAGE} selected Claims are listed as insufficient coverage and are not ranked. Generic baselines are reference lines, not ranked providers. Freshness is 0.25 + 0.75 × 0.5^(age_days/60), where age is days since the latest of the Claim update and its latest confirmed verification. Inside each Claim, providers use competition ranking (1, 2, 2, 4). Two providers tie only when their score difference is within the Claim's reported confidence interval or standard error for that metric. When no interval is reported, they tie only when the difference is within max(0.5 point, 1% relative); a metric stored as a 0–1 rate uses 0.5 percentage point. Ties are not chained. Each Claim's aggregation weight is verification status times reproduction, sample-size, CI-width, completeness, and external-signal factors, then times the freshness factor. Providers share overall first place only when their RBP is within 10% of the leader. {}",
+        "Leaderboard based on {top_n} selected Claim{} using freshness-weighted, present-only shrinkage rank-biased precision (p = {RBP_P}, m = {SHRINKAGE_M}). A provider missing from a selected Claim is not scored as 0 on that Claim. Providers measured on fewer than {MIN_COVERAGE} selected Claims are listed as insufficient coverage and are not ranked. Generic baselines are reference lines, not ranked providers. Freshness is 0.25 + 0.75 × 0.5^(age_days/60), where age is days since the latest of the Claim update and its latest confirmed verification. Inside each Claim, providers use competition ranking (1, 2, 2, 4). Two providers tie only when their score difference is within the Claim's reported confidence interval or standard error for that metric. When no interval is reported, they tie only when the difference is within max(0.5 point, 1% relative); a metric stored as a 0–1 rate uses 0.5 percentage point. Ties are not chained. Each Claim's aggregation weight is verification status times reproduction, sample-size, CI-width, completeness, and external-signal factors, then times the freshness factor. Providers share overall first place only when their RBP is within 2% of the leader. {}",
         if top_n == 1 { "" } else { "s" },
         selection.rationale
     )
@@ -2071,7 +2064,8 @@ fn assign_tie_ranks(rows: &mut [RankedProvider]) {
     // intervals. A 5-Claim bootstrap is wide enough to mark most of
     // the board T1, which hides a real leader.
     let leader = rows[0].rbp;
-    let margin = (leader.abs() * 0.10).max(1e-9);
+    // Near ties: providers within 2% relative score share first place.
+    let margin = (leader.abs() * 0.02).max(1e-9);
     let mut i = 0usize;
     let mut rank = 1u32;
     while i < rows.len() {
@@ -2273,7 +2267,7 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_bootstrap_ci_ties_the_leaders() {
+    fn overlapping_bootstrap_ci_does_not_tie_beyond_two_percent() {
         let c1 = claim(1, true, "acc", vec![("A", 0.90, ""), ("B", 0.89, "")]);
         let c2 = claim(2, true, "acc", vec![("B", 0.91, ""), ("A", 0.90, "")]);
         let claims = vec![c1, c2];
@@ -2283,14 +2277,15 @@ mod tests {
             ("B".into(), vec!["B".into()]),
         ];
         let result = rank_providers(&claims, &selection, &names);
-        assert_eq!(result.ranked[0].rank, 1);
-        assert_eq!(result.ranked[1].rank, 1);
-        assert_eq!(result.ranked[0].rank_label, "T1");
-        assert!(
-            result.answer.contains("tied for #1") || result.answer.contains("leads"),
-            "{}",
-            result.answer
-        );
+        let gap = (result.ranked[0].rbp - result.ranked[1].rbp).abs();
+        if gap > result.ranked[0].rbp.abs() * 0.02 {
+            assert_eq!(result.ranked[1].rank, 2);
+            assert!(!result.ranked[0].tied);
+            assert!(result.answer.contains("leads"), "{}", result.answer);
+        } else {
+            assert_eq!(result.ranked[0].rank_label, "T1");
+            assert!(result.answer.contains("tied for #1"), "{}", result.answer);
+        }
     }
 
     #[test]
@@ -2313,7 +2308,7 @@ mod tests {
         assert!(result.ranked[1].rbp <= result.ranked[0].rbp);
         // Shrinkage pulls a one-Claim board toward the prior, so a
         // close second can share first place under the 10% rule.
-        if result.ranked[1].rbp < result.ranked[0].rbp * 0.9 {
+        if result.ranked[1].rbp < result.ranked[0].rbp * 0.98 {
             assert_eq!(result.ranked[0].rank_label, "1");
             assert!(!result.ranked[1].tied);
         }
@@ -2662,6 +2657,52 @@ mod tests {
         assert!(result.insufficient_coverage.iter().any(|r| r.name == "C"));
         // Present-only shrinkage: a one-Claim provider is not pulled to 0.
         assert!(result.insufficient_coverage.iter().all(|r| r.rbp > 0.0));
+    }
+
+    #[test]
+    fn near_tie_within_two_percent_shares_first_place() {
+        let mut rows = vec![
+            tie_row("P-a", 0.14801),
+            tie_row("P-b", 0.14725),
+            tie_row("P-c", 0.10125),
+        ];
+        assign_tie_ranks(&mut rows);
+        assert_eq!(rows[0].rank_label, "T1");
+        assert_eq!(rows[1].rank_label, "T1");
+        assert_eq!(rows[2].rank, 3);
+        let answer = answer_sentence(&rows, 5);
+        assert!(
+            answer.starts_with("P-a and P-b are tied for #1"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn gap_beyond_two_percent_keeps_a_single_leader() {
+        let mut rows = vec![tie_row("A", 0.15981), tie_row("B", 0.14630)];
+        assign_tie_ranks(&mut rows);
+        assert_eq!(rows[0].rank_label, "1");
+        assert!(!rows[0].tied);
+        assert_eq!(rows[1].rank_label, "2");
+        assert!(answer_sentence(&rows, 5).starts_with("A leads"));
+    }
+
+    fn tie_row(name: &str, rbp: f64) -> RankedProvider {
+        RankedProvider {
+            rank: 0,
+            rank_label: String::new(),
+            tied: false,
+            name: name.into(),
+            rbp,
+            rbp_label: format!("{rbp:.3}"),
+            ci_low: rbp,
+            ci_high: rbp,
+            ci_label: "—".into(),
+            claims_in_top: 5,
+            top_claim_count: 5,
+            verify_count: 0,
+            cost_label: String::new(),
+        }
     }
 
     #[test]

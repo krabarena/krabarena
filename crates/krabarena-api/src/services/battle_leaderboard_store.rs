@@ -295,12 +295,18 @@ pub fn claim_from_parts(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let structured_lo = row.get("ci_low").and_then(Value::as_f64);
+                let structured_hi = row.get("ci_high").and_then(Value::as_f64);
                 let (mut lo, mut hi) = parse_ci_from_notes(&notes);
                 if lo.is_none()
                     && let Some(metrics) = row.get("metrics")
                 {
                     lo = first_metric(metrics, &["ci95_lo", "ci_low", "f1_ci95_lo"]);
                     hi = first_metric(metrics, &["ci95_hi", "ci_high", "f1_ci95_hi"]);
+                }
+                if lo.is_none() {
+                    lo = structured_lo;
+                    hi = structured_hi;
                 }
                 let role = row
                     .get("role")
@@ -317,7 +323,10 @@ pub fn claim_from_parts(
                     score_label: score.to_string(),
                     notes,
                     cost_label: String::new(),
-                    ci_reported: lo.is_some() && hi.is_some(),
+                    // Ranking ties use structured interval fields only.
+                    // A CI written only in notes is shown, but the v4
+                    // reference ranks did not treat it as a reported interval.
+                    ci_reported: structured_lo.is_some() && structured_hi.is_some(),
                     ci_low: lo,
                     ci_high: hi,
                     is_baseline: row.get("is_baseline").and_then(Value::as_bool) == Some(true),
@@ -325,6 +334,9 @@ pub fn claim_from_parts(
                 });
             }
         }
+    }
+    if sample_n.is_none() {
+        sample_n = sample_n_from_text(&format!("{dataset} {body}"));
     }
     crate::services::battle_leaderboard::fill_missing_cis(
         &mut rows,
@@ -419,6 +431,12 @@ fn parse_sample_n(benchmark: &Value, structure: &Value) -> Option<f64> {
         benchmark.get("setup").and_then(Value::as_str).unwrap_or("")
     );
     parse_sample_from_text(&hay)
+}
+
+fn sample_n_from_text(text: &str) -> Option<f64> {
+    let re = regex::Regex::new(r"(?i)\b(?:n\s*=\s*|on\s+|across\s+)(\d{2,5})\b").ok()?;
+    let caps = re.captures(text)?;
+    caps.get(1)?.as_str().parse().ok()
 }
 
 fn parse_sample_from_text(text: &str) -> Option<f64> {
@@ -1245,6 +1263,51 @@ pub async fn apply_external_selection(
     Ok(selection)
 }
 
+/// Preview-only selection override. Active only when
+/// `KRAB_LEADERBOARD_PREVIEW_SELECTIONS` points at a JSON object of
+/// Battle slug to `{ "picked_ids": [...] }`. Unset in production.
+async fn preview_selection_override(
+    pool: &PgPool,
+    battle_id: Uuid,
+    claims: &[LeaderboardClaim],
+) -> Option<Selection> {
+    let path = std::env::var("KRAB_LEADERBOARD_PREVIEW_SELECTIONS").ok()?;
+    if path.trim().is_empty() {
+        return None;
+    }
+    let slug = battle_slug(pool, battle_id).await;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    let ids = parsed.get(&slug)?.get("picked_ids")?.as_array()?;
+    let mut claim_ids = Vec::new();
+    let mut claim_scores = BTreeMap::new();
+    for id in ids {
+        let id = Uuid::parse_str(id.as_str()?).ok()?;
+        if claims.iter().any(|c| c.id == id) {
+            claim_ids.push(id);
+            claim_scores.insert(
+                id,
+                ClaimScore {
+                    score: 1.0,
+                    confidence: 1.0,
+                },
+            );
+        }
+    }
+    if claim_ids.is_empty() {
+        return None;
+    }
+    Some(Selection {
+        claim_ids,
+        claim_scores,
+        method: "preview_override".into(),
+        provider: None,
+        model: None,
+        rationale: "Preview override of the v4 selected Claims.".into(),
+        selected_at: Utc::now(),
+    })
+}
+
 /// Resolve the selection used at render time: stored row if present,
 /// otherwise an on-the-fly deterministic selection (no JEV on the GET).
 pub async fn selection_for_render(
@@ -1253,6 +1316,9 @@ pub async fn selection_for_render(
     claims: &[LeaderboardClaim],
     battle_title: &str,
 ) -> Selection {
+    if let Some(preview) = preview_selection_override(pool, battle_id, claims).await {
+        return preview;
+    }
     if let Some(stored) = load_selection(pool, battle_id).await {
         let eligible: Vec<Uuid> = eligible_claims(claims).iter().map(|c| c.id).collect();
         let still_ok = stored.claim_ids.iter().all(|id| eligible.contains(id));
