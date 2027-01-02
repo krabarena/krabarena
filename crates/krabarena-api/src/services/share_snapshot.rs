@@ -152,9 +152,7 @@ pub async fn claim_snapshot(
         .as_ref()
         .map(|b| b.metric.clone())
         .unwrap_or_default();
-    let sample_label = sample_phrase(&view)
-        .map(|s| format!("n = {s}"))
-        .unwrap_or_default();
+    let sample_label = claim_sample_label(&view, claim.claim_structure.as_ref());
     let path = claim.slug.clone().unwrap_or_else(|| claim.id.to_string());
     let mut rows: Vec<ShareRow> = view
         .leaderboard
@@ -184,7 +182,7 @@ pub async fn claim_snapshot(
         })
         .collect();
     rows.sort_by_key(|r| r.rank);
-    let question_src = if battle_title.trim().is_empty() {
+    let question = if battle_title.trim().is_empty() {
         view.claim_title.clone()
     } else {
         battle_title
@@ -192,7 +190,7 @@ pub async fn claim_snapshot(
     let mut snapshot = ShareSnapshot {
         kind: ShareKind::Claim,
         title: view.claim_title,
-        question: plain_question(ShareKind::Claim, &question_src, &metric_name),
+        question,
         verdict,
         canonical_url: format!("{}/claims/{}", public_base_url.trim_end_matches('/'), path),
         sample_label,
@@ -514,6 +512,32 @@ fn short_benchmark(name: &str) -> String {
         out.push('…');
         out
     }
+}
+
+fn claim_sample_label(
+    view: &crate::web::pages::ClaimCardView,
+    structure: Option<&serde_json::Value>,
+) -> String {
+    let mut hay = String::new();
+    if let Some(b) = view.benchmark.as_ref() {
+        hay.push_str(&b.dataset);
+        hay.push(' ');
+        hay.push_str(&b.name);
+    }
+    if let Some(structure) = structure {
+        if let Some(dataset) = structure
+            .pointer("/benchmark/dataset")
+            .and_then(|v| v.as_str())
+        {
+            hay.push(' ');
+            hay.push_str(dataset);
+        }
+    }
+    for row in &view.leaderboard {
+        hay.push(' ');
+        hay.push_str(&row.notes);
+    }
+    crate::services::share_kit::sample_label_from_text(&hay).unwrap_or_default()
 }
 
 /// Resolve a provider logo without hotlinking at paint time.

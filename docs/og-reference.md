@@ -9,6 +9,16 @@ wordmark, a plain-question title, a one-line takeaway, a metric label
 with direction, provider favicons, and a footer with `n`, the date,
 the method in small type, and `krabarena.com`.
 
+Every chart axis carries 3–5 round tick labels with units and a
+plain title such as `Pages fetched (%)` or `Cost per 1,000 pages ($)`.
+The domain fits the plotted values, with padding, and does not start
+at zero when the differences would otherwise disappear. A bar axis
+that starts above zero says so. Values that span more than about 10×
+use a log scale. One outlier may leave the plot when it would squash
+the rest and is not the leader or a best-value point; the card still
+names it, with an edge marker and a footer line
+`1 provider off-chart: …`.
+
 Counts below are from 913 public Claims on 2027-01-02, classified
 with the same rules the renderer uses.
 
@@ -43,8 +53,9 @@ Example: [`plain-http-and-browserbase-raw-hit-30-30-on-non-html-dev-urls-keenabl
 ## Quality vs cost
 
 Purpose: show the tradeoff when the Claim records both a quality
-score and a cost. X is cost, on a log scale when the spread is wider
-than 10×. Y is the quality metric, with CI whiskers where available.
+score and a cost. X is `Cost per 1,000 pages ($)`, on a log scale
+when the spread is wider than 10×. Y is the quality metric, with CI
+whiskers where available.
 Points that no other provider beats on both quality and cost sit on
 the Pareto frontier and are labeled `best value`.
 
@@ -56,8 +67,10 @@ Example: [`four-fetch-apis-including-keenable-lead-a-trace-rerun-at-91-93-access
 
 Purpose: latency, memory, bytes, and other metrics where a smaller
 number wins. The label says `faster is better` or `lower is better`.
-A longer bar means a better (smaller) result. When a p95 value is
-present, a gold tick marks it on the same scale as the p50 bar.
+Bar length follows the value, so a shorter bar is the faster result,
+and the best row is highlighted. The axis carries round ticks with
+units. When a p95 value is present, a gold tick marks it and the
+legend says `| p95`.
 
 Example: [`exa-3-1-rerun-lite-measures-183-ms-p50-not-the-reported-134-web-iq-and-keenable`](https://krabarena.com/claims/exa-3-1-rerun-lite-measures-183-ms-p50-not-the-reported-134-web-iq-and-keenable)
 

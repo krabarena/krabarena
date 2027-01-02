@@ -177,7 +177,7 @@ pub fn attach_claim_metrics(snapshot: &mut ShareSnapshot, structure: &serde_json
                 })
                 .filter_map(|(k, v)| {
                     let n = v.as_f64()?;
-                    Some((human_metric_key(k), n, format_extra(n, k)))
+                    Some((k.clone(), n, format_extra(n, k)))
                 })
                 .collect();
             extras.sort_by(|a, b| a.0.cmp(&b.0));
@@ -186,10 +186,6 @@ pub fn attach_claim_metrics(snapshot: &mut ShareSnapshot, structure: &serde_json
         }
     }
     snapshot.card_kind = classify_claim_card(snapshot);
-}
-
-fn human_metric_key(key: &str) -> String {
-    key.replace('_', " ")
 }
 
 fn format_cost(value: f64, key: &str) -> String {
@@ -675,9 +671,14 @@ pub fn human_metric_label(metric_name: &str, sample_label: &str) -> String {
         }
     } else if !metric_name.trim().is_empty() {
         let short = metric_name.split('(').next().unwrap_or(metric_name).trim();
+        let short = if short.contains('_') {
+            crate::web::frontier_chart::humanize_metric_key(short)
+        } else {
+            short.to_string()
+        };
         match n {
             Some(n) => format!("{short} · n = {n}"),
-            None => short.to_string(),
+            None => short,
         }
     } else {
         sample_label.to_string()
@@ -685,11 +686,171 @@ pub fn human_metric_label(metric_name: &str, sample_label: &str) -> String {
 }
 
 /// Small method note, or empty when the metric name has no parenthetical.
+/// Internal ids such as `x-krabarena-latency-ms` are dropped.
 pub fn method_note(metric_name: &str) -> String {
-    metric_name
+    let note = metric_name
         .split_once('(')
         .map(|(_, rest)| rest.trim_end_matches(')').trim().to_string())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if note.contains("x-") || (note.contains('_') && !note.contains(' ')) {
+        String::new()
+    } else {
+        note
+    }
+}
+
+/// Card label for a provider. Drops parenthetical flags and keeps the version.
+pub fn display_provider_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for c in name.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let cleaned = out
+        .split_whitespace()
+        .filter(|w| !w.contains('='))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        name.trim().to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Short labels for a set of providers. Colliding names keep a short
+/// distinguisher from the original parenthetical or flag.
+pub fn display_provider_names(names: &[String]) -> Vec<String> {
+    let short: Vec<String> = names.iter().map(|n| display_provider_name(n)).collect();
+    short
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let clash = short
+                .iter()
+                .enumerate()
+                .any(|(j, other)| j != i && other == label);
+            if !clash {
+                return label.clone();
+            }
+            let hint = variant_hint(&names[i]);
+            if hint.is_empty() {
+                label.clone()
+            } else {
+                format!("{label} · {hint}")
+            }
+        })
+        .collect()
+}
+
+fn variant_hint(name: &str) -> String {
+    let Some(start) = name.find('(') else {
+        return String::new();
+    };
+    let inner = name[start + 1..].trim_end_matches(')').trim();
+    let lower = inner.to_ascii_lowercase();
+    if lower.contains("never") || lower.contains("browser never") {
+        return "no br.".into();
+    }
+    if lower.contains("chrome") {
+        return "Chrome".into();
+    }
+    inner
+        .split([',', '='])
+        .map(str::trim)
+        .find(|part| !part.is_empty() && !part.contains('_'))
+        .unwrap_or("")
+        .chars()
+        .take(16)
+        .collect()
+}
+
+/// Sample size plus unit from dataset or notes (`450 URLs`, `80 questions`).
+pub fn sample_label_from_text(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    const UNITS: &[(&str, &str)] = &[
+        ("urls", "URLs"),
+        ("url", "URLs"),
+        ("queries", "queries"),
+        ("query", "queries"),
+        ("pages", "pages"),
+        ("page", "pages"),
+        ("questions", "questions"),
+        ("question", "questions"),
+        ("changes", "changes"),
+        ("tasks", "tasks"),
+        ("task", "tasks"),
+        ("trials", "trials"),
+        ("trial", "trials"),
+        ("chores", "chores"),
+        ("items", "items"),
+        ("runs", "runs"),
+    ];
+    let mut best: Option<(u64, String)> = None;
+    for (unit, pretty) in UNITS {
+        let mut search_from = 0;
+        while let Some(rel) = lower[search_from..].find(unit) {
+            let idx = search_from + rel;
+            let after_ok = lower[idx + unit.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphabetic());
+            let before_ok = idx == 0
+                || !lower[..idx]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphabetic());
+            if after_ok
+                && before_ok
+                && let Some(n) = number_before(&lower, idx)
+                && best.as_ref().is_none_or(|(prev, _)| n > *prev)
+            {
+                best = Some((n, format!("n = {n} {pretty}")));
+            }
+            search_from = idx + unit.len();
+        }
+    }
+    if let Some((_, label)) = best {
+        return Some(label);
+    }
+    if let Some(idx) = lower.find("n=") {
+        let digits: String = lower[idx + 2..]
+            .chars()
+            .skip_while(|c| c.is_whitespace())
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if !digits.is_empty() {
+            return Some(format!("n = {digits}"));
+        }
+    }
+    None
+}
+
+fn number_before(lower: &str, unit_idx: usize) -> Option<u64> {
+    let before = &lower[..unit_idx];
+    let mut gap = 0;
+    let mut digits = String::new();
+    for c in before.chars().rev() {
+        if c.is_ascii_digit() || c == ',' {
+            digits.push(c);
+        } else if !digits.is_empty() {
+            break;
+        } else if c.is_whitespace() || c == '-' || c.is_ascii_alphabetic() {
+            gap += 1;
+            if gap > 32 {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    let n = digits.chars().rev().collect::<String>().replace(',', "");
+    n.parse().ok()
 }
 
 /// Honest one-line verdict: never names a sole winner when CIs overlap.
@@ -791,30 +952,165 @@ pub fn compare_question(left: &str, right: &str, battle_title: &str, metric_name
     }
 }
 
-/// Tick values for a labeled axis: min, max, and up to two interior marks.
+/// Tick values for a labeled axis: 3–5 round marks inside the domain.
 pub fn axis_ticks(min: f64, max: f64) -> Vec<f64> {
     if !(min.is_finite() && max.is_finite()) || max <= min {
         return vec![0.0, 1.0];
     }
     let span = max - min;
-    let raw = span / 3.0;
-    let mag = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0]
+    let raw = span / 4.0;
+    let mag = 10f64.powf(raw.max(1e-9).log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
         .into_iter()
         .map(|m| m * mag)
-        .find(|s| *s >= raw * 0.8)
+        .find(|s| *s >= raw * 0.75)
         .unwrap_or(mag * 10.0);
-    let mut ticks = vec![min];
+    let mut ticks = Vec::new();
     let mut v = (min / step).ceil() * step;
-    if (v - min).abs() < step * 0.15 {
+    if v < min - 1e-9 {
         v += step;
     }
-    while v < max - step * 0.15 && ticks.len() < 3 {
-        ticks.push(v);
+    while v <= max + step * 0.01 && ticks.len() < 5 {
+        if v >= min - 1e-9 {
+            ticks.push((v * 1000.0).round() / 1000.0);
+        }
         v += step;
     }
-    ticks.push(max);
+    if ticks.len() < 3 {
+        ticks = vec![min, (min + max) / 2.0, max];
+    }
     ticks
+}
+
+/// Round ticks for a log axis, 3–5 marks when the span allows it.
+pub fn log_axis_ticks(min: f64, max: f64) -> Vec<f64> {
+    let min = min.max(1e-9);
+    let max = max.max(min * 1.01);
+    let mut ticks = Vec::new();
+    let mut mag = 10f64.powf(min.log10().floor());
+    while mag <= max * 1.001 && ticks.len() < 8 {
+        for mult in [1.0, 2.0, 5.0] {
+            let v = mag * mult;
+            if v >= min * 0.98 && v <= max * 1.02 {
+                ticks.push(v);
+            }
+        }
+        mag *= 10.0;
+    }
+    if ticks.len() > 5 {
+        ticks = ticks
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| i % 2 == 0)
+            .map(|(_, v)| v)
+            .take(5)
+            .collect();
+    }
+    if ticks.len() < 3 {
+        let mid = (min * max).sqrt();
+        ticks = vec![min, mid, max];
+    }
+    ticks
+}
+
+/// True when positive values span more than about 10×.
+pub fn span_needs_log(values: &[f64]) -> bool {
+    let mut lo = f64::INFINITY;
+    let mut hi = 0.0f64;
+    for v in values {
+        if *v > 0.0 {
+            lo = lo.min(*v);
+            hi = hi.max(*v);
+        }
+    }
+    lo.is_finite() && hi / lo > 10.0
+}
+
+/// One value that sits far past the rest. Protected indexes (leader,
+/// best-value) are never chosen.
+pub fn offchart_outlier(values: &[(usize, f64)], protected: &[usize]) -> Option<usize> {
+    if values.len() < 4 {
+        return None;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let hi = sorted[sorted.len() - 1];
+    let second_hi = sorted[sorted.len() - 2];
+    let lo = sorted[0];
+    let second_lo = sorted[1];
+    let high_outlier = second_hi.1 > 0.0 && hi.1 / second_hi.1 >= 3.0;
+    let low_outlier = lo.1 > 0.0 && second_lo.1 / lo.1 >= 3.0;
+    let pick = if high_outlier {
+        hi.0
+    } else if low_outlier {
+        lo.0
+    } else {
+        return None;
+    };
+    if protected.contains(&pick) {
+        None
+    } else {
+        Some(pick)
+    }
+}
+
+/// Plain axis title with unit, using the owner's wording when it fits.
+pub fn plain_axis_title(metric_name: &str, unit: &str) -> String {
+    let metric = metric_name.to_ascii_lowercase();
+    let unit_l = unit.to_ascii_lowercase();
+    if metric.contains("cost") || unit_l.contains('$') || metric.contains("usd") {
+        if metric.contains("1k") || metric.contains("1000") || metric.contains("1,000") {
+            "Cost per 1,000 pages ($)".into()
+        } else {
+            "Cost ($)".into()
+        }
+    } else if metric.contains("latency") || unit_l == "ms" {
+        "Latency (ms)".into()
+    } else if unit_l.contains('%')
+        || metric.contains("pct")
+        || metric.contains("rate")
+        || metric.contains("access")
+    {
+        if metric.contains("access") || metric.contains("fetch") || metric.contains("page") {
+            "Pages fetched (%)".into()
+        } else {
+            format!(
+                "{} (%)",
+                crate::web::frontier_chart::humanize_metric_key(metric_name)
+            )
+        }
+    } else if !unit.trim().is_empty() {
+        cap_axis_title(&format!(
+            "{} ({})",
+            crate::web::frontier_chart::humanize_metric_key(metric_name),
+            unit.trim()
+        ))
+    } else {
+        cap_axis_title(&crate::web::frontier_chart::humanize_metric_key(
+            metric_name,
+        ))
+    }
+}
+
+fn cap_axis_title(title: &str) -> String {
+    if title.chars().count() > 42 {
+        title.chars().take(41).collect::<String>() + "…"
+    } else {
+        title.to_string()
+    }
+}
+
+/// Note drawn beside a bar axis that does not start at zero.
+pub fn axis_origin_note(min: f64, unit: &str) -> Option<String> {
+    if min <= 0.05 {
+        None
+    } else if unit.contains('%') {
+        Some(format!("axis starts at {min:.0}%"))
+    } else if unit.is_empty() {
+        Some(format!("axis starts at {min:.0}"))
+    } else {
+        Some(format!("axis starts at {min:.0} {unit}"))
+    }
 }
 
 /// Horizontal bar width in 0..=100 for a top-5 chart.
@@ -1024,9 +1320,8 @@ mod tests {
         assert!(lo > 70.0, "axis started too low: {lo}");
         assert!(hi <= 100.0 && hi > 95.0);
         let ticks = axis_ticks(lo, hi);
-        assert_eq!(ticks.first().copied(), Some(lo));
-        assert_eq!(ticks.last().copied(), Some(hi));
-        assert!(ticks.len() >= 2 && ticks.len() <= 4);
+        assert!(ticks.len() >= 3 && ticks.len() <= 5, "ticks={ticks:?}");
+        assert!(ticks.iter().all(|t| *t >= lo - 1e-6 && *t <= hi + 1e-6));
     }
 
     #[test]
@@ -1061,6 +1356,52 @@ mod tests {
         snap.rows[2].metric_value = Some(90.0);
         snap.rows[0].metric_value = Some(90.0);
         assert_eq!(classify_claim_card(&snap), ClaimCardKind::Tied);
+    }
+
+    #[test]
+    fn axis_helpers_use_round_ticks_and_keep_protected_points() {
+        let ticks = axis_ticks(42.0, 100.0);
+        assert!(ticks.len() >= 3 && ticks.len() <= 5);
+        assert!(span_needs_log(&[1.0, 12.0]));
+        assert!(!span_needs_log(&[1.0, 2.0]));
+        let values = [(0, 90.0), (1, 88.0), (2, 87.0), (3, 10.0)];
+        assert_eq!(offchart_outlier(&values, &[0]), Some(3));
+        assert_eq!(offchart_outlier(&values, &[3]), None);
+        assert_eq!(
+            plain_axis_title("page_access_pct", "%"),
+            "Pages fetched (%)"
+        );
+        assert_eq!(
+            plain_axis_title("cost_usd_per_1000", "$"),
+            "Cost per 1,000 pages ($)"
+        );
+    }
+
+    #[test]
+    fn display_name_drops_flags_and_keeps_version() {
+        assert_eq!(
+            display_provider_name("Firecrawl Local 0.1.1 (FIRECRAWL_CLOUD=off, Chrome)"),
+            "Firecrawl Local 0.1.1"
+        );
+        assert_eq!(method_note("p50 latency (x-krabarena-latency-ms)"), "");
+        assert_eq!(
+            sample_label_from_text("TRACE rerun on 450 URLs"),
+            Some("n = 450 URLs".into())
+        );
+        assert_eq!(
+            sample_label_from_text("30 public non-HTML developer URLs pinned"),
+            Some("n = 30 URLs".into())
+        );
+        assert_eq!(
+            sample_label_from_text("200 deterministic queries"),
+            Some("n = 200 queries".into())
+        );
+        let names = display_provider_names(&[
+            "Firecrawl Local 0.1.1 (FIRECRAWL_CLOUD=off, Chrome)".into(),
+            "Firecrawl Local 0.1.1 (FIRECRAWL_CLOUD=off, --browser never)".into(),
+        ]);
+        assert_eq!(names[0], "Firecrawl Local 0.1.1 · Chrome");
+        assert_eq!(names[1], "Firecrawl Local 0.1.1 · no br.");
     }
 
     #[test]

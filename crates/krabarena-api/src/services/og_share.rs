@@ -105,12 +105,8 @@ pub fn render_share_png_with_logos(
         },
     );
 
-    let headline = if snapshot.question.trim().is_empty() {
-        snapshot.title.as_str()
-    } else {
-        snapshot.question.as_str()
-    };
-    let lines = wrap_text(font_black(), 32.0, headline, 1100.0, 2);
+    let headline = claim_headline(snapshot);
+    let lines = wrap_text(font_black(), 32.0, &headline, 1100.0, 2);
     let mut y = 96.0;
     for line in &lines {
         draw_text(&mut pixmap, font_black(), 32.0, 48.0, y, INK, line);
@@ -135,7 +131,23 @@ pub fn render_share_png_with_logos(
         );
         y += 22.0;
     }
-    let (axis_min, axis_max) = chart_axis(snapshot);
+    let rate_pairs: Vec<(usize, f64)> = snapshot
+        .rows
+        .iter()
+        .take(5)
+        .enumerate()
+        .filter_map(|(i, r)| Some((i, r.metric_value?)))
+        .collect();
+    let rate_outlier = crate::services::share_kit::offchart_outlier(&rate_pairs, &[0]);
+    let mut axis_snapshot = snapshot.clone();
+    if let Some(idx) = rate_outlier
+        && let Some(row) = axis_snapshot.rows.get_mut(idx)
+    {
+        row.metric_value = None;
+        row.ci_low = None;
+        row.ci_high = None;
+    }
+    let (axis_min, axis_max) = chart_axis(&axis_snapshot);
     let shown = snapshot.rows.len().min(5);
     let axis_band = 28.0;
     let chart_floor = 560.0;
@@ -201,7 +213,10 @@ pub fn render_share_png_with_logos(
             );
         }
 
-        let name = truncate_to_width(font_medium(), 20.0, &row.name, 250.0);
+        let names: Vec<String> = snapshot.rows.iter().map(|r| r.name.clone()).collect();
+        let labels = crate::services::share_kit::display_provider_names(&names);
+        let shown = labels.get(i).cloned().unwrap_or_else(|| row.name.clone());
+        let name = truncate_to_width(font_medium(), 20.0, &shown, 250.0);
         draw_text(
             &mut pixmap,
             font_medium(),
@@ -214,7 +229,17 @@ pub fn render_share_png_with_logos(
 
         let bar_y = row_y + (row_h - 20.0) / 2.0;
         fill_round_rect(&mut pixmap, bar_x, bar_y, bar_w, 20.0, BAR_TRACK);
-        if let Some(value) = row.metric_value {
+        if rate_outlier == Some(i) {
+            draw_text(
+                &mut pixmap,
+                font_bold(),
+                14.0,
+                bar_x,
+                bar_y + 16.0,
+                GOLD,
+                &format!("→ {}", row.metric_label),
+            );
+        } else if let Some(value) = row.metric_value {
             let pct = axis_frac(value, axis_min, axis_max);
             fill_round_rect(&mut pixmap, bar_x, bar_y, (bar_w * pct).max(6.0), 20.0, BAR);
             if let (Some(lo), Some(hi)) = (row.ci_low, row.ci_high) {
@@ -262,10 +287,31 @@ pub fn render_share_png_with_logos(
         let unit = if snapshot.rows.iter().any(|r| r.metric_label.contains('%')) {
             "%"
         } else {
-            ""
+            snapshot.metric_unit.as_str()
         };
         let axis_y = chart_top + block_h + 18.0;
         fill_round_rect(&mut pixmap, bar_x, axis_y - 12.0, bar_w, 1.0, BAR_TRACK);
+        let title = crate::services::share_kit::plain_axis_title(&snapshot.metric_name, unit);
+        draw_text(
+            &mut pixmap,
+            font_regular(),
+            13.0,
+            bar_x,
+            axis_y + 18.0,
+            MUTED,
+            &title,
+        );
+        if let Some(note) = crate::services::share_kit::axis_origin_note(axis_min, unit) {
+            draw_text(
+                &mut pixmap,
+                font_regular(),
+                13.0,
+                bar_x + 280.0,
+                axis_y + 18.0,
+                MUTED,
+                &note,
+            );
+        }
         for tick in &ticks {
             let label = format!("{}{}", format_axis(*tick), unit);
             let x = bar_x + bar_w * axis_frac(*tick, axis_min, axis_max);
@@ -294,6 +340,9 @@ pub fn render_share_png_with_logos(
     let method = method_note(&snapshot.metric_name);
     if !method.is_empty() {
         footer_left = format!("{footer_left}  ·  {method}");
+    }
+    if let Some(note) = rate_offchart_note(snapshot) {
+        footer_left = format!("{footer_left}  ·  {note}");
     }
     let footer_left = truncate_to_width(font_regular(), 15.0, &footer_left, 920.0);
     draw_text(
@@ -495,6 +544,38 @@ fn draw_pair_bar(pixmap: &mut Pixmap, x: f32, y: f32, frac: f32, label: &str, wi
         color,
         &value,
     );
+}
+
+fn rate_offchart_note(snapshot: &ShareSnapshot) -> Option<String> {
+    let pairs: Vec<(usize, f64)> = snapshot
+        .rows
+        .iter()
+        .take(5)
+        .enumerate()
+        .filter_map(|(i, r)| Some((i, r.metric_value?)))
+        .collect();
+    let idx = crate::services::share_kit::offchart_outlier(&pairs, &[0])?;
+    let row = snapshot.rows.get(idx)?;
+    Some(format!(
+        "1 provider off-chart: {} → {}",
+        crate::services::share_kit::display_provider_name(&row.name),
+        row.metric_label
+    ))
+}
+
+fn claim_headline(snapshot: &ShareSnapshot) -> String {
+    let question = snapshot.question.trim();
+    if question.is_empty() {
+        return snapshot.title.clone();
+    }
+    let lines = wrap_text(font_black(), 32.0, question, 1100.0, 3);
+    if lines.len() <= 2 && snapshot.kind == crate::services::share_kit::ShareKind::Claim {
+        question.to_string()
+    } else if snapshot.kind == crate::services::share_kit::ShareKind::Claim {
+        snapshot.title.clone()
+    } else {
+        question.to_string()
+    }
 }
 
 fn axis_frac(value: f64, min: f64, max: f64) -> f32 {
@@ -731,5 +812,19 @@ mod tests {
         let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
         let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
         assert_eq!((w, h), (OG_WIDTH, OG_HEIGHT));
+    }
+
+    #[test]
+    fn quality_cost_card_renders_without_panicking() {
+        let mut snapshot = snap();
+        snapshot.kind = ShareKind::Claim;
+        snapshot.card_kind = crate::services::share_kit::ClaimCardKind::QualityCost;
+        let costs = [1.07, 1.08, 1.09, 1.12, 1.99];
+        for (row, cost) in snapshot.rows.iter_mut().zip(costs) {
+            row.cost = Some(cost);
+            row.cost_label = format!("${cost:.2}/1k");
+        }
+        let bytes = render_share_png(&snapshot).expect("render");
+        assert!(bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47]));
     }
 }
