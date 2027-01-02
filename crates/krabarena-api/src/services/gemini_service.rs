@@ -276,6 +276,19 @@ impl GeminiClient {
         &self.model
     }
 
+    /// Clone this client with a different model name. Used by the
+    /// KrabReviewer when `REVIEW_LLM_MODEL` overrides the app-wide
+    /// `GEMINI_MODEL` for claim reviews only.
+    pub fn with_model(&self, model: impl Into<String>) -> Self {
+        let mut cloned = self.clone();
+        let model = model.into();
+        let trimmed = model.trim();
+        if !trimmed.is_empty() {
+            cloned.model = trimmed.to_string();
+        }
+        cloned
+    }
+
     /// Expose the underlying HTTP client so `agentic_reviewer` can reuse
     /// the pool + REQUEST_TIMEOUT instead of standing up its own.
     pub fn http_client(&self) -> &Client {

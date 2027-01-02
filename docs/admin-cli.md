@@ -27,6 +27,17 @@ The stored token must carry the platform `admin` role; admin commands
 are hidden and rejected otherwise. Never paste bearer tokens into an
 assistant prompt, chat response, logs, or bug report.
 
+## Reviewer shadow runs
+
+```sh
+# Live Gemini verdict next to the log-only shadow model.
+curl -sS -H "Authorization: Bearer $KRAB_ADMIN_TOKEN" \
+  "https://krabarena.com/v1/admin/review-shadow?limit=50"
+```
+
+Shadow rows never change the published Claim review. `error` is set
+when the shadow loop timed out, hit its token/cost cap, or failed.
+
 ## External benchmark signals
 
 ```sh

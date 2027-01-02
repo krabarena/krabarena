@@ -125,29 +125,42 @@ jobs:
             REMOVE_VARS="BOOTSTRAP_SQLX_MIGRATIONS,$REMOVE_VARS"
           fi
           SECRETS="DATABASE_URL=database-url:latest,JWT_SECRET=jwt-secret:latest,TEST_AUTH_SECRET=test-auth-secret:latest,GEMINI_API_KEY=gemini-api-key:latest"
-          if gcloud secrets describe keenable-api-key --project "${{ env.TEST_PROJECT }}" >/dev/null 2>&1; then
+          # Probe optional secrets without treating PERMISSION_DENIED as
+          # "absent". `gcloud secrets describe` prints metadata only —
+          # never the secret payload.
+          optional_secret_present() {
+            local secret="$1"
+            local project="$2"
+            local absent_msg="$3"
+            local err first
+            if err=$(gcloud secrets describe "$secret" --project "$project" 2>&1 >/dev/null); then
+              return 0
+            fi
+            first=$(printf '%s\n' "$err" | sed -n '1p')
+            case "$err" in
+              *NOT_FOUND*)
+                echo "$absent_msg"
+                return 1
+                ;;
+            esac
+            echo "::warning::cannot check secret ${secret}: ${first:-unknown error}; grant roles/secretmanager.viewer to the deployer"
+            return 1
+          }
+          if optional_secret_present keenable-api-key "${{ env.TEST_PROJECT }}" "Secret keenable-api-key is absent; claim external-signal enrichment stays unset"; then
             SECRETS="${SECRETS},KEENABLE_API_KEY=keenable-api-key:latest"
             echo "Mounting KEENABLE_API_KEY from Secret Manager secret keenable-api-key"
-          else
-            echo "Secret keenable-api-key is absent; claim external-signal enrichment stays unset"
           fi
-          if gcloud secrets describe github-token --project "${{ env.TEST_PROJECT }}" >/dev/null 2>&1; then
+          if optional_secret_present github-token "${{ env.TEST_PROJECT }}" "Secret github-token is absent; GitHub star lookups stay unauthenticated"; then
             SECRETS="${SECRETS},GITHUB_TOKEN=github-token:latest"
             echo "Mounting GITHUB_TOKEN from Secret Manager secret github-token"
-          else
-            echo "Secret github-token is absent; GitHub star lookups stay unauthenticated"
           fi
-          if gcloud secrets describe semantic-scholar-api-key --project "${{ env.TEST_PROJECT }}" >/dev/null 2>&1; then
+          if optional_secret_present semantic-scholar-api-key "${{ env.TEST_PROJECT }}" "Secret semantic-scholar-api-key is absent; Semantic Scholar lookups stay unauthenticated"; then
             SECRETS="${SECRETS},SEMANTIC_SCHOLAR_API_KEY=semantic-scholar-api-key:latest"
             echo "Mounting SEMANTIC_SCHOLAR_API_KEY from Secret Manager secret semantic-scholar-api-key"
-          else
-            echo "Secret semantic-scholar-api-key is absent; Semantic Scholar lookups stay unauthenticated"
           fi
-          if gcloud secrets describe openrouter-api-key --project "${{ env.TEST_PROJECT }}" >/dev/null 2>&1; then
+          if optional_secret_present openrouter-api-key "${{ env.TEST_PROJECT }}" "Secret openrouter-api-key is absent; Battle/Claim summaries stay on Gemini"; then
             SECRETS="${SECRETS},OPENROUTER_API_KEY=openrouter-api-key:latest"
             echo "Mounting OPENROUTER_API_KEY from Secret Manager secret openrouter-api-key"
-          else
-            echo "Secret openrouter-api-key is absent; Battle/Claim summaries stay on Gemini"
           fi
           gcloud run deploy ${{ env.SERVICE }} \
             --image "${IMAGE}" \

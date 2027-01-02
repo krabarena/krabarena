@@ -50,6 +50,10 @@ use crate::services::review_tools::{FileMap, ToolError};
 pub struct AgenticReviewResult {
     pub outcome: ReviewOutcome,
     pub usage: Usage,
+    /// Number of non-terminal tool dispatches (list_files / read_file /
+    /// grep) across both stages. Shadow comparison records this;
+    /// the live persist path ignores it.
+    pub tool_calls: u32,
 }
 
 const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -126,33 +130,35 @@ pub struct AgenticReviewInputs<'a> {
 /// skipped.
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // verdict_hint is used by parse_stage1_outcome (early_outcome path) and read in tests
-struct Stage1Result {
+pub(crate) struct Stage1Result {
     /// Provisional verdict the model emitted in stage 1. The
     /// orchestrator only honors it (skipping stage 2) when it's
     /// `block` — for any other verdict stage 2 still runs and gets
     /// the final word. This keeps stage 1 conservative.
-    verdict_hint: String,
+    pub(crate) verdict_hint: String,
     /// Stage 1's narrative summary — passed into stage 2's prompt as
     /// context, and used as the fallback summary if stage 2 doesn't
     /// produce its own.
-    summary: String,
+    pub(crate) summary: String,
     /// Keywords / patterns the model wants to grep for in stage 2.
     /// Each is a short string the model thinks should appear in the
     /// source artifacts if the claim's methodology is honest.
-    keywords: Vec<String>,
+    pub(crate) keywords: Vec<String>,
     /// Stage-1 suggestions (typically about claim structure or the
     /// narrative itself — engagement, missing sections, etc.).
     /// Merged with stage-2 suggestions in the final outcome.
-    suggestions: Vec<crate::models::review::Suggestion>,
+    pub(crate) suggestions: Vec<crate::models::review::Suggestion>,
     /// Stage-1 moderation flags (e.g. if structure.json is missing).
-    moderation_flags: Vec<crate::models::review::ModerationFlag>,
+    pub(crate) moderation_flags: Vec<crate::models::review::ModerationFlag>,
     /// Set when the model wants stage 2 skipped — e.g. it produced a
     /// `block` verdict on the narrative, or the narrative itself
     /// already answers the verification question. The orchestrator
     /// returns this directly.
-    early_outcome: Option<ReviewOutcome>,
+    pub(crate) early_outcome: Option<ReviewOutcome>,
     /// Summed Gemini token usage across all turns in stage 1.
-    usage: Usage,
+    pub(crate) usage: Usage,
+    /// Non-terminal tool dispatches in this stage.
+    pub(crate) tool_calls: u32,
 }
 
 /// Run the **two-stage** agentic review loop and return the final
@@ -222,6 +228,7 @@ pub async fn run_agentic_review(
         return Ok(AgenticReviewResult {
             outcome,
             usage: stage1.usage,
+            tool_calls: stage1.tool_calls,
         });
     }
 
@@ -233,11 +240,15 @@ pub async fn run_agentic_review(
         max_total_bytes: 5 * 1024,
         max_wall_clock: budget.max_wall_clock,
     };
-    let (outcome, stage2_usage) =
+    let (outcome, stage2_usage, stage2_tools) =
         run_stage2(gemini, &inputs, rubric, stage2_budget, trace_id, &stage1).await?;
     let mut usage = stage1.usage;
     usage.merge(stage2_usage);
-    Ok(AgenticReviewResult { outcome, usage })
+    Ok(AgenticReviewResult {
+        outcome,
+        usage,
+        tool_calls: stage1.tool_calls.saturating_add(stage2_tools),
+    })
 }
 
 /// Stage 1: narrative read with a tight budget. Tools available:
@@ -268,6 +279,7 @@ async fn run_stage1(
     let started = Instant::now();
     let mut bytes_used = 0usize;
     let mut total_usage = Usage::default();
+    let mut tool_calls = 0u32;
 
     tracing::info!(
         trace_id = %trace_id,
@@ -333,6 +345,7 @@ async fn run_stage1(
                 started.elapsed(),
             );
             parsed.usage = total_usage;
+            parsed.tool_calls = tool_calls;
             return Ok(parsed);
         }
 
@@ -353,6 +366,7 @@ async fn run_stage1(
 
         let (response_json, response_bytes) = dispatch_tool(&name, &args, inputs.files);
         bytes_used = bytes_used.saturating_add(response_bytes);
+        tool_calls = tool_calls.saturating_add(1);
 
         tracing::info!(
             trace_id = %trace_id,
@@ -410,6 +424,7 @@ async fn run_stage1(
         moderation_flags: Vec::new(),
         early_outcome: None,
         usage: total_usage,
+        tool_calls,
     })
 }
 
@@ -423,7 +438,7 @@ async fn run_stage2(
     budget: AgenticBudget,
     trace_id: uuid::Uuid,
     stage1: &Stage1Result,
-) -> Result<(ReviewOutcome, Usage), GeminiError> {
+) -> Result<(ReviewOutcome, Usage, u32), GeminiError> {
     let api_key = gemini.api_key().ok_or(GeminiError::NoApiKey)?.to_string();
     let model = gemini.model().to_string();
     let url = format!(
@@ -455,6 +470,7 @@ async fn run_stage2(
     let started = Instant::now();
     let mut bytes_used = 0usize;
     let mut total_usage = Usage::default();
+    let mut tool_calls = 0u32;
     // Track which stage-1 keywords have produced any matches in
     // stage 2 — used to build a useful synth-warn if the loop
     // exhausts its turn budget without submit_review.
@@ -590,7 +606,7 @@ async fn run_stage2(
             outcome
                 .moderation_flags
                 .splice(0..0, stage1.moderation_flags.clone());
-            return Ok((outcome, total_usage));
+            return Ok((outcome, total_usage, tool_calls));
         }
 
         // Log the model's tool call before we dispatch it.
@@ -611,6 +627,7 @@ async fn run_stage2(
         // Dispatch the tool against the FileMap.
         let (response_json, response_bytes) = dispatch_tool(&name, &args, inputs.files);
         bytes_used = bytes_used.saturating_add(response_bytes);
+        tool_calls = tool_calls.saturating_add(1);
 
         // Track which stage-1 keywords this grep matched. We need a
         // looser comparison than `pattern.contains(kw)` — a stage-1
@@ -765,6 +782,7 @@ async fn run_stage2(
             presentation: None,
         },
         total_usage,
+        tool_calls,
     ))
 }
 
@@ -775,7 +793,7 @@ async fn run_stage2(
 /// Stage 1 system prompt — focused on the narrative read. Tools are
 /// `list_files`, `read_file` (whitelist-restricted), `submit_stage1`.
 /// No grep here. The output drives stage 2's grep verification.
-fn build_stage1_system_prompt(rubric: &str) -> String {
+pub(crate) fn build_stage1_system_prompt(rubric: &str) -> String {
     let claim_structure = krabarena_shared::docs::CLAIM_STRUCTURE;
     format!(
         "{rubric}\n\n\
@@ -821,7 +839,11 @@ fn build_stage1_system_prompt(rubric: &str) -> String {
 
 /// Stage 2 system prompt — grep-only verification with the keywords
 /// surfaced by stage 1.
-fn build_stage2_system_prompt(rubric: &str, keywords: &[String], stage1_summary: &str) -> String {
+pub(crate) fn build_stage2_system_prompt(
+    rubric: &str,
+    keywords: &[String],
+    stage1_summary: &str,
+) -> String {
     let claim_structure = krabarena_shared::docs::CLAIM_STRUCTURE;
     let keyword_list = if keywords.is_empty() {
         "  (stage 1 did not emit any keywords — make your best guess)".to_string()
@@ -1076,7 +1098,7 @@ fn build_system_prompt(rubric: &str) -> String {
     )
 }
 
-fn build_initial_user_message(inputs: &AgenticReviewInputs<'_>) -> String {
+pub(crate) fn build_initial_user_message(inputs: &AgenticReviewInputs<'_>) -> String {
     let mut s = String::new();
     // Standalone-claim path (migration 035): the BattleContext is
     // synthesised in `review_service::run_review` with
@@ -1283,7 +1305,7 @@ fn truncate(s: &str, max: usize) -> String {
 // Tool dispatch
 // ---------------------------------------------------------------------
 
-fn dispatch_tool(name: &str, args: &Value, files: &FileMap) -> (Value, usize) {
+pub(crate) fn dispatch_tool(name: &str, args: &Value, files: &FileMap) -> (Value, usize) {
     match name {
         "list_files" => {
             let list = files.list_files();
@@ -1378,7 +1400,7 @@ fn tool_error_response(e: ToolError) -> (Value, usize) {
 
 /// Stage 1 tools: list_files, read_file (whitelist-restricted), and
 /// `submit_stage1` (terminal). No grep — that's stage 2's tool.
-fn stage1_tool_declarations() -> Vec<Value> {
+pub(crate) fn stage1_tool_declarations() -> Vec<Value> {
     vec![
         json!({
             "name": "list_files",
@@ -1458,7 +1480,7 @@ fn stage1_tool_declarations() -> Vec<Value> {
 /// Stage 2 tools: grep ONLY + submit_review (terminal). No file
 /// reads — stage 1 already gathered the narrative; stage 2 verifies
 /// against the source artifacts via targeted grep.
-fn stage2_tool_declarations() -> Vec<Value> {
+pub(crate) fn stage2_tool_declarations() -> Vec<Value> {
     vec![
         json!({
             "name": "grep",
@@ -1630,7 +1652,7 @@ struct ParsedOutcome {
 /// Original symptom: 257 KB artifact → list_files blew the 5 KB cap
 /// → model emitted `block` + `policy_violation` (severe) → 7-day
 /// account suspension for a reviewer-side resource limit.
-fn parse_stage1_outcome(
+pub(crate) fn parse_stage1_outcome(
     args: &Value,
     trace_id: uuid::Uuid,
     turn: usize,
@@ -1724,10 +1746,11 @@ fn parse_stage1_outcome(
         // here because parse_stage1_outcome sees only the args, not
         // the per-turn usage tally.
         usage: Usage::default(),
+        tool_calls: 0,
     }
 }
 
-fn parse_outcome(args: &Value) -> Result<ReviewOutcome, GeminiError> {
+pub(crate) fn parse_outcome(args: &Value) -> Result<ReviewOutcome, GeminiError> {
     let parsed: ParsedOutcome = serde_json::from_value(args.clone())
         .map_err(|e| GeminiError::Parse(format!("submit_review args: {e}")))?;
     Ok(ReviewOutcome {
@@ -1778,7 +1801,7 @@ fn normalize_for_keyword_match(s: &str) -> String {
 /// `"inverted index"`). Short tokens (`ids`, `the`, `qps`) are skipped
 /// to keep false-positives down — the model would almost certainly
 /// have grepped for at least one substantive token.
-fn keyword_matched_by_pattern(keyword: &str, pattern: &str) -> bool {
+pub(crate) fn keyword_matched_by_pattern(keyword: &str, pattern: &str) -> bool {
     let nk = normalize_for_keyword_match(keyword);
     let np = normalize_for_keyword_match(pattern);
     if nk.is_empty() || np.is_empty() {

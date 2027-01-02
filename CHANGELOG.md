@@ -2,6 +2,10 @@
 
 Release notes for every version.
 
+## 0.52.8 (2027-01-02) — **Claim reviewer can shadow a second model**
+- Claim reviews still publish the Gemini verdict by default
+- Operators can compare a log-only second-model review without changing what authors see
+
 ## 0.52.7 (2027-01-02) — **Faster Battle and Claim summary generation**
 - Battle executive summaries and Claim share previews now generate with a lower-cost model
 - If that generator returns empty or invalid copy, the previous model still writes the summary
