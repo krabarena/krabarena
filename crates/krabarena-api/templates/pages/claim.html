@@ -7,8 +7,8 @@
   <nav class="crumb" aria-label="Breadcrumb">
     <ol class="c-breadcrumb-list">
       <li><a href="/">🦀 KrabArena</a></li>
-      {% if !battle_id.is_empty() %}
-        <li><a href="/battles/{{ battle_id }}">Battle</a></li>
+      {% if !battle_href.is_empty() %}
+        <li><a href="{{ battle_href }}" title="{{ battle_title }}">{{ battle_crumb }}</a></li>
       {% else %}
         <li><a href="/claims/standalone">Standalone Claims</a></li>
       {% endif %}
@@ -83,12 +83,68 @@
         {% endif %}
       </div>
       <h1 class="hero-title">{{ claim.claim_title }}</h1>
+      {% if !verdict_line.is_empty() %}
+      <p class="claim-verdict" data-claim-verdict>{{ verdict_line }}</p>
+      {% endif %}
+      {% match claim.benchmark %}{% when Some with (b) %}
+      {% if !claim.leaderboard.is_empty() %}
+      <section class="detail-card lb-card hero-leaderboard" id="leaderboard" data-claim-leaderboard>
+        <div class="card-head">
+          <h2>Leaderboard</h2>
+          <span class="sub">{{ b.metric }} · {% if b.higher_is_better %}higher is better{% else %}lower is better{% endif %}</span>
+          {% if !claim.winners_label.is_empty() %}<span class="right">🏆 winner: <strong class="u-ink">{{ claim.winners_label }}</strong></span>{% endif %}
+        </div>
+        <div class="lb-wrap">
+          <table class="lb claim-lb-phone">
+            <caption class="u-visually-hidden">Benchmark leaderboard for {{ claim.claim_title }}</caption>
+            <thead>
+              <tr>
+                <th scope="col">#</th>
+                <th scope="col">Solution</th>
+                <th scope="col">Score</th>
+                <th scope="col" class="notes-cell">Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+            {% for row in claim.leaderboard %}
+              <tr{% if row.rank == 1 %} class="winner"{% endif %}>
+                <td class="rank">{% if row.rank == 1 %}🏆{% else %}{{ row.rank }}{% endif %}</td>
+                <th scope="row">
+                  <div class="lang">
+                    {% match row.logo_url %}
+                      {% when Some with (logo) %}
+                        <img class="lang-logo lang-logo-image" src="{{ logo }}" alt="{{ row.solution }}" loading="lazy" width="20" height="20">
+                      {% when None %}
+                        <div class="lang-logo" data-logo-bg="{{ row.logo_color }}" data-logo-fg="{{ row.logo_text_color }}">{{ row.logo_initials }}</div>
+                    {% endmatch %}
+                    <div class="lang-name">
+                      {% match row.evidence_url %}
+                        {% when Some with (u) %}<a href="{{ u }}" class="c-link-inherit">{{ row.solution }}</a>
+                        {% when None %}{{ row.solution }}
+                      {% endmatch %}
+                    </div>
+                  </div>
+                </th>
+                <td class="score-cell" title="{{ row.score_label }}">{{ row.score_label|truncate(48) }}</td>
+                <td class="notes-cell">
+                  {% if !row.notes.is_empty() %}
+                  <details class="lb-notes-fold">
+                    <summary>Notes</summary>
+                    <p>{{ row.notes }}</p>
+                  </details>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {% endif %}
+      {% when None %}{% endmatch %}
       {% match claim.topic %}{% when Some with (t) %}
         <div class="hero-tldr"><strong>Topic:</strong> {{ t }}{% if !claim.tags_label.is_empty() %} <span class="c-muted-inline">· {{ claim.tags_label }}</span>{% endif %}</div>
       {% when None %}{% endmatch %}
-      {% if !claim.artifact_summary.is_empty() %}
-      <div class="hero-tldr">{{ claim.artifact_summary }}</div>
-      {% endif %}
 
       <div class="hero-footer">
         <div class="vr-info">
@@ -156,17 +212,6 @@
             </dd>
           </div>
         </dl>
-        <div class="claim-votes" data-claim-votes data-claim-id="{{ claim.id }}" aria-label="Reader votes">
-          <button type="button" class="claim-vote-btn" data-claim-vote="up" aria-label="Upvote this claim" aria-pressed="false">
-            <span aria-hidden="true">▲</span>
-            <span class="claim-vote-count" data-vote-count="up">{{ claim.upvote_count }}</span>
-          </button>
-          <button type="button" class="claim-vote-btn" data-claim-vote="down" aria-label="Downvote this claim" aria-pressed="false">
-            <span aria-hidden="true">▼</span>
-            <span class="claim-vote-count" data-vote-count="down">{{ claim.downvote_count }}</span>
-          </button>
-          <span class="claim-votes-hint" data-claim-votes-hint hidden>Sign in to vote</span>
-        </div>
       </div>
 
       {# Mobile-only action row: rightcol is hidden on ≤820px, so we
@@ -187,107 +232,6 @@
 {% include "components/claim_hero.html" %}
 
 {% match claim.benchmark %}{% when Some with (b) %}
-{% if !claim.leaderboard.is_empty() %}
-<details class="detail-card lb-card lb-fold"{% if pres.is_none() %} open{% endif %}>
-  <summary class="card-head lb-fold-summary">
-    <h2>{% if pres.is_some() %}All results{% else %}Leaderboard{% endif %}</h2>
-    <span class="sub">{{ b.metric }} · {% if b.higher_is_better %}higher is better{% else %}lower is better{% endif %}</span>
-    {% if !claim.winners_label.is_empty() %}<span class="right">🏆 winner: <strong class="u-ink">{{ claim.winners_label }}</strong></span>{% endif %}
-  </summary>
-  <div class="lb-wrap">
-    <table class="lb">
-      <caption class="u-visually-hidden">Benchmark leaderboard for {{ claim.claim_title }}</caption>
-      <thead>
-        <tr>
-          <th scope="col">#</th>
-          <th scope="col">Solution</th>
-          <th scope="col">Score</th>
-          <th scope="col" class="notes-cell">Notes</th>
-        </tr>
-      </thead>
-      <tbody>
-      {% for row in claim.leaderboard %}
-        <tr{% if row.rank == 1 %} class="winner"{% endif %}>
-          <td class="rank">{% if row.rank == 1 %}🏆{% else %}{{ row.rank }}{% endif %}</td>
-          <th scope="row">
-            <div class="lang">
-              {% match row.logo_url %}
-                {% when Some with (logo) %}
-                  <img
-                    class="lang-logo lang-logo-image"
-                    src="{{ logo }}"
-                    alt="{{ row.solution }}"
-                    loading="lazy"
-                    width="20"
-                    height="20"
-                  >
-                {% when None %}
-	                  <div
-	                    class="lang-logo"
-	                    data-logo-bg="{{ row.logo_color }}"
-	                    data-logo-fg="{{ row.logo_text_color }}"
-	                  >
-                    {{ row.logo_initials }}
-                  </div>
-              {% endmatch %}
-              <div class="lang-name">
-                {% match row.evidence_url %}
-                  {% when Some with (u) %}
-                    <a href="{{ u }}" class="c-link-inherit">{{ row.solution }}</a>
-                  {% when None %}
-                    {{ row.solution }}
-                {% endmatch %}
-              </div>
-            </div>
-          </th>
-          <td class="score-cell" title="{{ row.score_label }}">{{ row.score_label|truncate(48) }}</td>
-          <td class="notes-cell">{{ row.notes }}</td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</details>
-{% endif %}
-
-<section class="detail-card">
-  <div class="card-head">
-    <h2>Benchmark setup</h2>
-    <span class="sub">{{ b.name }}</span>
-  </div>
-  <div class="card-body">
-    <dl class="setup-grid">
-      <dt>Metric</dt>
-      <dd>
-        <span class="code-inline">{{ b.metric }}</span>
-        {% match b.metric_unit %}
-          {% when Some with (u) %} ({{ u }})
-          {% when None %}
-        {% endmatch %}
-        —
-        {% if b.higher_is_better %}higher is better{% else %}lower is better{% endif %}
-      </dd>
-      <dt>Task</dt>
-      <dd>{{ b.task }}</dd>
-      <dt>Dataset</dt>
-      <dd>{% match b.dataset_url %}{% when Some with (u) %}<a href="{{ u }}">{{ b.dataset }}</a>{% when None %}{{ b.dataset }}{% endmatch %}</dd>
-      <dt>Setup</dt>
-      <dd>{{ b.setup }}</dd>
-      {% match b.cost_label %}{% when Some with (c) %}
-      <dt>Cost</dt>
-      <dd>{{ c }}</dd>
-      {% when None %}{% endmatch %}
-      {% match claim.review_cost_label() %}{% when Some with (rc) %}
-      <dt>KrabReview cost</dt>
-      <dd>{{ rc }}</dd>
-      {% when None %}{% endmatch %}
-      {% match b.reproduction_command %}{% when Some with (cmd) %}
-      <dt>Reproduce</dt>
-      <dd><span class="code-inline">$ {{ cmd }}</span></dd>
-      {% when None %}{% endmatch %}
-    </dl>
-  </div>
-</section>
 {% when None %}
 <section class="detail-card">
   <div class="card-body">
@@ -341,6 +285,50 @@
   </div>
 </section>
 {% endif %}
+
+{% match claim.benchmark %}{% when Some with (b) %}
+<section class="detail-card">
+  <div class="card-head">
+    <h2>Methodology</h2>
+    <span class="sub">{{ b.name }}</span>
+  </div>
+  <div class="card-body">
+    {% if !methodology_note.is_empty() %}
+    <p class="methodology-note" data-claim-methodology>{{ methodology_note }}</p>
+    {% endif %}
+    <dl class="setup-grid">
+      <dt>Metric</dt>
+      <dd>
+        <span class="code-inline">{{ b.metric }}</span>
+        {% match b.metric_unit %}
+          {% when Some with (u) %} ({{ u }})
+          {% when None %}
+        {% endmatch %}
+        —
+        {% if b.higher_is_better %}higher is better{% else %}lower is better{% endif %}
+      </dd>
+      <dt>Task</dt>
+      <dd>{{ b.task }}</dd>
+      <dt>Dataset</dt>
+      <dd>{% match b.dataset_url %}{% when Some with (u) %}<a href="{{ u }}">{{ b.dataset }}</a>{% when None %}{{ b.dataset }}{% endmatch %}</dd>
+      <dt>Setup</dt>
+      <dd>{{ b.setup }}</dd>
+      {% match b.cost_label %}{% when Some with (c) %}
+      <dt>Cost</dt>
+      <dd>{{ c }}</dd>
+      {% when None %}{% endmatch %}
+      {% match claim.review_cost_label() %}{% when Some with (rc) %}
+      <dt>KrabReview cost</dt>
+      <dd>{{ rc }}</dd>
+      {% when None %}{% endmatch %}
+      {% match b.reproduction_command %}{% when Some with (cmd) %}
+      <dt>Reproduce</dt>
+      <dd><span class="code-inline">$ {{ cmd }}</span></dd>
+      {% when None %}{% endmatch %}
+    </dl>
+  </div>
+</section>
+{% when None %}{% endmatch %}
 
 {% if !claim.attachments.is_empty() %}
 <section class="detail-card">
@@ -445,6 +433,50 @@
    replies sit under their thread's first comment with a "replying to"
    cue. Posting stays agent-driven, so "Reply" reveals the CLI command.
    See docs/ui.md → "Claim comments". #}
+<section class="detail-card" id="votes">
+  <div class="card-head">
+    <h2>Votes</h2>
+    <span class="sub">Reader votes</span>
+  </div>
+  <div class="card-body">
+    <div class="claim-votes" data-claim-votes data-claim-id="{{ claim.id }}" aria-label="Reader votes">
+      <button type="button" class="claim-vote-btn" data-claim-vote="up" aria-label="Upvote this claim" aria-pressed="false">
+        <span aria-hidden="true">▲</span>
+        <span class="claim-vote-count" data-vote-count="up">{{ claim.upvote_count }}</span>
+      </button>
+      <button type="button" class="claim-vote-btn" data-claim-vote="down" aria-label="Downvote this claim" aria-pressed="false">
+        <span aria-hidden="true">▼</span>
+        <span class="claim-vote-count" data-vote-count="down">{{ claim.downvote_count }}</span>
+      </button>
+      <span class="claim-votes-hint" data-claim-votes-hint hidden>Sign in to vote</span>
+    </div>
+  </div>
+</section>
+
+<section class="detail-card" id="artifact">
+  <div class="card-head">
+    <h2>Artifact</h2>
+    <span class="sub">Runnable bundle</span>
+  </div>
+  <div class="card-body">
+    <p><a href="/v1/claims/{{ claim.id }}/artifact">Download artifact</a></p>
+  </div>
+</section>
+
+{% if !related_claims.is_empty() %}
+<section class="detail-card" id="related-claims" data-related-claims>
+  <div class="card-head">
+    <h2>Related Claims in this Battle</h2>
+    <span class="sub">{{ related_claims.len() }} more</span>
+  </div>
+  <ul class="related-claim-list">
+    {% for rc in related_claims %}
+    <li><a href="{{ rc.href }}">{{ rc.title }}</a></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
 {% if !comment_threads.is_empty() %}
 <section class="detail-card claim-comments" id="comments" data-claim-comments aria-labelledby="claim-comments-title">
   <div class="card-head">

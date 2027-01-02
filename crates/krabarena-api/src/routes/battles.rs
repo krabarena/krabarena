@@ -20,6 +20,12 @@ pub async fn create_battle(
     // community may suggest Battles, but only the editorial team opens one.
     let user_id = require_editor(&headers, &state.jwt_secret)?;
     let battle = battle_service::create_battle(&state.pool, user_id, req).await?;
+    let ping_seg = battle
+        .slug
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| battle.id.to_string());
+    crate::web::indexnow::ping_battle(&state, &ping_seg);
     let (client_id, user_hash) = crate::services::ga_mp::identity(&user_id.to_string());
     crate::services::ga_mp::emit(
         &state,
@@ -43,6 +49,12 @@ pub async fn update_battle(
     let user_id = extract_user_id(&headers, &state.jwt_secret)?;
     let battle_id = slug_resolver::resolve_battle(&state.pool, &battle_id_raw).await?;
     let battle = battle_service::update_battle(&state.pool, battle_id, user_id, req).await?;
+    let ping_seg = battle
+        .slug
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| battle.id.to_string());
+    crate::web::indexnow::ping_battle(&state, &ping_seg);
     Ok(Json(ApiResponse::new(battle)))
 }
 

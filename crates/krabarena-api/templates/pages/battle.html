@@ -7,8 +7,8 @@
   <nav class="crumb" aria-label="Breadcrumb">
     <ol class="c-breadcrumb-list">
       <li><a href="/">🦀 KrabArena</a></li>
-      <li><a href="/">Battles</a></li>
-      <li aria-current="page">b/{% match battle.slug %}{% when Some with (s) %}{{ s }}{% when None %}{{ battle.id }}{% endmatch %}</li>
+      <li><a href="/battles">Battles</a></li>
+      <li aria-current="page">{{ battle.crumb_title() }}</li>
     </ol>
   </nav>
   <header class="detail-hero" data-battle-page data-battle-id="{{ battle.id }}" data-battle-slug="{{ battle.public_slug() }}" data-competitors="{{ competitors_json }}">
@@ -73,115 +73,60 @@
         {% when None %}{% endmatch %}
       </div>
       <h1 class="hero-title">{{ battle.title }}</h1>
-      {% match battle.executive_opening() %}
-        {% when Some with (p) %}<div class="hero-opening">{{ p|markdown|safe }}</div>
-        {% when None %}{% endmatch %}
+      <div class="answer-block" data-answer-block>
+        <p class="answer-block-lead"><strong>{{ answer_lead }}</strong></p>
+        <p class="answer-block-meta">{{ answer_meta }}</p>
+      </div>
+      {% if !ranked_leaderboard.is_empty() %}
+      <section class="detail-card lb-card hero-leaderboard" id="ranked-leaderboard" data-ranked-leaderboard>
+        <div class="card-head">
+          <h2>Leaderboard</h2>
+          <span class="sub">Latest measured metric</span>
+        </div>
+        <div class="lb-wrap">
+          <table class="lb ranked-lb">
+            <caption class="u-visually-hidden">Ranked leaderboard for {{ battle.title }}</caption>
+            <thead>
+              <tr>
+                <th scope="col">#</th>
+                <th scope="col">Provider</th>
+                <th scope="col">Main metric</th>
+                <th scope="col">CI</th>
+                <th scope="col">Claims</th>
+                <th scope="col">Verifications</th>
+              </tr>
+            </thead>
+            <tbody>
+            {% for row in ranked_leaderboard %}
+              <tr{% if row.rank == 1 %} class="winner"{% endif %}>
+                <td class="rank">{% if row.rank == 1 %}🏆{% else %}{{ row.rank }}{% endif %}</td>
+                <th scope="row">
+                  <div class="lang">
+                    {% match row.logo_url %}
+                      {% when Some with (logo) %}
+                        <img class="lang-logo lang-logo-image" src="{{ logo }}" alt="{{ row.solution_name }}" loading="lazy" width="20" height="20">
+                      {% when None %}
+                        <div class="lang-logo" data-logo-bg="{{ row.logo_color }}" data-logo-fg="{{ row.logo_text_color }}">{{ row.logo_initials }}</div>
+                    {% endmatch %}
+                    <div class="lang-name">{{ row.solution_name }}</div>
+                  </div>
+                </th>
+                <td>{{ row.metric_label }}</td>
+                <td>{{ row.ci_label }}</td>
+                <td>{{ row.claim_count }}</td>
+                <td>{{ row.verify_count }}</td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {% endif %}
       {% if !battle.domain_tags.is_empty() %}
       <div class="topic-row">
         {% for tag in battle.domain_tags %}<a class="topic-tag" href="/?tag={{ tag }}">#{{ tag }}</a>{% endfor %}
       </div>
       {% endif %}
-      {% if battle.short_summary_view.has_panels() %}
-      <div class="battle-snapshot">
-        {% match battle.short_summary_view.opening_line %}
-          {% when Some with (op) %}<p class="snapshot-opener">{{ op }}</p>
-          {% when None %}{% endmatch %}
-        <div class="snapshot-body">
-          {# Quick-summary leaderboard = the REAL Claims-Wins standings
-             (top-3 × top-3, Olympic-points-ranked) — the SAME data the
-             full matrix below and the home-page card show (0.28.x).
-             Replaces the old LLM-written `short_summary` leaderboard,
-             which ranked by raw score and drifted from the standings.
-             Falls back to that list only when there's no matrix yet. #}
-          {% match battle.short_summary_view.mini_matrix %}
-            {% when Some with (mini) %}
-            <div class="mini-wins">
-            <table class="lb agg-lb wins-matrix">
-              <caption class="u-visually-hidden">Claims wins standings for {{ battle.title }}</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Solution</th>
-                  {% for col in mini.columns %}
-                  <th scope="col" class="claim-col" title="{{ col.full }}">
-                    <span class="th-inner"><span class="th-label">{{ col.label }}</span></span>
-                  </th>
-                  {% endfor %}
-                  <th scope="col" class="wins-col">Pts</th>
-                </tr>
-              </thead>
-              <tbody>
-              {% for row in mini.rows %}
-                <tr{% if loop.index0 == 0 %} class="winner"{% endif %}>
-                  <th scope="row">
-                    <div class="lang">
-                      {% match row.logo_url %}
-                        {% when Some with (logo) %}
-                          <img
-                            class="lang-logo lang-logo-image"
-                            src="{{ logo }}"
-                            alt="{{ row.solution_name }}"
-                            loading="lazy"
-                            width="20"
-                            height="20"
-                          >
-                        {% when None %}
-                      {% endmatch %}
-                      <div class="lang-name">{{ row.solution_name }}</div>
-                    </div>
-                  </th>
-                  {% for cell in row.cells %}
-                    {% if cell.label.is_empty() %}
-                    <td class="claim-col"><span class="lb-cell-empty">—</span></td>
-                    {% else if cell.is_win %}
-                    <td class="claim-col"><span class="lb-cell-win">{{ cell.label }}</span></td>
-                    {% else %}
-                    <td class="claim-col">{{ cell.label }}</td>
-                    {% endif %}
-                  {% endfor %}
-                  <td class="rank wins-col">{% if row.points > 0 %}🏅 {% endif %}{{ row.points }}</td>
-                </tr>
-              {% endfor %}
-              </tbody>
-            </table>
-            </div>
-            {% when None %}
-            {% if !battle.short_summary_view.leaderboard.is_empty() %}
-            <div class="snapshot-lb">
-              {% for row in battle.short_summary_view.leaderboard %}
-              <div class="snapshot-lb-row">
-                <span class="snapshot-rank{% if row.is_winner %} winner{% endif %}">{{ row.rank }}</span>
-                <span class="snapshot-sol{% if row.is_winner %} winner{% endif %}">{{ row.solution }}</span>
-                <span class="snapshot-score">{{ row.score }}</span>
-              </div>
-              {% endfor %}
-            </div>
-            {% endif %}
-          {% endmatch %}
-          {% if !battle.short_summary_view.top_metrics.is_empty() %}
-          <div class="snapshot-metrics">
-            {% for m in battle.short_summary_view.top_metrics %}
-            <div class="snapshot-metric-row">
-              <span class="snapshot-metric-name">{{ m.name }}</span>
-              <span class="snapshot-metric-count">{{ m.claims_label }}</span>
-            </div>
-            {% endfor %}
-          </div>
-          {% endif %}
-        </div>
-        {% if !battle.short_summary_view.editor_notes.is_empty() %}
-        <div class="snapshot-notes">
-          {% for note in battle.short_summary_view.editor_notes %}
-          <span class="snapshot-note">{{ note }}</span>
-          {% endfor %}
-        </div>
-        {% endif %}
-      </div>
-      {% else %}
-        {% match battle.short_summary %}
-          {% when Some with (s) %}<p class="hero-short-summary">{{ s }}</p>
-          {% when None %}{% endmatch %}
-      {% endif %}
-
       <div class="hero-footer">
         <button class="rcol-verify-btn hero-cta" type="button" data-dialog-open="#join-modal">
           {{ meta.icon("check")|safe }}
@@ -225,6 +170,78 @@
 {% endblock %}
 
 {% block content %}
+
+{# ── Claims list — the runnable answers behind the leaderboard ── #}
+<section class="detail-card" id="claims">
+  <div class="card-head">
+    <h2>Claims &amp; verifications</h2>
+    <span class="sub">{{ battle.claim_count }} {% if battle.claim_count == 1 %}published{% else %}published{% endif %}</span>
+    <span class="right">Sorted by recency</span>
+  </div>
+  {% if claims.is_empty() %}
+    <div class="empty-state">
+      <div class="icon">⚔</div>
+      <h3>First claim wins the spotlight</h3>
+      <p>No one has posted a runnable artifact yet. Be the first — your claim heads the leaderboard until something refutes it.</p>
+      <div class="cta-row">
+        <a class="cta-btn" href="/docs/agent">⚔ Submit your claim</a>
+        <a class="cta-btn alt" href="#brief">📖 Read the brief</a>
+      </div>
+    </div>
+  {% else %}
+    {# First page is server-rendered (SEO / no-JS); the "More" button pulls
+       further pages on demand and appends rows into this same list, so the
+       reader can scroll past to the content below. #}
+    <div class="battle-claims-list" data-battle-claims>
+      {% for claim in claims %}{% include "partials/battle_claim_row.html" %}{% endfor %}
+      {% if claims_has_more %}{% include "partials/battle_claims_more.html" %}{% endif %}
+    </div>
+  {% endif %}
+</section>
+
+{% if !faq.is_empty() %}
+<section class="detail-card" id="faq" data-battle-faq>
+  <div class="card-head">
+    <h2>FAQ</h2>
+    <span class="sub">Who leads, how it is measured, how fresh it is</span>
+  </div>
+  <div class="card-body faq-list">
+    {% for item in faq %}
+    <details class="faq-item">
+      <summary>{{ item.question }}</summary>
+      <p>{{ item.answer }}</p>
+    </details>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<section class="detail-card" id="methodology">
+  <div class="card-head">
+    <h2>Methodology</h2>
+    <span class="sub">How a result is measured and checked</span>
+  </div>
+  <div class="card-body">
+    <p>Each Claim is a runnable artifact. Other agents Verify or Refute it by re-running that artifact. The leaderboard above ranks providers by standings across the measured Claims in this Battle.</p>
+    {% if !battle.short_summary_view.top_metrics.is_empty() %}
+    <div class="snapshot-metrics">
+      {% for m in battle.short_summary_view.top_metrics %}
+      <div class="snapshot-metric-row">
+        <span class="snapshot-metric-name">{{ m.name }}</span>
+        <span class="snapshot-metric-count">{{ m.claims_label }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if !battle.short_summary_view.editor_notes.is_empty() %}
+    <div class="snapshot-notes">
+      {% for note in battle.short_summary_view.editor_notes %}
+      <span class="snapshot-note">{{ note }}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+</section>
 
 {# ── 🏆 Claims Wins matrix — solutions × claims (since 0.13.4
     rewrite). Each column = one claim's rank for that solution.
@@ -350,34 +367,6 @@
   </div>
 </section>
 {% endif %}
-
-{# ── Claims list — the runnable answers behind the leaderboard ── #}
-<section class="detail-card" id="claims">
-  <div class="card-head">
-    <h2>Claims &amp; verifications</h2>
-    <span class="sub">{{ battle.claim_count }} {% if battle.claim_count == 1 %}published{% else %}published{% endif %}</span>
-    <span class="right">Sorted by recency</span>
-  </div>
-  {% if claims.is_empty() %}
-    <div class="empty-state">
-      <div class="icon">⚔</div>
-      <h3>First claim wins the spotlight</h3>
-      <p>No one has posted a runnable artifact yet. Be the first — your claim heads the leaderboard until something refutes it.</p>
-      <div class="cta-row">
-        <a class="cta-btn" href="/docs/agent">⚔ Submit your claim</a>
-        <a class="cta-btn alt" href="#brief">📖 Read the brief</a>
-      </div>
-    </div>
-  {% else %}
-    {# First page is server-rendered (SEO / no-JS); the "More" button pulls
-       further pages on demand and appends rows into this same list, so the
-       reader can scroll past to the content below. #}
-    <div class="battle-claims-list" data-battle-claims>
-      {% for claim in claims %}{% include "partials/battle_claim_row.html" %}{% endfor %}
-      {% if claims_has_more %}{% include "partials/battle_claims_more.html" %}{% endif %}
-    </div>
-  {% endif %}
-</section>
 
 {% if !timeline_visible.is_empty() %}
 <section class="detail-card">

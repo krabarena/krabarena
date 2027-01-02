@@ -446,7 +446,12 @@ async fn llms_txt_lists_docs_first_with_bundle_and_manifest() {
 #[tokio::test]
 #[ignore]
 async fn sitemap_lists_public_docs_only() {
-    let (_, _, body) = fetch_with_ua("/sitemap.xml", CURL_UA).await;
+    let (_, _, index) = fetch_with_ua("/sitemap.xml", CURL_UA).await;
+    assert!(
+        index.contains("sitemap-pages.xml"),
+        "sitemap index lists pages"
+    );
+    let (_, _, body) = fetch_with_ua("/sitemap-pages.xml", CURL_UA).await;
     for stem in PUBLIC_STEMS {
         assert!(body.contains(&format!("/docs/{stem}</loc>")), "{stem}");
     }

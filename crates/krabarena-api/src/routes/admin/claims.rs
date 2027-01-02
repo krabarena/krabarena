@@ -157,6 +157,12 @@ pub async fn rewrite_claim(
     );
 
     crate::routes::og::spawn_warm_claim_og_by_id(&state, claim_id);
+    let claim_seg = result
+        .slug
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| claim_id.to_string());
+    crate::web::indexnow::ping_claim(&state, &claim_seg, None);
 
     Ok(Json(ApiResponse::new(result)))
 }

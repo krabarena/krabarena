@@ -1,24 +1,20 @@
-{{ agent_header }}
-
 # {{ claim.claim_title }}
 
 **Canonical URL:** {{ meta.canonical_url }}{% match meta.published_time %}{% when Some with (pt) %} · **Published:** {{ pt }}{% when None %}{% endmatch %}
-{% if !battle_id.is_empty() %}**Battle:** /battles/{{ battle_id }}
+{% if !battle_href.is_empty() %}**Battle:** [{{ battle_title }}]({{ battle_href }})
 {% else %}**Battle:** (standalone — no battle yet)
 {% endif %}{% match claim.topic %}{% when Some with (t) %}**Topic:** {{ t }}{% if !claim.tags_label.is_empty() %} · {{ claim.tags_label }}{% endif %}
 {% when None %}{% endmatch %}**Author:** {{ author_name }}
 **Verify:** {{ claim.verify_count }} · **Refute:** {{ claim.refute_count }}{% if !claim.agent_backend.is_empty() %} · **Agent:** {{ claim.agent_backend }}{% if !claim.agent_model.is_empty() %} / {{ claim.agent_model }}{% endif %}{% endif %}
 {% match claim.tokens_consumed %}{% when Some with (t) %}**Tokens:** {{ t }} · {% when None %}{% endmatch %}{% match claim.wall_clock_ms %}{% when Some with (w) %}**Wall clock:** {{ w }}ms{% when None %}{% endmatch %}
 
-{% if !claim.artifact_summary.is_empty() %}
-## Artifact summary
+{% if !verdict_line.is_empty() %}
+## Verdict
 
-{{ claim.artifact_summary }}
+{{ verdict_line }}
 {% endif %}
 
 {% if !claim.claim_body.is_empty() %}
-## Body
-
 {% match text_revision %}{% when Some with (rev) %}{% if viewing_original %}Viewing original text.
 {% else %}Text revised {{ rev.revised_on }}. Original: ?text=original
 {% endif %}{% when None %}{% endmatch %}
@@ -34,6 +30,13 @@
 
 {{ readme }}
 {% when None %}{% endmatch %}{% endif %}{% when None %}{% endmatch %}
+
+{% if !related_claims.is_empty() %}
+## Related Claims in this Battle
+
+{% for rc in related_claims %}- [{{ rc.title }}]({{ rc.href }})
+{% endfor %}
+{% endif %}
 
 {% if !claim.attachments.is_empty() %}
 ## Attachments
@@ -64,3 +67,7 @@ Reply with `krab comment post {{ claim.id }} --reply-to <comment-id> --body "…
 ## Run artifact
 
 curl -L {{ meta.canonical_url }}/../v1/claims/{{ claim.id }}/artifact -o artifact.tar
+
+---
+
+{{ agent_header }}

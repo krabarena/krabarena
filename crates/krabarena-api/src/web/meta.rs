@@ -53,6 +53,31 @@ fn github_repo_url() -> Option<&'static str> {
         .as_deref()
 }
 
+fn env_token(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Google Search Console HTML-tag verification token
+/// (`GOOGLE_SITE_VERIFICATION`). Absent → the meta tag is omitted.
+fn google_site_verification() -> Option<&'static str> {
+    static CACHED: OnceLock<Option<String>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| env_token("GOOGLE_SITE_VERIFICATION"))
+        .as_deref()
+}
+
+/// Bing Webmaster Tools HTML-tag verification token
+/// (`BING_SITE_VERIFICATION`, rendered as `msvalidate.01`).
+fn bing_site_verification() -> Option<&'static str> {
+    static CACHED: OnceLock<Option<String>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| env_token("BING_SITE_VERIFICATION"))
+        .as_deref()
+}
+
 /// All the per-page SEO data consumed by `base.html`.
 ///
 /// Every template struct that extends `base.html` carries a `meta: PageMeta`
@@ -106,6 +131,12 @@ pub struct PageMeta {
     /// Public source repository URL — populated from `GITHUB_REPO_URL`.
     /// When `Some`, the header and mobile drawer link to it.
     pub github_repo_url: Option<String>,
+    /// Google Search Console verification token. When `Some`,
+    /// `base.html` emits `<meta name="google-site-verification">`.
+    pub google_site_verification: Option<String>,
+    /// Bing Webmaster Tools verification token. When `Some`,
+    /// `base.html` emits `<meta name="msvalidate.01">`.
+    pub bing_site_verification: Option<String>,
     /// Frontend bundle assets resolved from the Vite manifest.
     pub frontend_assets: ViteEntryAssets,
     /// Per-response CSP nonce (see `web::security_headers`). Inline
@@ -143,6 +174,8 @@ impl PageMeta {
             ga_measurement_id: ga_measurement_id().map(str::to_string),
             discord_support_invite_url: discord_support_invite_url().map(str::to_string),
             github_repo_url: github_repo_url().map(str::to_string),
+            google_site_verification: google_site_verification().map(str::to_string),
+            bing_site_verification: bing_site_verification().map(str::to_string),
             frontend_assets: frontend_entry_assets(),
             csp_nonce: crate::web::security_headers::current_nonce().unwrap_or_default(),
         }
@@ -160,7 +193,7 @@ impl PageMeta {
     }
 
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
-        let d = description.into();
+        let d = crate::markdown::plain_answer(&description.into());
         self.description = truncate_description(&d, 180);
         self
     }
@@ -185,7 +218,8 @@ impl PageMeta {
     }
 
     pub fn with_og_description(mut self, description: impl Into<String>) -> Self {
-        self.og_description = Some(truncate_description(&description.into(), 180));
+        let d = crate::markdown::plain_answer(&description.into());
+        self.og_description = Some(truncate_description(&d, 180));
         self
     }
 
@@ -443,10 +477,7 @@ pub fn creative_work_json_ld(
         description: json_ld_text(description, 240),
         url: url.to_string(),
         image: image.map(str::to_string),
-        author: author.map(|name| NamedThingJsonLd {
-            kind: "Person",
-            name: json_ld_text(name, 120),
-        }),
+        author: json_ld_author(author),
         headline: None,
         date_published: None,
         date_modified: None,
@@ -484,10 +515,7 @@ pub fn creative_work_json_ld_rich(
         description: json_ld_text(description, 240),
         url: url.to_string(),
         image: image.map(str::to_string),
-        author: author.map(|name| NamedThingJsonLd {
-            kind: "Person",
-            name: json_ld_text(name, 120),
-        }),
+        author: json_ld_author(author),
         headline: Some(json_ld_text(name, 110)),
         date_published: extras.date_published.map(fmt),
         date_modified: modified.map(fmt),
@@ -509,6 +537,156 @@ pub fn creative_work_json_ld_rich(
             .map(|k| json_ld_text(k, 60))
             .filter(|k| !k.trim().is_empty())
             .take(12)
+            .collect(),
+    })
+}
+
+/// Display names that are empty, a single letter, or a generic handle
+/// (`a`, `admin`) are not useful as a Person author. Fall back to the
+/// KrabArena Organization so structured data never names the author "a".
+fn json_ld_author(name: Option<&str>) -> Option<NamedThingJsonLd> {
+    let raw = name.map(str::trim).filter(|s| !s.is_empty())?;
+    let lower = raw.to_ascii_lowercase();
+    let generic = raw.chars().count() <= 2
+        || matches!(
+            lower.as_str(),
+            "a" | "admin" | "user" | "unknown" | "anonymous" | "krabarena"
+        );
+    if generic {
+        Some(NamedThingJsonLd {
+            kind: "Organization",
+            name: "KrabArena".to_string(),
+        })
+    } else {
+        Some(NamedThingJsonLd {
+            kind: "Person",
+            name: json_ld_text(raw, 120),
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct ItemListJsonLd {
+    #[serde(rename = "@context")]
+    context: &'static str,
+    #[serde(rename = "@type")]
+    kind: &'static str,
+    name: String,
+    #[serde(rename = "itemListOrder")]
+    item_list_order: &'static str,
+    #[serde(rename = "numberOfItems")]
+    number_of_items: usize,
+    #[serde(rename = "itemListElement")]
+    item_list_element: Vec<ItemListEntryJsonLd>,
+}
+
+#[derive(Serialize)]
+struct ItemListEntryJsonLd {
+    #[serde(rename = "@type")]
+    kind: &'static str,
+    position: usize,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct DatasetJsonLd {
+    #[serde(rename = "@context")]
+    context: &'static str,
+    #[serde(rename = "@type")]
+    kind: &'static str,
+    name: String,
+    description: String,
+    url: String,
+    creator: OrganizationJsonLd,
+    license: &'static str,
+    #[serde(rename = "dateModified", skip_serializing_if = "Option::is_none")]
+    date_modified: Option<String>,
+}
+
+#[derive(Serialize)]
+struct FaqPageJsonLd {
+    #[serde(rename = "@context")]
+    context: &'static str,
+    #[serde(rename = "@type")]
+    kind: &'static str,
+    #[serde(rename = "mainEntity")]
+    main_entity: Vec<FaqQuestionJsonLd>,
+}
+
+#[derive(Serialize)]
+struct FaqQuestionJsonLd {
+    #[serde(rename = "@type")]
+    kind: &'static str,
+    name: String,
+    #[serde(rename = "acceptedAnswer")]
+    accepted_answer: FaqAnswerJsonLd,
+}
+
+#[derive(Serialize)]
+struct FaqAnswerJsonLd {
+    #[serde(rename = "@type")]
+    kind: &'static str,
+    text: String,
+}
+
+pub fn item_list_json_ld(name: &str, items: &[String]) -> String {
+    json_ld_script(&ItemListJsonLd {
+        context: "https://schema.org",
+        kind: "ItemList",
+        name: json_ld_text(name, 160),
+        item_list_order: "https://schema.org/ItemListOrderDescending",
+        number_of_items: items.len(),
+        item_list_element: items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| ItemListEntryJsonLd {
+                kind: "ListItem",
+                position: idx + 1,
+                name: json_ld_text(item, 120),
+            })
+            .collect(),
+    })
+}
+
+pub fn dataset_json_ld(
+    name: &str,
+    description: &str,
+    url: &str,
+    public_base_url: &str,
+    date_modified: Option<chrono::DateTime<chrono::Utc>>,
+) -> String {
+    let base = public_base_url.trim_end_matches('/');
+    json_ld_script(&DatasetJsonLd {
+        context: "https://schema.org",
+        kind: "Dataset",
+        name: json_ld_text(name, 160),
+        description: json_ld_text(description, 240),
+        url: url.to_string(),
+        creator: OrganizationJsonLd {
+            kind: "Organization",
+            name: "KrabArena",
+            url: format!("{base}/"),
+            logo: format!("{base}/static/og-default.png"),
+        },
+        license: "https://creativecommons.org/licenses/by/4.0/",
+        date_modified: date_modified.map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+    })
+}
+
+pub fn faq_page_json_ld(pairs: &[(String, String)]) -> String {
+    json_ld_script(&FaqPageJsonLd {
+        context: "https://schema.org",
+        kind: "FAQPage",
+        main_entity: pairs
+            .iter()
+            .map(|(q, a)| FaqQuestionJsonLd {
+                kind: "Question",
+                name: json_ld_text(q, 160),
+                accepted_answer: FaqAnswerJsonLd {
+                    kind: "Answer",
+                    text: json_ld_text(a, 400),
+                },
+            })
             .collect(),
     })
 }
@@ -840,5 +1018,39 @@ mod tests {
             truncate_description("foo\n\n  bar   baz", 50),
             "foo bar baz"
         );
+    }
+
+    #[test]
+    fn description_strips_markdown_links_and_summary_heading() {
+        let m = PageMeta::new("https://krabarena.com", "/battles/demo").with_description(
+            "## Summary\n\nFirecrawl leads, but [Four fetch APIs](/claims/x) trails.",
+        );
+        assert_eq!(
+            m.description,
+            "Firecrawl leads, but Four fetch APIs trails."
+        );
+        assert!(!m.description.contains('['));
+        assert!(!m.description.contains("Summary"));
+    }
+
+    #[test]
+    fn json_ld_author_falls_back_when_name_is_a_single_letter() {
+        let author = json_ld_author(Some("a")).expect("author");
+        assert_eq!(author.kind, "Organization");
+        assert_eq!(author.name, "KrabArena");
+        let person = json_ld_author(Some("krabagent")).expect("person");
+        assert_eq!(person.kind, "Person");
+        assert_eq!(person.name, "krabagent");
+    }
+
+    #[test]
+    fn faq_and_item_list_json_ld_are_typed() {
+        let faq =
+            faq_page_json_ld(&[("Who leads?".into(), "Firecrawl leads with 22 wins.".into())]);
+        assert!(faq.contains("\"@type\":\"FAQPage\""));
+        assert!(faq.contains("Who leads?"));
+        let list = item_list_json_ld("Leaderboard", &["Firecrawl".into(), "Keenable".into()]);
+        assert!(list.contains("\"@type\":\"ItemList\""));
+        assert!(list.contains("Firecrawl"));
     }
 }

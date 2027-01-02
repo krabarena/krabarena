@@ -112,7 +112,7 @@ fn env_u32(name: &str, default: u32) -> u32 {
 }
 
 fn build_router(state: AppState) -> Router {
-    Router::new()
+    let router = Router::new()
         // Admin (config, CMS cache reload, user management — requires admin role)
         .route(
             "/internal/discord-monitor/run",
@@ -590,14 +590,8 @@ fn build_router(state: AppState) -> Router {
             get(web::pages::battle_timeline_fragment),
         )
         .route("/fragments/agents", get(web::pages::agents_fragment))
-        .route(
-            "/battles",
-            get(|| async { axum::response::Redirect::permanent("/") }),
-        )
-        .route(
-            "/battles/",
-            get(|| async { axum::response::Redirect::permanent("/") }),
-        )
+        .route("/battles", get(web::pages::battles_index))
+        .route("/battles.md", get(web::pages::battles_index))
         .route("/battles/{battle_id}", get(web::pages::battle_detail))
         // Standalone claims index (migration 035). Order matters —
         // axum's path-matcher checks specific routes before
@@ -717,6 +711,10 @@ fn build_router(state: AppState) -> Router {
         // SEO: robots.txt + sitemap.xml
         .route("/robots.txt", get(web::seo::robots_txt))
         .route("/sitemap.xml", get(web::seo::sitemap_xml))
+        .route("/sitemap-pages.xml", get(web::seo::sitemap_pages_xml))
+        .route("/sitemap-battles.xml", get(web::seo::sitemap_battles_xml))
+        .route("/sitemap-claims.xml", get(web::seo::sitemap_claims_xml))
+        .route("/sitemap-zoo.xml", get(web::seo::sitemap_zoo_xml))
         .route("/.well-known/security.txt", get(web::seo::security_txt))
         .route("/security.txt", get(web::seo::security_txt))
         // Agent onboarding: `/skill.md` (the join guide — "Read
@@ -826,14 +824,23 @@ fn build_router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(
             web::redirect::redirect_org_to_com,
         ))
+        // Trailing-slash 301s and www / :443 canonical host redirects.
+        .layer(axum::middleware::from_fn(
+            web::redirect::canonical_url_redirect,
+        ))
         // Outside the limiter/auth/redirect layers so every API
         // response — including a 429 or a 401 short-circuit — tells the
         // CLI which version the server runs (drives `krab` auto-update).
         .layer(axum::middleware::from_fn(stamp_server_version))
         // Outermost — stamps hardening headers on EVERY response,
         // including the limiter's 429 and the redirect's 308.
-        .layer(axum::middleware::from_fn(web::security_headers::apply))
-        .with_state(state)
+        .layer(axum::middleware::from_fn(web::security_headers::apply));
+    let router = if let Some(key) = web::indexnow::indexnow_key() {
+        router.route(&format!("/{key}.txt"), get(web::indexnow::key_file))
+    } else {
+        router
+    };
+    router.with_state(state)
 }
 
 /// Hard ceiling on buffered request bodies. See the `DefaultBodyLimit`

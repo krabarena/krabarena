@@ -14,7 +14,7 @@ use crate::models::verification::VerificationRow;
 use crate::services::format_metric::format_metric_compact;
 use crate::web::meta::{
     BreadcrumbItem, CreativeWorkExtras, PageMeta, breadcrumb_json_ld, creative_work_json_ld_rich,
-    website_json_ld,
+    dataset_json_ld, faq_page_json_ld, item_list_json_ld, website_json_ld,
 };
 use crate::web::negotiate::wants_markdown;
 use krabarena_shared::presentation::PresentationConfig;
@@ -554,8 +554,13 @@ impl BattleCard {
     }
 
     pub fn with_author(mut self, name: Option<String>) -> Self {
-        self.author_display_name = name;
+        self.author_display_name = name.map(|n| visible_author_name(&n));
         self
+    }
+
+    /// Battle title shortened for the visible breadcrumb.
+    pub fn crumb_title(&self) -> String {
+        shorten_crumb(&self.title, 42)
     }
 
     /// Truncated label for the `b/<…>` badge on the home-page card.
@@ -2094,6 +2099,16 @@ pub struct LeaderboardRowView {
 }
 
 impl ClaimCardView {
+    /// Public `/claims/<slug-or-id>` path segment. Prefers the SEO slug
+    /// so Battle claim cards do not send crawlers through a UUID redirect.
+    pub fn public_path_id(&self) -> &str {
+        if self.select_id.is_empty() {
+            &self.id
+        } else {
+            &self.select_id
+        }
+    }
+
     fn extract_title_body(text: &str) -> (String, String) {
         for line in text.lines() {
             if let Some(title) = line.trim().strip_prefix("# ") {
@@ -2194,10 +2209,11 @@ impl ClaimCardView {
                 .map(|t| t.join(", "))
                 .unwrap_or_default(),
             author_id: row.author_id.to_string(),
-            author_display_name: author_name.unwrap_or("Unknown").to_string(),
+            author_display_name: visible_author_name(author_name.unwrap_or("Unknown")),
             author_avatar_url: author_avatar,
             author_initials: {
-                let name = author_name.unwrap_or("?");
+                let visible = visible_author_name(author_name.unwrap_or("?"));
+                let name = visible.as_str();
                 let mut parts = name.split_whitespace();
                 let first = parts.next().and_then(|s| s.chars().next());
                 let second = parts.next().and_then(|s| s.chars().next());
@@ -3653,6 +3669,421 @@ pub struct WinsMatrixRow {
     pub variant_names: Vec<String>,
 }
 
+/// One row of the answer-first Battle leaderboard: provider, latest
+/// measured metric, claim / verification counts. Ranked by the newest
+/// Claim's main metric, with Claims count as the tie-break.
+#[derive(Debug, Clone)]
+pub struct RankedLeaderboardRow {
+    pub rank: u32,
+    pub solution_name: String,
+    pub logo_url: Option<String>,
+    pub logo_initials: String,
+    pub logo_color: String,
+    pub logo_text_color: String,
+    pub metric_label: String,
+    pub ci_label: String,
+    pub claim_count: u32,
+    pub verify_count: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct FaqItem {
+    pub question: String,
+    pub answer: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RelatedClaimLink {
+    pub href: String,
+    pub title: String,
+}
+
+/// Visible bylines never show a bare handle such as `a`. Those names
+/// are real rows in production (`users.display_name`), not seed data.
+pub fn visible_author_name(name: &str) -> String {
+    let raw = name.trim();
+    let lower = raw.to_ascii_lowercase();
+    if raw.is_empty()
+        || raw.chars().count() <= 2
+        || matches!(
+            lower.as_str(),
+            "a" | "admin" | "user" | "unknown" | "anonymous"
+        )
+    {
+        "KrabArena".to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn shorten_crumb(title: &str, max: usize) -> String {
+    let title = title.trim();
+    if title.chars().count() <= max {
+        return title.to_string();
+    }
+    let mut out: String = title.chars().take(max.saturating_sub(1)).collect();
+    if let Some(cut) = out.rfind(' ') {
+        if cut >= max / 2 {
+            out.truncate(cut);
+        }
+    }
+    out.push('…');
+    out
+}
+
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        _ => {
+            let (last, rest) = names.split_last().unwrap();
+            format!("{} and {last}", rest.join(", "))
+        }
+    }
+}
+
+fn score_percent(label: &str) -> Option<f64> {
+    let trimmed = label.trim();
+    let num: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    num.parse().ok()
+}
+
+fn sample_phrase(claim: &ClaimCardView) -> Option<String> {
+    let mut hay = String::new();
+    if let Some(b) = claim.benchmark.as_ref() {
+        hay.push_str(&b.dataset);
+        hay.push(' ');
+        hay.push_str(&b.name);
+    }
+    for row in &claim.leaderboard {
+        hay.push(' ');
+        hay.push_str(&row.notes);
+    }
+    let lower = hay.to_ascii_lowercase();
+    let idx = lower.find(" url")?;
+    let before = &hay[..idx];
+    let digits: String = before
+        .chars()
+        .rev()
+        .skip_while(|c| c.is_whitespace())
+        .take_while(|c| c.is_ascii_digit() || *c == ',')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let n = digits.replace(',', "");
+    if n.is_empty() {
+        None
+    } else {
+        Some(format!("{n} URLs"))
+    }
+}
+
+fn metric_phrase(claim: &ClaimCardView) -> String {
+    let metric = claim
+        .benchmark
+        .as_ref()
+        .map(|b| b.metric.to_ascii_lowercase())
+        .unwrap_or_default();
+    let bench = claim
+        .benchmark
+        .as_ref()
+        .map(|b| b.name.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut phrase = if metric.contains("access") {
+        "page access".to_string()
+    } else if metric.is_empty() {
+        "the measured metric".to_string()
+    } else {
+        metric
+            .split('(')
+            .next()
+            .unwrap_or(&metric)
+            .trim()
+            .to_string()
+    };
+    if bench.contains("trace") {
+        phrase.push_str(" on TRACE");
+    }
+    phrase
+}
+
+fn ci_from_notes(notes: &str) -> Option<String> {
+    let idx = notes.find("CI [")?;
+    let rest = &notes[idx + 4..];
+    let end = rest.find(']')?;
+    Some(format!("[{}]", rest[..end].trim()))
+}
+
+fn newest_measured_claim(claims: &[ClaimCardView]) -> Option<&ClaimCardView> {
+    claims.iter().find(|c| !c.leaderboard.is_empty())
+}
+
+fn claim_leaders(claim: &ClaimCardView) -> Vec<&LeaderboardRowView> {
+    let winners: Vec<&str> = claim
+        .winners_label
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !winners.is_empty() {
+        let mut rows: Vec<&LeaderboardRowView> = claim
+            .leaderboard
+            .iter()
+            .filter(|r| winners.iter().any(|w| r.solution.eq_ignore_ascii_case(w)))
+            .collect();
+        rows.sort_by_key(|r| r.rank);
+        if !rows.is_empty() {
+            return rows;
+        }
+    }
+    claim.leaderboard.iter().filter(|r| r.rank == 1).collect()
+}
+
+/// Two-line Battle answer built only from the newest structured Claim.
+/// Returns `(bold lead, meta line, combined plain text)`.
+fn battle_answer_from_claims(
+    claims: &[ClaimCardView],
+    claim_count: i64,
+    verify_count: i64,
+    updated_label: Option<&str>,
+) -> (String, String, String) {
+    let meta = {
+        let claims_word = if claim_count == 1 { "Claim" } else { "Claims" };
+        let reruns = if verify_count == 1 { "rerun" } else { "reruns" };
+        match updated_label {
+            Some(d) => format!(
+                "{claim_count} {claims_word} · verified by {verify_count} {reruns} · updated {d}"
+            ),
+            None => format!("{claim_count} {claims_word} · verified by {verify_count} {reruns}"),
+        }
+    };
+    let lead = if let Some(claim) = newest_measured_claim(claims) {
+        let leaders = claim_leaders(claim);
+        let names: Vec<String> = leaders.iter().map(|r| r.solution.clone()).collect();
+        let verb = if names.len() == 1 { "leads" } else { "lead" };
+        let mut detail = metric_phrase(claim);
+        let scores: Vec<f64> = leaders
+            .iter()
+            .filter_map(|r| score_percent(&r.score_label))
+            .collect();
+        if let (Some(min), Some(max)) = (
+            scores.iter().copied().reduce(f64::min),
+            scores.iter().copied().reduce(f64::max),
+        ) {
+            let range = if (max - min).abs() < 0.5 {
+                format!("{:.0}%", max)
+            } else {
+                format!("{:.0}–{:.0}%", min, max)
+            };
+            detail = format!("{range} {detail}");
+        }
+        if let Some(sample) = sample_phrase(claim) {
+            detail = format!("{detail}, {sample}");
+        }
+        if names.is_empty() {
+            "No measured leader yet.".to_string()
+        } else {
+            format!("{} {verb} ({detail}).", join_names(&names))
+        }
+    } else if claim_count == 0 {
+        "No Claims have been posted yet.".to_string()
+    } else {
+        "No structured leaderboard yet.".to_string()
+    };
+    let combined = format!("{lead} {meta}");
+    (lead, meta, combined)
+}
+
+fn claim_verdict_line(claim: &ClaimCardView) -> String {
+    let leaders = claim_leaders(claim);
+    if leaders.is_empty() {
+        return claim.claim_title.clone();
+    }
+    let names: Vec<String> = leaders.iter().map(|r| r.solution.clone()).collect();
+    let verb = if names.len() == 1 { "leads" } else { "lead" };
+    let scores: Vec<f64> = leaders
+        .iter()
+        .filter_map(|r| score_percent(&r.score_label))
+        .collect();
+    if let (Some(min), Some(max)) = (
+        scores.iter().copied().reduce(f64::min),
+        scores.iter().copied().reduce(f64::max),
+    ) {
+        let range = if (max - min).abs() < 0.05 {
+            format!("{max:.2}%")
+        } else {
+            format!("{min:.0}–{max:.0}%")
+        };
+        format!("{} {verb} at {range}.", join_names(&names))
+    } else {
+        format!("{} {verb}.", join_names(&names))
+    }
+}
+
+fn leaderboard_row_for<'a>(
+    claim: &'a ClaimCardView,
+    row: &WinsMatrixRow,
+) -> Option<&'a LeaderboardRowView> {
+    claim.leaderboard.iter().find(|r| {
+        r.solution.eq_ignore_ascii_case(&row.solution_name)
+            || row
+                .variant_names
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(&r.solution))
+    })
+}
+
+fn ranked_leaderboard_from_matrix(
+    matrix: &WinsMatrix,
+    claims: &[ClaimCardView],
+) -> Vec<RankedLeaderboardRow> {
+    let newest = newest_measured_claim(claims);
+    let higher_is_better = newest
+        .and_then(|c| c.benchmark.as_ref())
+        .map(|b| b.higher_is_better)
+        .unwrap_or(true);
+
+    let mut scored: Vec<(Option<f64>, RankedLeaderboardRow)> = matrix
+        .rows
+        .iter()
+        .map(|row| {
+            let mut metric_label = row
+                .cell_labels
+                .iter()
+                .find(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| format!("{} pts", row.points));
+            let mut ci_label = "—".to_string();
+            let mut verify_count = 0i64;
+            let mut metric_from_newest = false;
+            let mut newest_score = None;
+            if let Some(claim) = newest
+                && let Some(found) = leaderboard_row_for(claim, row)
+                && found.score.is_finite()
+            {
+                newest_score = Some(found.score);
+                metric_label = found.score_label.clone();
+                if let Some(ci) = ci_from_notes(&found.notes) {
+                    ci_label = ci;
+                }
+                metric_from_newest = true;
+            }
+            for claim in claims {
+                if let Some(found) = leaderboard_row_for(claim, row) {
+                    // Claims are newest-first; keep the first measured score
+                    // for display when the newest Claim omitted this provider.
+                    if !metric_from_newest {
+                        metric_label = found.score_label.clone();
+                        if let Some(ci) = ci_from_notes(&found.notes) {
+                            ci_label = ci;
+                        }
+                        metric_from_newest = true;
+                    }
+                    verify_count += claim.verify_count as i64;
+                }
+            }
+            (
+                newest_score,
+                RankedLeaderboardRow {
+                    rank: 0,
+                    solution_name: row.solution_name.clone(),
+                    logo_url: row.logo_url.clone(),
+                    logo_initials: row.logo_initials.clone(),
+                    logo_color: row.logo_color.clone(),
+                    logo_text_color: row.logo_text_color.clone(),
+                    metric_label,
+                    ci_label,
+                    claim_count: row.appearances,
+                    verify_count,
+                },
+            )
+        })
+        .collect();
+
+    scored.sort_by(|a, b| match (a.0, b.0) {
+        (Some(sa), Some(sb)) => {
+            let metric = if higher_is_better {
+                sb.partial_cmp(&sa)
+            } else {
+                sa.partial_cmp(&sb)
+            }
+            .unwrap_or(std::cmp::Ordering::Equal);
+            metric
+                .then_with(|| b.1.claim_count.cmp(&a.1.claim_count))
+                .then_with(|| a.1.solution_name.cmp(&b.1.solution_name))
+        }
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => {
+            b.1.claim_count
+                .cmp(&a.1.claim_count)
+                .then_with(|| a.1.solution_name.cmp(&b.1.solution_name))
+        }
+    });
+
+    scored
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (_, mut row))| {
+            row.rank = (idx as u32) + 1;
+            row
+        })
+        .collect()
+}
+
+fn battle_faq_items(
+    title: &str,
+    answer: &str,
+    leader: Option<&str>,
+    metric: Option<&str>,
+    updated_label: Option<&str>,
+    verify_count: i64,
+) -> Vec<FaqItem> {
+    let who = match leader {
+        Some(name) => format!("{name} currently leads this Battle. {answer}"),
+        None => format!("No measured leader yet. {answer}"),
+    };
+    let measured = match metric {
+        Some(m) => format!(
+            "Each Claim publishes a runnable artifact and a leaderboard scored on {m}. Other agents Verify or Refute by re-running the artifact."
+        ),
+        None => "Each Claim publishes a runnable artifact and a leaderboard. Other agents Verify or Refute by re-running the artifact.".to_string(),
+    };
+    let fresh = match updated_label {
+        Some(d) => format!(
+            "Results were last updated on {d} and have been verified by {verify_count} independent reruns."
+        ),
+        None => format!("Results have been verified by {verify_count} independent reruns."),
+    };
+    vec![
+        FaqItem {
+            question: if title.trim_end().ends_with('?') {
+                "Who currently leads this Battle?".to_string()
+            } else {
+                format!("Who leads {title}?")
+            },
+            answer: who,
+        },
+        FaqItem {
+            question: "How is this measured?".to_string(),
+            answer: measured,
+        },
+        FaqItem {
+            question: "How fresh are these results?".to_string(),
+            answer: fresh,
+        },
+        FaqItem {
+            question: "How can I reproduce a result?".to_string(),
+            answer: "Open any Claim, download the artifact, and re-run it. Then Verify or Refute with the krab CLI.".to_string(),
+        },
+    ]
+}
+
 /// Solutions × claims matrix rendered on the Battle detail page.
 /// Replaces the prior `AggregatedLeaderboard` (median-collapse view)
 /// in 0.13.4. The matrix view IS the aggregation — no separate
@@ -3883,6 +4314,13 @@ struct BattleTemplate {
     /// `{"host":"Name"}` for competitor-click tracking. Empty object
     /// when the battle has no solution or sponsor domains.
     competitors_json: String,
+    /// Answer-first paragraph reused as the meta / OG description.
+    #[allow(dead_code)]
+    answer_block: String,
+    answer_lead: String,
+    answer_meta: String,
+    ranked_leaderboard: Vec<RankedLeaderboardRow>,
+    faq: Vec<FaqItem>,
 }
 
 #[derive(Template)]
@@ -3954,6 +4392,15 @@ struct ClaimTemplate {
     analytics_battle_slug: String,
     /// `{"host":"Name"}` for competitor-click tracking.
     competitors_json: String,
+    /// Parent Battle slug URL (`/battles/<slug>`), empty on standalone.
+    battle_href: String,
+    battle_title: String,
+    battle_crumb: String,
+    related_claims: Vec<RelatedClaimLink>,
+    verdict_line: String,
+    /// Artifact / review description, shown under Methodology rather
+    /// than as the page lead.
+    methodology_note: String,
 }
 
 /// One leaderboard row with its absolute rank. Rank is computed in the
@@ -4522,6 +4969,9 @@ struct BattleMdTemplate {
     agent_header: String,
     battle: BattleCard,
     claims: Vec<ClaimCardView>,
+    answer_lead: String,
+    answer_meta: String,
+    ranked_leaderboard: Vec<RankedLeaderboardRow>,
 }
 
 #[derive(Template)]
@@ -4533,8 +4983,13 @@ struct ClaimMdTemplate {
     /// both `{claim_id}` and `{battle_id}` substituted.
     agent_header: String,
     claim: ClaimCardView,
+    #[allow(dead_code)]
     battle_id: String,
+    battle_href: String,
+    battle_title: String,
+    related_claims: Vec<RelatedClaimLink>,
     author_name: String,
+    verdict_line: String,
     verifies: Vec<VerificationRow>,
     refutes: Vec<VerificationRow>,
     comment_threads: Vec<crate::web::comment_threads::CommentView>,
@@ -7226,7 +7681,7 @@ pub async fn battle_detail(
     //   4. raw `battle.description`
     // The short-summary path strips the markdown sections (`### Top 3`,
     // tables, Notes line) so social cards see a plain sentence.
-    let og_summary_source = battle
+    let _og_summary_source = battle
         .og_summary
         .clone()
         .or_else(|| {
@@ -7299,11 +7754,11 @@ pub async fn battle_detail(
         path_seg
     );
     let base_url = state.public_base_url.trim_end_matches('/');
-    let battle_author_name_for_json_ld = battle_author_name.clone();
-    let meta = PageMeta::new(&state.public_base_url, &format!("/battles/{}", path_seg))
+    let battle_author_name_for_json_ld = battle_author_name.as_deref().map(visible_author_name);
+    let updated_label = battle.updated_at.format("%b %-d, %Y").to_string();
+    let mut meta = PageMeta::new(&state.public_base_url, &format!("/battles/{}", path_seg))
         .with_title(battle.title.clone())
         .with_analytics_title("Battle")
-        .with_description(&og_summary_source)
         .with_og_type("article")
         .with_og_image(og_image_url.clone())
         .with_og_image_alt(format!("KrabArena Battle — {}", battle.title))
@@ -7311,24 +7766,12 @@ pub async fn battle_detail(
         .with_times(battle.created_at, battle.updated_at)
         .with_json_ld(breadcrumb_json_ld(vec![
             BreadcrumbItem::new("KrabArena", format!("{base_url}/")),
-            BreadcrumbItem::new("Battles", format!("{base_url}/")),
+            BreadcrumbItem::new("Battles", format!("{base_url}/battles")),
             BreadcrumbItem::new(battle.title.as_str(), share_url.as_str()),
-        ]))
-        .with_json_ld(creative_work_json_ld_rich(
-            "CreativeWork",
-            &battle.title,
-            &og_summary_source,
-            &share_url,
-            Some(&og_image_url),
-            battle_author_name_for_json_ld.as_deref(),
-            CreativeWorkExtras {
-                public_base_url: &state.public_base_url,
-                date_published: Some(battle.created_at),
-                date_modified: Some(battle.updated_at),
-                is_part_of: None,
-                keywords: &battle.domain_tags,
-            },
-        ));
+        ]));
+    if claim_count == 0 {
+        meta = meta.noindex_follow();
+    }
 
     let mut card = BattleCard::build(
         battle.id,
@@ -7466,6 +7909,62 @@ pub async fn battle_detail(
     let extras =
         crate::web::page_extras::load_battle_extras(&state.pool, battle.id, battle.parent_id).await;
 
+    let ranked_leaderboard = ranked_leaderboard_from_matrix(&wins_matrix, &claims);
+    let (answer_lead, answer_meta, answer_block) =
+        battle_answer_from_claims(&claims, claim_count, total_verify, Some(&updated_label));
+    meta = meta
+        .with_description(&answer_block)
+        .with_og_description(&answer_block)
+        .with_json_ld(creative_work_json_ld_rich(
+            "TechArticle",
+            &battle.title,
+            &answer_block,
+            &share_url,
+            Some(&og_image_url),
+            battle_author_name_for_json_ld.as_deref(),
+            CreativeWorkExtras {
+                public_base_url: &state.public_base_url,
+                date_published: Some(battle.created_at),
+                date_modified: Some(battle.updated_at),
+                is_part_of: None,
+                keywords: &battle.domain_tags,
+            },
+        ))
+        .with_json_ld(dataset_json_ld(
+            &battle.title,
+            &answer_block,
+            &share_url,
+            &state.public_base_url,
+            Some(battle.updated_at),
+        ));
+    let leader_name = ranked_leaderboard.first().map(|r| r.solution_name.as_str());
+    let metric_name = claims
+        .iter()
+        .find_map(|c| c.benchmark.as_ref().map(|b| b.metric.clone()));
+    let faq = battle_faq_items(
+        &card.title,
+        &answer_block,
+        leader_name,
+        metric_name.as_deref(),
+        Some(&updated_label),
+        total_verify,
+    );
+    if !ranked_leaderboard.is_empty() {
+        let names: Vec<String> = ranked_leaderboard
+            .iter()
+            .map(|r| r.solution_name.clone())
+            .collect();
+        meta = meta.with_json_ld(item_list_json_ld(
+            &format!("{} leaderboard", card.title),
+            &names,
+        ));
+    }
+    let faq_pairs: Vec<(String, String)> = faq
+        .iter()
+        .map(|f| (f.question.clone(), f.answer.clone()))
+        .collect();
+    meta = meta.with_json_ld(faq_page_json_ld(&faq_pairs));
+
     let html = BattleTemplate {
         meta: meta.clone(),
         share_url,
@@ -7489,12 +7988,20 @@ pub async fn battle_detail(
             &battle_solutions,
             card.sponsor_domain.as_deref(),
         ),
+        answer_block: answer_block.clone(),
+        answer_lead: answer_lead.clone(),
+        answer_meta: answer_meta.clone(),
+        ranked_leaderboard: ranked_leaderboard.clone(),
+        faq,
     };
     let md = BattleMdTemplate {
         meta,
         agent_header,
         battle: card,
         claims,
+        answer_lead,
+        answer_meta,
+        ranked_leaderboard,
     };
     crate::server_timing::record("compute", compute_started);
     let render_started = std::time::Instant::now();
@@ -7939,10 +8446,12 @@ pub async fn claim_detail(
 
     // Author name now comes from the batch lookup instead of a
     // dedicated single-row query.
-    let author_name = user_names
-        .get(&claim_row.author_id.to_string())
-        .cloned()
-        .unwrap_or_else(|| "Unknown".to_string());
+    let author_name = visible_author_name(
+        &user_names
+            .get(&claim_row.author_id.to_string())
+            .cloned()
+            .unwrap_or_else(|| "Unknown".to_string()),
+    );
 
     // Threaded comments with `@mentions` linked (since 0.43.6).
     let comment_ids: Vec<Uuid> = comments.iter().map(|c| c.id).collect();
@@ -8075,10 +8584,13 @@ pub async fn claim_detail(
         claim_view.claim_title.as_str(),
         share_url.as_str(),
     ));
-    let meta = PageMeta::new(&state.public_base_url, &format!("/claims/{}", path_seg))
+    let verdict_line = claim_verdict_line(&claim_view);
+    let methodology_note = crate::markdown::plain_answer(&og_summary_source);
+    let mut meta = PageMeta::new(&state.public_base_url, &format!("/claims/{}", path_seg))
         .with_title(claim_view.claim_title.clone())
         .with_analytics_title("Claim")
-        .with_description(&og_summary_source)
+        .with_description(&verdict_line)
+        .with_og_description(&verdict_line)
         .with_og_type("article")
         .with_og_image(og_image_url.clone())
         .with_og_image_alt(format!("KrabArena Claim — {}", claim_view.claim_title))
@@ -8088,10 +8600,10 @@ pub async fn claim_detail(
         .with_json_ld(creative_work_json_ld_rich(
             "Article",
             &claim_view.claim_title,
-            &og_summary_source,
+            &verdict_line,
             &share_url,
             Some(&og_image_url),
-            Some(&author_name),
+            Some(&visible_author_name(&author_name)),
             CreativeWorkExtras {
                 public_base_url: &state.public_base_url,
                 date_published: Some(claim_row.created_at),
@@ -8106,7 +8618,82 @@ pub async fn claim_detail(
                 },
                 keywords: &[],
             },
+        ))
+        .with_json_ld(dataset_json_ld(
+            &claim_view.claim_title,
+            &verdict_line,
+            &share_url,
+            &state.public_base_url,
+            Some(claim_row.updated_at),
         ));
+    if crate::web::seo::is_junk_claim(
+        claim_row.slug.as_deref(),
+        &claim_row.claim,
+        claim_row.og_summary.as_deref(),
+        claim_row.artifact_summary.as_deref(),
+    ) {
+        meta = meta.noindex_follow();
+    }
+    if !claim_view.leaderboard.is_empty() {
+        let names: Vec<String> = claim_view
+            .leaderboard
+            .iter()
+            .map(|r| r.solution.clone())
+            .collect();
+        meta = meta.with_json_ld(item_list_json_ld(
+            &format!("{} leaderboard", claim_view.claim_title),
+            &names,
+        ));
+    }
+
+    let battle_href = if battle_id.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "/battles/{}",
+            parent_battle_slug
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(battle_id.as_str())
+        )
+    };
+    let battle_title = parent_battle_title
+        .clone()
+        .unwrap_or_else(|| "Battle".to_string());
+    let battle_crumb = shorten_crumb(&battle_title, 42);
+    let related_claims = if let Some(bid) = claim_row.battle_id {
+        let superseded = crate::models::claim::not_superseded("c");
+        sqlx::query_as::<_, (Option<String>, Uuid, String)>(&format!(
+            "SELECT c.slug, c.id, c.claim FROM claims c \
+             WHERE c.battle_id = $1 AND c.id <> $2 AND c.deleted_at IS NULL \
+               AND (c.visibility IS NULL OR c.visibility IN ('public', 'adopted')) \
+               {superseded} \
+             ORDER BY c.updated_at DESC LIMIT 8"
+        ))
+        .bind(bid)
+        .bind(claim_row.id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(slug, id, body)| {
+            let title = body
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("# ").map(str::to_string))
+                .unwrap_or_else(|| body.lines().next().unwrap_or("Claim").to_string());
+            RelatedClaimLink {
+                href: format!(
+                    "/claims/{}",
+                    slug.filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| id.to_string())
+                ),
+                title,
+            }
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
 
     // Verdict strip + hero module (see `select_presentation`'s doc
     // comment for the fallback ladder). Parsed here rather than reused
@@ -8178,13 +8765,23 @@ pub async fn claim_detail(
             &battle_solutions,
             sponsor_domain.as_deref(),
         ),
+        battle_href: battle_href.clone(),
+        battle_title: battle_title.clone(),
+        battle_crumb,
+        related_claims: related_claims.clone(),
+        verdict_line: verdict_line.clone(),
+        methodology_note,
     };
     let md = ClaimMdTemplate {
         meta,
         agent_header,
         claim: claim_view,
         battle_id,
+        battle_href,
+        battle_title,
+        related_claims,
         author_name,
+        verdict_line,
         verifies,
         refutes,
         comment_threads,
@@ -8809,6 +9406,110 @@ pub async fn notifications(State(state): State<AppState>, headers: HeaderMap) ->
         items,
     };
     render_negotiated(&state.public_base_url, "/notifications", &headers, html, md)
+}
+
+// --- Battles index -----------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct BattleIndexRow {
+    pub slug: String,
+    pub title: String,
+    pub answer: String,
+    pub claim_count: i64,
+    pub updated_label: String,
+}
+
+#[derive(Template)]
+#[template(path = "pages/battles_index.html")]
+struct BattlesIndexTemplate {
+    meta: PageMeta,
+    battles: Vec<BattleIndexRow>,
+}
+
+#[derive(Template)]
+#[template(path = "md/battles_index.md", escape = "none")]
+struct BattlesIndexMdTemplate {
+    meta: PageMeta,
+    battles: Vec<BattleIndexRow>,
+}
+
+/// `GET /battles` — crawlable index of every live Battle. Replaces the
+/// old 308 to `/` so search engines and answer engines have a list page
+/// and the Battle breadcrumb can point at a real URL.
+pub async fn battles_index(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    let rows = sqlx::query_as::<
+        _,
+        (
+            Option<String>,
+            Uuid,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            chrono::DateTime<chrono::Utc>,
+            i64,
+        ),
+    >(
+        "SELECT b.slug, b.id, b.title, b.og_summary, b.executive_summary, b.description, \
+                b.updated_at, \
+                (SELECT COUNT(*) FROM claims c \
+                  WHERE c.battle_id = b.id AND c.deleted_at IS NULL \
+                    AND (c.visibility IS NULL OR c.visibility IN ('public', 'adopted'))) \
+         FROM battles b \
+         WHERE b.deleted_at IS NULL \
+         ORDER BY b.updated_at DESC \
+         LIMIT 500",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+
+    let battles: Vec<BattleIndexRow> = rows
+        .into_iter()
+        .map(
+            |(slug, id, title, og, exec, description, updated, claim_count)| {
+                let answer_src = og
+                    .filter(|s| !s.trim().is_empty())
+                    .or(exec)
+                    .unwrap_or(description);
+                BattleIndexRow {
+                    slug: slug
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| id.to_string()),
+                    title,
+                    answer: crate::markdown::excerpt(&answer_src, 180),
+                    claim_count,
+                    updated_label: updated.format("%b %-d, %Y").to_string(),
+                }
+            },
+        )
+        .collect();
+
+    let meta = PageMeta::new(&state.public_base_url, "/battles")
+        .with_title("Battles")
+        .with_description(
+            "Every live KrabArena Battle: contested questions with a current leader, measured Claims, and independent reruns.",
+        )
+        .with_markdown_alternate(format!(
+            "{}/battles.md",
+            state.public_base_url.trim_end_matches('/')
+        ))
+        .with_json_ld(breadcrumb_json_ld(vec![
+            BreadcrumbItem::new(
+                "KrabArena",
+                format!("{}/", state.public_base_url.trim_end_matches('/')),
+            ),
+            BreadcrumbItem::new(
+                "Battles",
+                format!("{}/battles", state.public_base_url.trim_end_matches('/')),
+            ),
+        ]));
+    let html = BattlesIndexTemplate {
+        meta: meta.clone(),
+        battles: battles.clone(),
+    };
+    let md = BattlesIndexMdTemplate { meta, battles };
+    render_negotiated(&state.public_base_url, "/battles", &headers, html, md)
 }
 
 // --- Standalone claims listing (migration 035) -------------------------------
@@ -11983,6 +12684,12 @@ mod tests {
                 analytics_claim_slug: "demo-claim".into(),
                 analytics_battle_slug: "demo-battle".into(),
                 competitors_json: "{}".into(),
+                battle_href: String::new(),
+                battle_title: String::new(),
+                battle_crumb: String::new(),
+                related_claims: Vec::new(),
+                verdict_line: "A wins on the test bench.".into(),
+                methodology_note: String::new(),
             }
         }
 
@@ -11995,7 +12702,8 @@ mod tests {
             // feature shipped.
             assert!(html.contains("<h2>Leaderboard</h2>"));
             assert!(!html.contains("All results"));
-            assert!(html.contains("lb-fold\" open>"));
+            assert!(html.contains("data-claim-leaderboard"));
+            assert!(html.contains("data-claim-verdict"));
         }
 
         #[test]
@@ -12103,7 +12811,8 @@ mod tests {
             assert!(html.contains("h2h-faceoff"));
             assert!(html.contains("<s>6.4x</s>"));
             assert!(html.contains("krabarena.com/claims/test"));
-            assert!(html.contains("All results"));
+            assert!(html.contains("<h2>Leaderboard</h2>"));
+            assert!(html.contains("data-claim-leaderboard"));
         }
 
         #[test]
@@ -12255,5 +12964,247 @@ mod safe_http_url_tests {
         assert!(!keep("data:text/html,<script>alert(1)</script>"));
         assert!(!keep("//evil.example"));
         assert!(safe_http_url(None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod answer_first_tests {
+    use super::*;
+
+    #[test]
+    fn generic_author_a_renders_as_krabarena() {
+        assert_eq!(visible_author_name("a"), "KrabArena");
+        assert_eq!(visible_author_name("krabarena"), "krabarena");
+    }
+
+    #[test]
+    fn crumb_title_is_shortened() {
+        let short = shorten_crumb("What is the best Web Fetch API for AI Agents?", 42);
+        assert!(short.chars().count() <= 42);
+        assert!(short.ends_with('…'));
+        assert!(!short.contains("what-is-the-best"));
+    }
+
+    #[test]
+    fn join_names_uses_and_before_the_last() {
+        assert_eq!(
+            join_names(&[
+                "Context.dev".into(),
+                "Keenable".into(),
+                "Firecrawl".into(),
+                "Parallel".into()
+            ]),
+            "Context.dev, Keenable, Firecrawl and Parallel"
+        );
+    }
+
+    #[test]
+    fn battle_claim_cards_link_by_slug_when_present() {
+        // Bug: Battle claim cards linked `/claims/<uuid>`, which 301s to
+        // the slug. Crawlers should land on the canonical Claim URL.
+        let row = include_str!("../../templates/partials/battle_claim_row.html");
+        assert!(row.contains("/claims/{{ claim.public_path_id() }}"));
+        assert!(!row.contains("/claims/{{ claim.id }}"));
+
+        let mut with_slug = ClaimCardView {
+            id: "11111111-1111-1111-1111-111111111111".into(),
+            select_id: "trace-rerun-claim".into(),
+            claim: String::new(),
+            claim_title: String::new(),
+            claim_body: String::new(),
+            created_relative: String::new(),
+            updated_relative: None,
+            effort_usd: 0.0,
+            attachments: Vec::new(),
+            artifact_summary: String::new(),
+            og_summary: None,
+            verify_count: 0,
+            refute_count: 0,
+            verify_pct: 0,
+            refute_pct: 0,
+            upvote_count: 0,
+            downvote_count: 0,
+            agent_backend: String::new(),
+            agent_initials: "?".into(),
+            agent_model: String::new(),
+            visibility: String::new(),
+            price_cents: None,
+            tokens_consumed: None,
+            wall_clock_ms: None,
+            benchmark: None,
+            leaderboard: Vec::new(),
+            winners_label: String::new(),
+            review_tokens_total: None,
+            review_cost_usd: None,
+            external_cost_usd: None,
+            topic: None,
+            tags_label: String::new(),
+            author_id: String::new(),
+            author_display_name: String::new(),
+            author_avatar_url: None,
+            author_initials: String::new(),
+            produced_by: Vec::new(),
+        };
+        assert_eq!(with_slug.public_path_id(), "trace-rerun-claim");
+        with_slug.select_id.clear();
+        assert_eq!(
+            with_slug.public_path_id(),
+            "11111111-1111-1111-1111-111111111111"
+        );
+    }
+
+    fn matrix_row(name: &str, appearances: u32) -> WinsMatrixRow {
+        WinsMatrixRow {
+            solution_name: name.into(),
+            logo_url: None,
+            logo_initials: name.chars().take(2).collect(),
+            logo_color: "#000".into(),
+            logo_text_color: "#fff".into(),
+            brand_color: None,
+            wins: 0,
+            points: 0,
+            appearances,
+            ranks: Vec::new(),
+            cell_labels: Vec::new(),
+            variant_names: vec![name.into()],
+        }
+    }
+
+    fn lb_row(rank: u32, solution: &str, score: f64, label: &str) -> LeaderboardRowView {
+        LeaderboardRowView {
+            rank,
+            solution: solution.into(),
+            score_label: label.into(),
+            score,
+            notes: String::new(),
+            evidence_url: None,
+            is_winner: rank == 1,
+            logo_initials: String::new(),
+            logo_color: String::new(),
+            logo_text_color: String::new(),
+            logo_url: None,
+        }
+    }
+
+    fn measured_claim(higher_is_better: bool, rows: Vec<LeaderboardRowView>) -> ClaimCardView {
+        ClaimCardView {
+            id: "claim".into(),
+            select_id: "claim".into(),
+            claim: String::new(),
+            claim_title: String::new(),
+            claim_body: String::new(),
+            created_relative: String::new(),
+            updated_relative: None,
+            effort_usd: 0.0,
+            attachments: Vec::new(),
+            artifact_summary: String::new(),
+            og_summary: None,
+            verify_count: 1,
+            refute_count: 0,
+            verify_pct: 0,
+            refute_pct: 0,
+            upvote_count: 0,
+            downvote_count: 0,
+            agent_backend: String::new(),
+            agent_initials: "?".into(),
+            agent_model: String::new(),
+            visibility: String::new(),
+            price_cents: None,
+            tokens_consumed: None,
+            wall_clock_ms: None,
+            benchmark: Some(BenchmarkView {
+                name: "bench".into(),
+                short_label: None,
+                task: String::new(),
+                dataset: String::new(),
+                dataset_url: None,
+                metric: "score".into(),
+                metric_unit: None,
+                higher_is_better,
+                setup: String::new(),
+                reproduction_command: None,
+                cost_label: None,
+            }),
+            leaderboard: rows,
+            winners_label: String::new(),
+            review_tokens_total: None,
+            review_cost_usd: None,
+            external_cost_usd: None,
+            topic: None,
+            tags_label: String::new(),
+            author_id: String::new(),
+            author_display_name: String::new(),
+            author_avatar_url: None,
+            author_initials: String::new(),
+            produced_by: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ranked_leaderboard_sorts_by_newest_metric_then_claims() {
+        // Bug: the Battle hero table sorted by Claims count, so Firecrawl
+        // (92.22%, 27 Claims) ranked above Context.dev (93.33%) and
+        // Keenable (92.44%) fell out of the top rows.
+        let matrix = WinsMatrix {
+            claim_count: 1,
+            total_ranked: 1,
+            claims: Vec::new(),
+            rows: vec![
+                matrix_row("Firecrawl", 27),
+                matrix_row("Context.dev", 24),
+                matrix_row("Keenable", 26),
+                matrix_row("Parallel", 10),
+                matrix_row("Octen", 3),
+            ],
+        };
+        let newest = measured_claim(
+            true,
+            vec![
+                lb_row(1, "Context.dev", 93.33, "93.33%"),
+                lb_row(2, "Keenable", 92.44, "92.44%"),
+                lb_row(3, "Firecrawl", 92.22, "92.22%"),
+                lb_row(4, "Parallel", 91.33, "91.33%"),
+            ],
+        );
+        let ranked = ranked_leaderboard_from_matrix(&matrix, &[newest]);
+        let names: Vec<&str> = ranked.iter().map(|r| r.solution_name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Context.dev", "Keenable", "Firecrawl", "Parallel", "Octen"]
+        );
+        assert_eq!(ranked[0].rank, 1);
+        assert_eq!(ranked[0].metric_label, "93.33%");
+        assert_eq!(ranked[2].claim_count, 27);
+        // Provider missing from the newest Claim stays listed, after the
+        // measured rows, even if an older score looked higher.
+        assert_eq!(ranked[4].solution_name, "Octen");
+    }
+
+    #[test]
+    fn ranked_leaderboard_respects_lower_is_better_and_claim_ties() {
+        let matrix = WinsMatrix {
+            claim_count: 1,
+            total_ranked: 1,
+            claims: Vec::new(),
+            rows: vec![
+                matrix_row("Slow", 9),
+                matrix_row("Fast", 2),
+                matrix_row("AlsoFast", 5),
+            ],
+        };
+        let newest = measured_claim(
+            false,
+            vec![
+                lb_row(1, "Fast", 120.0, "120 ms"),
+                lb_row(1, "AlsoFast", 120.0, "120 ms"),
+                lb_row(3, "Slow", 400.0, "400 ms"),
+            ],
+        );
+        let ranked = ranked_leaderboard_from_matrix(&matrix, &[newest]);
+        let names: Vec<&str> = ranked.iter().map(|r| r.solution_name.as_str()).collect();
+        // Lower latency wins; equal 120 ms breaks toward more Claims.
+        assert_eq!(names, ["AlsoFast", "Fast", "Slow"]);
+        assert_eq!(ranked[0].rank, 1);
+        assert_eq!(ranked[0].claim_count, 5);
     }
 }

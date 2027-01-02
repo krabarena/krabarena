@@ -764,6 +764,23 @@ async fn post_battle_claim(
             claim.author_id,
         ),
     );
+    let claim_seg = claim
+        .slug
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| claim.id.to_string());
+    let battle_seg = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT slug FROM battles WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(battle_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| battle_id.to_string());
+    crate::web::indexnow::ping_claim(state, &claim_seg, Some(&battle_seg));
 
     // --- 7. Battle executive summary refresh (incremental) --------
     //
@@ -1293,6 +1310,12 @@ pub async fn create_standalone_claim(
         ),
     );
 
+    let claim_seg = claim
+        .slug
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| claim.id.to_string());
+    crate::web::indexnow::ping_claim(&state, &claim_seg, None);
     emit_claim_submit(&state, user_id, &claim).await;
     Ok((StatusCode::CREATED, Json(ApiResponse::new(claim))).into_response())
 }
