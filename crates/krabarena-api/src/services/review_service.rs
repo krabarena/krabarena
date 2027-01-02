@@ -57,6 +57,12 @@ pub struct ReviewInputs<'a> {
     pub artifact_bytes: &'a [u8],
     pub artifact_hash: &'a str,
     pub artifact_filename: Option<&'a str>,
+    /// Public blob URL when the artifact was uploaded before review.
+    /// Dry-run reviews leave this unset; the harness then reads
+    /// `bundle_b64` / `files` from the request instead.
+    pub artifact_url: Option<&'a str>,
+    /// Set when re-reviewing an already published Claim.
+    pub claim_id: Option<Uuid>,
     pub predecessor_claim: Option<&'a str>,
     /// Predecessor's structured benchmark + leaderboard (the JSON
     /// already stored on the row). Passed in pre-rendered so the
@@ -402,14 +408,20 @@ pub async fn run_review(
         let rubric = super::config_service::get_review_prompt(pool).await;
 
         let review_cfg = crate::services::llm_backend::ReviewLlmConfig::from_env();
-        match crate::services::llm_backend::run_live_review(
+        let artifact_files: Vec<String> = files.list_files().into_iter().map(|f| f.path).collect();
+        let mut provenance = crate::services::llm_backend::ReviewProvenance::default();
+        match crate::services::llm_backend::run_live_review_recorded(
             &review_cfg,
             gemini,
             agentic_inputs,
             &rubric,
             AgenticBudget::default(),
-            None,
+            inputs.claim_id,
             inputs.battle_id,
+            inputs.artifact_url,
+            Some(inputs.artifact_bytes),
+            &artifact_files,
+            &mut provenance,
         )
         .await
         {
@@ -422,6 +434,7 @@ pub async fn run_review(
                 tracing::warn!("GEMINI_API_KEY not set — issuing synthetic pass review (dev mode)");
                 outcome = synthetic_pass_outcome(inputs.artifact_filename);
                 model_name = "none".into();
+                provenance.backend = "none";
             }
             Err(e) => {
                 // Gemini transport hiccups, parse errors, and "exhausted
@@ -444,6 +457,29 @@ pub async fn run_review(
             review_id: Uuid::nil(),
             live_verdict: String::new(),
             live_model: model_name.clone(),
+            live_backend: provenance.backend,
+            live_fallback_reason: provenance.fallback_reason,
+            gemini: if review_cfg.shadow
+                && review_cfg.shadow_backend == crate::services::llm_backend::ShadowBackend::Gemini
+            {
+                Some(gemini.clone())
+            } else {
+                None
+            },
+            claim_id: inputs.claim_id,
+            battle_id: inputs.battle_id,
+            artifact_url: inputs.artifact_url.map(str::to_string),
+            artifact_bytes: if review_cfg.shadow
+                && review_cfg.shadow_backend
+                    == crate::services::llm_backend::ShadowBackend::ExternalHarness
+                && review_cfg.harness_ready()
+                && inputs.artifact_bytes.len()
+                    <= crate::services::llm_backend::HARNESS_BUNDLE_MAX_BYTES
+            {
+                inputs.artifact_bytes.to_vec()
+            } else {
+                Vec::new()
+            },
             battle: battle_ctx.clone(),
             claim: inputs.claim.to_string(),
             predecessor_claim: inputs.predecessor_claim.map(str::to_string),
@@ -623,6 +659,9 @@ pub async fn run_review(
             snap.live_verdict = verdict.as_str().to_string();
             snap.live_model = model_name;
             crate::services::review_shadow::spawn_shadow(pool.clone(), cfg, snap);
+        } else if cfg.provider == crate::services::llm_backend::ReviewProvider::ExternalHarness {
+            snap.review_id = response.id;
+            crate::services::review_shadow::spawn_live_audit(pool.clone(), snap);
         }
     }
 

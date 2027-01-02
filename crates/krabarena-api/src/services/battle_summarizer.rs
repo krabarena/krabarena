@@ -673,6 +673,7 @@ async fn generate_summary_text(
             json_object: false,
             claim_id: None,
             battle_id: Some(battle_id),
+            artifact_url: None,
         },
         gemini,
         config,

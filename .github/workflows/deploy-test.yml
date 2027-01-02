@@ -117,7 +117,7 @@ jobs:
           BOOTSTRAP: ${{ github.event.inputs.bootstrap_migrations == 'true' && 'true' || 'false' }}
         run: |
           IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ env.REPO_PROJECT }}/${{ steps.tag.outputs.repo }}/krabarena-api:${{ steps.tag.outputs.tag }}"
-          REMOVE_VARS="DATABASE_URL,JWT_SECRET,TEST_AUTH_SECRET,GEMINI_API_KEY,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY,OPENROUTER_API_KEY"
+          REMOVE_VARS="DATABASE_URL,JWT_SECRET,TEST_AUTH_SECRET,GEMINI_API_KEY,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY,OPENROUTER_API_KEY,REVIEW_HARNESS_TOKEN,REVIEW_HARNESS_URL,REVIEW_LLM_SHADOW,REVIEW_LLM_SHADOW_BACKEND,SUMMARY_LLM_SHADOW,SUMMARY_LLM_SHADOW_BACKEND"
           if [ "$BOOTSTRAP" = "true" ]; then
             MIGRATE_VARS=",BOOTSTRAP_SQLX_MIGRATIONS=true,SQLX_AUTO_MIGRATE=true"
           else
@@ -162,6 +162,13 @@ jobs:
             SECRETS="${SECRETS},OPENROUTER_API_KEY=openrouter-api-key:latest"
             echo "Mounting OPENROUTER_API_KEY from Secret Manager secret openrouter-api-key"
           fi
+          SHADOW_VARS=""
+          if optional_secret_present review-harness-token "${{ env.TEST_PROJECT }}" "Secret review-harness-token is absent; external harness stays unused"; then
+            SECRETS="${SECRETS},REVIEW_HARNESS_TOKEN=review-harness-token:latest"
+            echo "Mounting REVIEW_HARNESS_TOKEN from Secret Manager secret review-harness-token"
+            SHADOW_VARS=",REVIEW_LLM_SHADOW=1,REVIEW_LLM_PROVIDER=external_harness,REVIEW_LLM_SHADOW_BACKEND=gemini,REVIEW_HARNESS_URL=https://andrey-13573--krabarena-agent-harness-fastapi-app.us-east.modal.run/run,SUMMARY_LLM_SHADOW=1,SUMMARY_LLM_SHADOW_BACKEND=external_harness"
+            echo "Live reviewer will call the external harness with Gemini fallback; Gemini reviews run in shadow. Live summaries stay unchanged"
+          fi
           gcloud run deploy ${{ env.SERVICE }} \
             --image "${IMAGE}" \
             --region ${{ env.REGION }} \
@@ -170,7 +177,7 @@ jobs:
             --memory 512Mi \
             --allow-unauthenticated \
             --set-secrets "${SECRETS}" \
-            --update-env-vars "BLOB_STORE_URL=gs://krabarena-artifacts,PRIVATE_BLOB_STORE_URL=gs://krabarena-test-artifacts-private,NODE_ENV=${{ vars.TEST_NODE_ENV }},DISCORD_SUPPORT_INVITE_URL=https://discord.gg/K3zmyrqBSz,GITHUB_REPO_URL=https://github.com/krabarena/krabarena,GA_MEASUREMENT_ID=${{ vars.TEST_GA_MEASUREMENT_ID }},DISCORD_MONITOR_ENABLED=false,NOTIFICATION_EMAILS_ENABLED=false${MIGRATE_VARS}" \
+            --update-env-vars "BLOB_STORE_URL=gs://krabarena-artifacts,PRIVATE_BLOB_STORE_URL=gs://krabarena-test-artifacts-private,NODE_ENV=${{ vars.TEST_NODE_ENV }},DISCORD_SUPPORT_INVITE_URL=https://discord.gg/K3zmyrqBSz,GITHUB_REPO_URL=https://github.com/krabarena/krabarena,GA_MEASUREMENT_ID=${{ vars.TEST_GA_MEASUREMENT_ID }},DISCORD_MONITOR_ENABLED=false,NOTIFICATION_EMAILS_ENABLED=false${MIGRATE_VARS}${SHADOW_VARS}" \
             --remove-env-vars "$REMOVE_VARS" \
             --quiet
 

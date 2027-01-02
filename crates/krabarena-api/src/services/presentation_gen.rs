@@ -221,6 +221,7 @@ pub async fn generate_presentation_for_claim(
             json_object: true,
             claim_id: Some(claim.id),
             battle_id: claim.battle_id,
+            artifact_url: Some(claim.artifact_url.as_str()),
         },
         gemini,
         &summary_cfg,
