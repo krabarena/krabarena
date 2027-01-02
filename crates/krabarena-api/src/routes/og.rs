@@ -122,6 +122,8 @@ pub async fn compare_card(State(state): State<AppState>, Path(pair): Path<String
 fn share_cache_hash(snapshot: &crate::services::share_kit::ShareSnapshot) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
+    h.update(snapshot.question.as_bytes());
+    h.update(b"|");
     h.update(snapshot.verdict.as_bytes());
     h.update(b"|");
     h.update(snapshot.sample_label.as_bytes());
@@ -132,6 +134,11 @@ fn share_cache_hash(snapshot: &crate::services::share_kit::ShareSnapshot) -> Str
         h.update(row.name.as_bytes());
         h.update(b"=");
         h.update(row.metric_label.as_bytes());
+        h.update(if row.tied { b"T" } else { b"-" });
+        if let (Some(lo), Some(hi)) = (row.ci_low, row.ci_high) {
+            h.update(lo.to_le_bytes());
+            h.update(hi.to_le_bytes());
+        }
         h.update(b"|");
     }
     hex::encode(&h.finalize()[..8])
@@ -168,7 +175,8 @@ async fn serve_share_card(
             return png_response(cached);
         }
     }
-    match crate::services::og_share::render_share_png(snapshot) {
+    let logos = fetch_share_logos(&state.blob_store_url, snapshot).await;
+    match crate::services::og_share::render_share_png_with_logos(snapshot, &logos) {
         Ok(bytes) => {
             memory_cache().put(object_name.clone(), bytes.clone());
             let store = state.blob_store_url.clone();
@@ -186,6 +194,24 @@ async fn serve_share_card(
             fallback_response()
         }
     }
+}
+
+/// Fetch and cache provider logos for the top-5 share-card rows.
+/// Missing or non-PNG logos become `None` so the renderer falls back
+/// to a coloured initial. Never hotlinks at paint time.
+async fn fetch_share_logos(
+    blob_store_url: &str,
+    snapshot: &crate::services::share_kit::ShareSnapshot,
+) -> Vec<Option<Vec<u8>>> {
+    let mut out = Vec::new();
+    for row in snapshot.rows.iter().take(5) {
+        let bytes = match row.logo_url.as_deref() {
+            Some(url) if !url.is_empty() => fetch_logo_bytes(blob_store_url, url).await,
+            _ => None,
+        };
+        out.push(bytes);
+    }
+    out
 }
 
 /// Stable short hash over a cumulative-wins leaderboard. Folded into

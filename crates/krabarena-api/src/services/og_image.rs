@@ -598,10 +598,10 @@ fn crab_logo_bitmap(target: u32) -> Option<&'static DecodedLogo> {
 /// One decoded logo ready to blit onto the OG pixmap. The
 /// renderer scales the source PNG to a fixed square (default 56×56)
 /// during decode so the per-blit math stays simple.
-struct DecodedLogo {
-    width: u32,
-    height: u32,
-    rgba: Vec<u8>,
+pub(crate) struct DecodedLogo {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// Decode a PNG byte stream into a square RGBA bitmap sized to
@@ -609,8 +609,11 @@ struct DecodedLogo {
 /// invalid bytes / oversized streams. Soft path: the OG renderer
 /// silently drops the logo and continues. Nearest-neighbour scale
 /// keeps the implementation tiny and is fine at 64×64 favicon sizes.
-fn decode_logo_to_rgba(bytes: &[u8], target: u32) -> Option<DecodedLogo> {
-    let decoder = png::Decoder::new(Cursor::new(bytes));
+pub(crate) fn decode_logo_to_rgba(bytes: &[u8], target: u32) -> Option<DecodedLogo> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    // Vendor favicons are often indexed/palette PNGs. Expand them so
+    // the share-card compositor can blit a real logo instead of initials.
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let mut buf = vec![0u8; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).ok()?;
@@ -670,7 +673,7 @@ fn decode_logo_to_rgba(bytes: &[u8], target: u32) -> Option<DecodedLogo> {
 /// Alpha-composite a straight RGBA8 source onto the OG pixmap at
 /// `(x, y)`. Clips to the pixmap bounds. tiny-skia stores pixels
 /// pre-multiplied; we mul on the way in.
-fn blit_rgba(pixmap: &mut Pixmap, src: &[u8], sw: u32, sh: u32, x: i32, y: i32) {
+pub(crate) fn blit_rgba(pixmap: &mut Pixmap, src: &[u8], sw: u32, sh: u32, x: i32, y: i32) {
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
     let stride = pixmap.width() as usize;
@@ -1067,7 +1070,7 @@ fn blit_glyph(pixmap: &mut Pixmap, font: &Font, ch: char, x: f32, y: f32, size: 
 /// — the content hash is unchanged, so stale pre-reskin PNGs keep serving
 /// until each entity is edited. Bumped to 2 for the 8-bit arcade reskin
 /// (the pre-reskin cream cards had no version and never expired).
-pub const OG_CACHE_VERSION: u32 = 2;
+pub const OG_CACHE_VERSION: u32 = 3;
 
 /// GCS object key for the cached card. `kind` is `"claims"` or
 /// `"battles"`; the `id` portion is the entity UUID (stable), `content_hash`

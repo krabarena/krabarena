@@ -1,4 +1,5 @@
-//! Fast 1200×630 share cards: dark theme, verdict headline, top-5 bars.
+//! Fast 1200×630 share cards: dark theme, plain-language question,
+//! provider logos, and 95% CI whiskers on the top-5 bars.
 //!
 //! Rendered in-process with tiny-skia + fontdue so a scrape does not
 //! wait on headless Chromium. Fonts are the same bundled Inter faces
@@ -8,8 +9,10 @@ use fontdue::{Font, FontSettings};
 use std::sync::OnceLock;
 use tiny_skia::{Color, Paint, PathBuilder, Pixmap, Transform};
 
-use crate::services::og_image::{OG_HEIGHT, OG_WIDTH};
-use crate::services::share_kit::{ShareSnapshot, bar_percent};
+use crate::services::og_image::{OG_HEIGHT, OG_WIDTH, blit_rgba, decode_logo_to_rgba};
+use crate::services::share_kit::{
+    ShareSnapshot, chart_axis, honest_verdict, human_metric_label, method_note,
+};
 
 const FONT_INTER_BLACK: &[u8] = include_bytes!("../../static/fonts/Inter-Black.ttf");
 const FONT_INTER_BOLD: &[u8] = include_bytes!("../../static/fonts/Inter-Bold.ttf");
@@ -22,6 +25,7 @@ const MUTED: [u8; 3] = [0x9f, 0xd8, 0xb4];
 const BAR: [u8; 3] = [0xf0, 0x68, 0x27];
 const BAR_TRACK: [u8; 3] = [0x16, 0x32, 0x4a];
 const GOLD: [u8; 3] = [0xff, 0xd2, 0x3d];
+const WHISKER: [u8; 3] = [0xea, 0xff, 0xf1];
 
 fn font_black() -> &'static Font {
     static F: OnceLock<Font> = OnceLock::new();
@@ -55,8 +59,17 @@ fn rgb(c: [u8; 3]) -> Color {
     Color::from_rgba8(c[0], c[1], c[2], 255)
 }
 
-/// Render a share card PNG from a live snapshot.
+/// Render a share card PNG. `logos` is parallel to `snapshot.rows`
+/// and holds already-fetched PNG bytes (or `None` for the initials
+/// fallback). Callers must not hotlink at paint time.
 pub fn render_share_png(snapshot: &ShareSnapshot) -> Result<Vec<u8>, String> {
+    render_share_png_with_logos(snapshot, &[])
+}
+
+pub fn render_share_png_with_logos(
+    snapshot: &ShareSnapshot,
+    logos: &[Option<Vec<u8>>],
+) -> Result<Vec<u8>, String> {
     let mut pixmap =
         Pixmap::new(OG_WIDTH, OG_HEIGHT).ok_or_else(|| "alloc OG pixmap failed".to_string())?;
     pixmap.fill(rgb(BG));
@@ -69,74 +82,149 @@ pub fn render_share_png(snapshot: &ShareSnapshot) -> Result<Vec<u8>, String> {
     };
     draw_text(&mut pixmap, font_medium(), 18.0, 1040.0, 46.0, BAR, kind);
 
-    let verdict = if snapshot.verdict.trim().is_empty() {
+    let headline = if snapshot.question.trim().is_empty() {
         snapshot.title.as_str()
     } else {
-        snapshot.verdict.as_str()
+        snapshot.question.as_str()
     };
-    let lines = wrap_text(font_black(), 36.0, verdict, 1100.0, 2);
-    let mut y = 108.0;
+    let lines = wrap_text(font_black(), 32.0, headline, 1100.0, 2);
+    let mut y = 96.0;
     for line in &lines {
-        draw_text(&mut pixmap, font_black(), 36.0, 48.0, y, INK, line);
-        y += 44.0;
+        draw_text(&mut pixmap, font_black(), 32.0, 48.0, y, INK, line);
+        y += 38.0;
     }
 
-    if !snapshot.metric_name.is_empty() {
+    let subline = honest_verdict(snapshot);
+    let sub = truncate_to_width(font_medium(), 18.0, &subline, 1100.0);
+    draw_text(&mut pixmap, font_medium(), 18.0, 48.0, y + 6.0, MUTED, &sub);
+    y += 28.0;
+
+    let metric = human_metric_label(&snapshot.metric_name, &snapshot.sample_label);
+    if !metric.is_empty() {
         draw_text(
             &mut pixmap,
             font_regular(),
-            18.0,
+            16.0,
             48.0,
             y + 8.0,
             MUTED,
-            &snapshot.metric_name,
+            &metric,
         );
-        y += 28.0;
+        y += 22.0;
+    }
+    let method = method_note(&snapshot.metric_name);
+    if !method.is_empty() {
+        let note = truncate_to_width(font_regular(), 13.0, &method, 1100.0);
+        draw_text(
+            &mut pixmap,
+            font_regular(),
+            13.0,
+            48.0,
+            y + 6.0,
+            MUTED,
+            &note,
+        );
+        y += 18.0;
     }
 
-    let values: Vec<Option<f64>> = snapshot
-        .rows
-        .iter()
-        .take(5)
-        .map(|r| r.metric_value)
-        .collect();
-    let chart_top = (y + 24.0).max(210.0);
-    let row_h = 62.0;
+    let (axis_min, axis_max) = chart_axis(snapshot);
+    let chart_top = (y + 18.0).max(200.0);
+    let row_h = 58.0;
+    let bar_x = 390.0;
+    let bar_w = 520.0;
     for (i, row) in snapshot.rows.iter().take(5).enumerate() {
         let row_y = chart_top + i as f32 * row_h;
-        let rank_color = if row.rank == 1 { GOLD } else { MUTED };
+        let rank_color = if row.rank == 1 || row.tied {
+            GOLD
+        } else {
+            MUTED
+        };
+        let rank_label = format!("{}", row.rank);
         draw_text(
             &mut pixmap,
             font_bold(),
-            20.0,
+            18.0,
             48.0,
             row_y + 28.0,
             rank_color,
-            &format!("{}", row.rank),
+            &rank_label,
         );
-        let name = truncate_to_width(font_medium(), 22.0, &row.name, 250.0);
+
+        let logo_x = 78.0;
+        let logo_y = row_y + 10.0;
+        let drew_logo = logos
+            .get(i)
+            .and_then(|b| b.as_deref())
+            .and_then(|bytes| decode_logo_to_rgba(bytes, 28))
+            .map(|logo| {
+                blit_rgba(
+                    &mut pixmap,
+                    &logo.rgba,
+                    logo.width,
+                    logo.height,
+                    logo_x as i32,
+                    logo_y as i32,
+                );
+            })
+            .is_some();
+        if !drew_logo {
+            let chip = parse_hex(&row.logo_color).unwrap_or([0xc2, 0x41, 0x0c]);
+            fill_round_rect(&mut pixmap, logo_x, logo_y, 28.0, 28.0, chip);
+            let initials = if row.logo_initials.is_empty() {
+                "?"
+            } else {
+                row.logo_initials.as_str()
+            };
+            draw_text(
+                &mut pixmap,
+                font_bold(),
+                12.0,
+                logo_x + 5.0,
+                logo_y + 20.0,
+                INK,
+                initials,
+            );
+        }
+
+        let name = truncate_to_width(font_medium(), 20.0, &row.name, 250.0);
         draw_text(
             &mut pixmap,
             font_medium(),
-            22.0,
-            84.0,
+            20.0,
+            116.0,
             row_y + 28.0,
             INK,
             &name,
         );
+        if row.tied {
+            draw_text(
+                &mut pixmap,
+                font_regular(),
+                12.0,
+                116.0,
+                row_y + 44.0,
+                GOLD,
+                "n.s.",
+            );
+        }
 
-        let bar_x = 360.0;
-        let bar_w = 560.0;
-        let bar_y = row_y + 14.0;
-        fill_round_rect(&mut pixmap, bar_x, bar_y, bar_w, 22.0, BAR_TRACK);
-        let pct = bar_percent(row.metric_value, &values, snapshot.higher_is_better) as f32 / 100.0;
-        fill_round_rect(&mut pixmap, bar_x, bar_y, (bar_w * pct).max(8.0), 22.0, BAR);
+        let bar_y = row_y + 16.0;
+        fill_round_rect(&mut pixmap, bar_x, bar_y, bar_w, 20.0, BAR_TRACK);
+        if let Some(value) = row.metric_value {
+            let pct = axis_frac(value, axis_min, axis_max);
+            fill_round_rect(&mut pixmap, bar_x, bar_y, (bar_w * pct).max(6.0), 20.0, BAR);
+            if let (Some(lo), Some(hi)) = (row.ci_low, row.ci_high) {
+                let x0 = bar_x + bar_w * axis_frac(lo, axis_min, axis_max);
+                let x1 = bar_x + bar_w * axis_frac(hi, axis_min, axis_max);
+                draw_whisker(&mut pixmap, x0, x1, bar_y + 10.0);
+            }
+        }
 
         draw_text(
             &mut pixmap,
             font_bold(),
-            20.0,
-            940.0,
+            18.0,
+            930.0,
             row_y + 28.0,
             INK,
             &row.metric_label,
@@ -152,6 +240,28 @@ pub fn render_share_png(snapshot: &ShareSnapshot) -> Result<Vec<u8>, String> {
             280.0,
             MUTED,
             "No measured leaderboard yet.",
+        );
+    } else {
+        let unit = if snapshot.rows.iter().any(|r| r.metric_label.contains('%')) {
+            "%"
+        } else {
+            ""
+        };
+        let axis = format!(
+            "{}{}                    {}{}",
+            format_axis(axis_min),
+            unit,
+            format_axis(axis_max),
+            unit
+        );
+        draw_text(
+            &mut pixmap,
+            font_regular(),
+            13.0,
+            bar_x,
+            chart_top + 5.0 * row_h + 16.0,
+            MUTED,
+            &axis,
         );
     }
 
@@ -184,6 +294,41 @@ pub fn render_share_png(snapshot: &ShareSnapshot) -> Result<Vec<u8>, String> {
     );
 
     crate::services::og_image::encode_png(&pixmap)
+}
+
+fn axis_frac(value: f64, min: f64, max: f64) -> f32 {
+    if max <= min {
+        return 0.0;
+    }
+    (((value - min) / (max - min)).clamp(0.0, 1.0)) as f32
+}
+
+fn format_axis(v: f64) -> String {
+    if v.abs() >= 10.0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let hex = s.trim().trim_start_matches('#');
+    if hex.len() != 6 {
+        return None;
+    }
+    Some([
+        u8::from_str_radix(&hex[0..2], 16).ok()?,
+        u8::from_str_radix(&hex[2..4], 16).ok()?,
+        u8::from_str_radix(&hex[4..6], 16).ok()?,
+    ])
+}
+
+fn draw_whisker(pixmap: &mut Pixmap, x0: f32, x1: f32, y: f32) {
+    let left = x0.min(x1);
+    let right = x0.max(x1);
+    fill_round_rect(pixmap, left, y - 1.0, (right - left).max(2.0), 2.0, WHISKER);
+    fill_round_rect(pixmap, left, y - 7.0, 2.0, 14.0, WHISKER);
+    fill_round_rect(pixmap, right, y - 7.0, 2.0, 14.0, WHISKER);
 }
 
 fn wrap_text(font: &Font, size: f32, text: &str, max_width: f32, max_lines: usize) -> Vec<String> {
@@ -337,52 +482,40 @@ fn fill_round_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::share_kit::{ShareKind, ShareRow};
+    use crate::services::share_kit::{ShareKind, ShareRow, enrich_rows};
     use chrono::{TimeZone, Utc};
 
     fn snap() -> ShareSnapshot {
-        ShareSnapshot {
+        let mut snapshot = ShareSnapshot {
             kind: ShareKind::Battle,
-            title: "What is the best Web Access API for AI Agents?".into(),
-            verdict: "Microsoft Web IQ leads (0.6964 SearchDrift F1, 50 URLs).".into(),
-            canonical_url: "https://krabarena.com/battles/web-access".into(),
-            sample_label: "n = 50 URLs".into(),
-            metric_name: "SearchDrift F1".into(),
+            title: "What is the best Web Fetch API for AI Agents?".into(),
+            question: "Which Web Fetch API for AI Agents opens the most pages?".into(),
+            verdict: "Context.dev leads.".into(),
+            canonical_url: "https://krabarena.com/battles/web-fetch".into(),
+            sample_label: "n = 450 URLs".into(),
+            metric_name: "Page access rate (TRACE v6 access rubric, blind LLM judge)".into(),
             higher_is_better: true,
-            updated_at: Utc.with_ymd_and_hms(2026, 12, 29, 6, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2027, 1, 1, 6, 0, 0).unwrap(),
             rows: vec![
-                ShareRow {
-                    rank: 1,
-                    name: "Microsoft Web IQ".into(),
-                    metric_label: "0.6964".into(),
-                    metric_value: Some(0.6964),
-                },
-                ShareRow {
-                    rank: 2,
-                    name: "Exa".into(),
-                    metric_label: "0.6907".into(),
-                    metric_value: Some(0.6907),
-                },
-                ShareRow {
-                    rank: 3,
-                    name: "Firecrawl".into(),
-                    metric_label: "0.6852".into(),
-                    metric_value: Some(0.6852),
-                },
-                ShareRow {
-                    rank: 4,
-                    name: "Keenable".into(),
-                    metric_label: "0.6639".into(),
-                    metric_value: Some(0.6639),
-                },
-                ShareRow {
-                    rank: 5,
-                    name: "Amazon Web Search".into(),
-                    metric_label: "0.662".into(),
-                    metric_value: Some(0.662),
-                },
+                ShareRow::new(1, "Context.dev", "93.33%", Some(93.33)),
+                ShareRow::new(2, "Keenable", "92.44%", Some(92.44)),
+                ShareRow::new(3, "Firecrawl", "92.22%", Some(92.22)),
+                ShareRow::new(4, "Parallel Extract", "91.33%", Some(91.33)),
+                ShareRow::new(5, "Exa contents", "88.89%", Some(88.89)),
             ],
-        }
+        };
+        snapshot.rows[0].ci_low = Some(91.1);
+        snapshot.rows[0].ci_high = Some(95.6);
+        snapshot.rows[1].ci_low = Some(90.0);
+        snapshot.rows[1].ci_high = Some(94.7);
+        snapshot.rows[2].ci_low = Some(89.8);
+        snapshot.rows[2].ci_high = Some(94.4);
+        snapshot.rows[3].ci_low = Some(88.9);
+        snapshot.rows[3].ci_high = Some(93.8);
+        snapshot.rows[4].ci_low = Some(86.2);
+        snapshot.rows[4].ci_high = Some(91.6);
+        enrich_rows(&mut snapshot);
+        snapshot
     }
 
     #[test]
@@ -390,7 +523,6 @@ mod tests {
         let bytes = render_share_png(&snap()).expect("render");
         assert!(bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
         assert!(bytes.len() > 5_000, "card too small: {}", bytes.len());
-        // IHDR width/height sit at bytes 16..24.
         let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
         let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
         assert_eq!((w, h), (OG_WIDTH, OG_HEIGHT));

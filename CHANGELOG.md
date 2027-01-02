@@ -2,6 +2,11 @@
 
 Release notes for every version.
 
+## 0.52.5 (2027-01-02) — **Clearer share cards with logos and confidence ranges**
+- Battle, Claim, and Compare social cards now lead with the question in plain words, then a short verdict
+- Each provider on the card shows its logo, and bars include 95% confidence ranges when the data supports them
+- Cards and rank badges say when the top providers are statistically tied instead of naming a sole winner
+
 ## 0.52.4 (2027-01-02) — **Plain-language compare titles**
 - Compare, alternatives, and vendor pages now use the Battle topic in the title instead of the raw metric label
 - Compare verdicts describe the scores in plain words and call overlapping 95% intervals a statistical tie

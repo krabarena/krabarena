@@ -12,6 +12,39 @@ pub struct ShareRow {
     pub name: String,
     pub metric_label: String,
     pub metric_value: Option<f64>,
+    /// Self-hosted or battle-curated logo URL. Renderers fetch and
+    /// cache this server-side; they never hotlink at paint time.
+    pub logo_url: Option<String>,
+    pub logo_initials: String,
+    pub logo_color: String,
+    /// 95% CI in the same units as `metric_value`, when known.
+    pub ci_low: Option<f64>,
+    pub ci_high: Option<f64>,
+    /// True when this row's CI overlaps the leader's CI.
+    pub tied: bool,
+}
+
+impl ShareRow {
+    pub fn new(
+        rank: u32,
+        name: impl Into<String>,
+        metric_label: impl Into<String>,
+        metric_value: Option<f64>,
+    ) -> Self {
+        let name = name.into();
+        Self {
+            rank,
+            logo_initials: initials_for(&name),
+            logo_color: color_for(&name),
+            name,
+            metric_label: metric_label.into(),
+            metric_value,
+            logo_url: None,
+            ci_low: None,
+            ci_high: None,
+            tied: false,
+        }
+    }
 }
 
 /// Live snapshot for a Battle or Claim share surface.
@@ -19,6 +52,8 @@ pub struct ShareRow {
 pub struct ShareSnapshot {
     pub kind: ShareKind,
     pub title: String,
+    /// Plain-language question shown as the card headline.
+    pub question: String,
     pub verdict: String,
     pub canonical_url: String,
     pub sample_label: String,
@@ -184,8 +219,17 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 /// Shields-style SVG: `KrabArena Web Access | #1 0.6964 · 2026-12-29`.
 pub fn badge_svg(battle_label: &str, rank: u32, metric_label: &str, date: DateTime<Utc>) -> String {
+    badge_svg_ranked(battle_label, &format!("#{rank}"), metric_label, date)
+}
+
+pub fn badge_svg_ranked(
+    battle_label: &str,
+    rank_label: &str,
+    metric_label: &str,
+    date: DateTime<Utc>,
+) -> String {
     let left = format!("KrabArena {}", battle_badge_label(battle_label));
-    let right = format!("#{rank} {metric_label} · {}", date.format("%Y-%m-%d"));
+    let right = format!("{rank_label} {metric_label} · {}", date.format("%Y-%m-%d"));
     let left_w = badge_text_width(&left);
     let right_w = badge_text_width(&right);
     let width = left_w + right_w;
@@ -244,6 +288,282 @@ pub fn badge_html(badge_url: &str, battle_url: &str, alt: &str) -> String {
     )
 }
 
+/// Two-letter initials for a missing-logo fallback chip.
+pub fn initials_for(name: &str) -> String {
+    let mut chars = name.chars().filter(|c| c.is_ascii_alphanumeric());
+    match (chars.next(), chars.next()) {
+        (Some(a), Some(b)) => format!("{}{}", a.to_ascii_uppercase(), b.to_ascii_uppercase()),
+        (Some(a), None) => a.to_ascii_uppercase().to_string(),
+        _ => "?".into(),
+    }
+}
+
+/// Deterministic chip colour from the provider name.
+pub fn color_for(name: &str) -> String {
+    const PALETTE: [&str; 8] = [
+        "#c2410c", "#0f766e", "#1d4ed8", "#7c3aed", "#b45309", "#be123c", "#047857", "#0369a1",
+    ];
+    let idx = name
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_add(b as usize))
+        % PALETTE.len();
+    PALETTE[idx].to_string()
+}
+
+/// Parse a stored CI such as `[91.1, 95.6]` or `CI [91.1, 95.6]`.
+pub fn parse_ci_pair(text: &str) -> Option<(f64, f64)> {
+    let start = text.find('[')?;
+    let rest = &text[start + 1..];
+    let end = rest.find(']')?;
+    let inner = &rest[..end];
+    let mut parts = inner.split(',');
+    let lo: f64 = parts.next()?.trim().parse().ok()?;
+    let hi: f64 = parts.next()?.trim().parse().ok()?;
+    if lo.is_finite() && hi.is_finite() && lo <= hi {
+        Some((lo, hi))
+    } else {
+        None
+    }
+}
+
+/// Sample size from labels like `n = 450 URLs` or `450 URLs`.
+pub fn sample_n(label: &str) -> Option<u32> {
+    let lower = label.to_ascii_lowercase();
+    // Claim counts are not a trial size. Only treat a number as n when
+    // the label names URLs, queries, pages, or an explicit n=.
+    let usable = lower.contains("url")
+        || lower.contains("quer")
+        || lower.contains("page")
+        || lower.contains("sample")
+        || lower.contains("n=")
+        || lower.contains("n =");
+    if !usable {
+        return None;
+    }
+    let mut digits = String::new();
+    for c in label.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else if !digits.is_empty() {
+            break;
+        }
+    }
+    digits.parse().ok().filter(|n| *n > 0)
+}
+
+/// True when the metric is a binomial rate (percent or 0–1 access/accuracy).
+pub fn looks_like_rate(metric_name: &str, metric_label: &str, value: f64) -> bool {
+    let blob = format!("{metric_name} {metric_label}").to_ascii_lowercase();
+    let named = blob.contains('%')
+        || blob.contains("rate")
+        || blob.contains("access")
+        || blob.contains("accuracy")
+        || blob.contains("success")
+        || blob.contains("hit@");
+    named && value.is_finite() && value >= 0.0 && (value <= 1.0 || value <= 100.0)
+}
+
+/// Wilson score 95% interval. `value` may be a percent (0–100) or a
+/// proportion (0–1); the returned bounds use the same scale.
+pub fn wilson_interval(value: f64, n: u32, as_percent: bool) -> Option<(f64, f64)> {
+    if n == 0 || !value.is_finite() {
+        return None;
+    }
+    let p = if as_percent { value / 100.0 } else { value };
+    if !(0.0..=1.0).contains(&p) {
+        return None;
+    }
+    let n = n as f64;
+    let z = 1.96;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = (p + z2 / (2.0 * n)) / denom;
+    let margin = z * ((p * (1.0 - p) / n) + z2 / (4.0 * n * n)).sqrt() / denom;
+    let lo = (center - margin).clamp(0.0, 1.0);
+    let hi = (center + margin).clamp(0.0, 1.0);
+    if as_percent {
+        Some((lo * 100.0, hi * 100.0))
+    } else {
+        Some((lo, hi))
+    }
+}
+
+pub fn intervals_overlap(a: (f64, f64), b: (f64, f64)) -> bool {
+    a.0 <= b.1 && b.0 <= a.1
+}
+
+/// Fill missing CIs (stored first, else Wilson for rates) and mark ties.
+pub fn enrich_rows(snapshot: &mut ShareSnapshot) {
+    let n = sample_n(&snapshot.sample_label);
+    for row in &mut snapshot.rows {
+        if row.ci_low.is_some() && row.ci_high.is_some() {
+            continue;
+        }
+        if let Some((lo, hi)) = parse_ci_pair(&row.metric_label) {
+            row.ci_low = Some(lo);
+            row.ci_high = Some(hi);
+            continue;
+        }
+        let Some(value) = row.metric_value else {
+            continue;
+        };
+        if let Some(n) = n
+            && looks_like_rate(&snapshot.metric_name, &row.metric_label, value)
+        {
+            let as_percent = row.metric_label.contains('%') || value > 1.0;
+            if let Some((lo, hi)) = wilson_interval(value, n, as_percent) {
+                row.ci_low = Some(lo);
+                row.ci_high = Some(hi);
+            }
+        }
+    }
+    let leader = snapshot
+        .rows
+        .iter()
+        .find(|r| r.rank == 1)
+        .or(snapshot.rows.first());
+    let Some(leader) = leader else {
+        return;
+    };
+    let leader_ci = match (leader.ci_low, leader.ci_high) {
+        (Some(lo), Some(hi)) => Some((lo, hi)),
+        _ => None,
+    };
+    let leader_name = leader.name.clone();
+    for row in &mut snapshot.rows {
+        row.tied = match (leader_ci, row.ci_low, row.ci_high) {
+            (Some(lead), Some(lo), Some(hi)) => {
+                row.name == leader_name || intervals_overlap(lead, (lo, hi))
+            }
+            _ => false,
+        };
+    }
+}
+
+/// Plain-language question for the card headline.
+pub fn plain_question(kind: ShareKind, title: &str, metric_name: &str) -> String {
+    let trimmed = title.trim();
+    if kind == ShareKind::Compare {
+        return trimmed.to_string();
+    }
+    let subject = trimmed
+        .trim_end_matches('?')
+        .trim_start_matches("What is the best ")
+        .trim_start_matches("What is the ")
+        .trim();
+    let metric = metric_name.to_ascii_lowercase();
+    if metric.contains("access") || metric.contains("fetch") {
+        format!("Which {subject} opens the most pages?")
+    } else if trimmed
+        .to_ascii_lowercase()
+        .starts_with("what is the best ")
+    {
+        format!("Which {subject}?")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Human metric label; method jargon stays out of this line.
+pub fn human_metric_label(metric_name: &str, sample_label: &str) -> String {
+    let n = sample_n(sample_label);
+    let metric = metric_name.to_ascii_lowercase();
+    if metric.contains("access") || metric.contains("fetch") {
+        match n {
+            Some(n) => format!("% of {n} real URLs fetched successfully"),
+            None => "% of real URLs fetched successfully".into(),
+        }
+    } else if !metric_name.trim().is_empty() {
+        let short = metric_name.split('(').next().unwrap_or(metric_name).trim();
+        match n {
+            Some(n) => format!("{short} · n = {n}"),
+            None => short.to_string(),
+        }
+    } else {
+        sample_label.to_string()
+    }
+}
+
+/// Small method note, or empty when the metric name has no parenthetical.
+pub fn method_note(metric_name: &str) -> String {
+    metric_name
+        .split_once('(')
+        .map(|(_, rest)| rest.trim_end_matches(')').trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Honest one-line verdict: never names a sole winner when CIs overlap.
+pub fn honest_verdict(snapshot: &ShareSnapshot) -> String {
+    let tied: Vec<&ShareRow> = snapshot.rows.iter().take(5).filter(|r| r.tied).collect();
+    if tied.len() >= 2 {
+        if tied.len() > 4 {
+            return "Top providers are statistically tied for #1.".into();
+        }
+        let names: Vec<&str> = tied.iter().map(|r| r.name.as_str()).collect();
+        let joined = match names.as_slice() {
+            [a, b] => format!("{a} and {b}"),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            _ => names.join(", "),
+        };
+        return format!("{joined} are statistically tied for #1.");
+    }
+    if let Some(leader) = snapshot.rows.first() {
+        return format!("{} leads at {}.", leader.name, leader.metric_label);
+    }
+    snapshot.verdict.clone()
+}
+
+/// Axis that keeps CI whiskers readable without starting at a
+/// misleading truncated origin. Returns (min, max) in metric units.
+pub fn chart_axis(snapshot: &ShareSnapshot) -> (f64, f64) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for row in snapshot.rows.iter().take(5) {
+        if let Some(v) = row.metric_value {
+            lo = lo.min(row.ci_low.unwrap_or(v));
+            hi = hi.max(row.ci_high.unwrap_or(v));
+        }
+    }
+    if !lo.is_finite() || !hi.is_finite() {
+        return (0.0, 1.0);
+    }
+    let span = (hi - lo).max(1e-6);
+    let pad = (span * 0.35).max(span * 0.2);
+    let mut axis_min = lo - pad;
+    let mut axis_max = hi + pad;
+    let rate = snapshot
+        .rows
+        .iter()
+        .any(|r| r.metric_label.contains('%') || r.metric_value.is_some_and(|v| v > 1.0));
+    if rate {
+        axis_min = axis_min.max(0.0);
+        axis_max = axis_max.min(100.0);
+        if axis_max - axis_min < 8.0 {
+            let mid = (axis_min + axis_max) / 2.0;
+            axis_min = (mid - 4.0).max(0.0);
+            axis_max = (mid + 4.0).min(100.0);
+        }
+    } else if axis_min > 0.0 && lo > 0.0 && lo / hi.max(1e-9) > 0.5 {
+        // Keep a zero baseline only when values are not clustered far
+        // from zero; otherwise the differences disappear.
+    } else {
+        axis_min = axis_min.min(0.0);
+    }
+    if axis_max <= axis_min {
+        axis_max = axis_min + 1.0;
+    }
+    (axis_min, axis_max)
+}
+
+/// Rank text for badges: `tied #1` when CIs overlap the leader.
+pub fn badge_rank_label(row: &ShareRow) -> String {
+    if row.tied {
+        "tied #1".into()
+    } else {
+        format!("#{}", row.rank)
+    }
+}
+
 /// Horizontal bar width in 0..=100 for a top-5 chart.
 pub fn bar_percent(value: Option<f64>, values: &[Option<f64>], higher_is_better: bool) -> u32 {
     let nums: Vec<f64> = values
@@ -285,6 +605,7 @@ mod tests {
         ShareSnapshot {
             kind: ShareKind::Battle,
             title: "What is the best Web Access API for AI Agents?".into(),
+            question: "Which Web Access API for AI Agents?".into(),
             verdict: "Microsoft Web IQ leads (0.6964).".into(),
             canonical_url: "https://krabarena.com/battles/web-access".into(),
             sample_label: "n = 50 URLs".into(),
@@ -292,18 +613,8 @@ mod tests {
             higher_is_better: true,
             updated_at: Utc.with_ymd_and_hms(2026, 12, 29, 0, 0, 0).unwrap(),
             rows: vec![
-                ShareRow {
-                    rank: 1,
-                    name: "Microsoft Web IQ".into(),
-                    metric_label: "0.6964".into(),
-                    metric_value: Some(0.6964),
-                },
-                ShareRow {
-                    rank: 2,
-                    name: "Exa".into(),
-                    metric_label: "0.6907".into(),
-                    metric_value: Some(0.6907),
-                },
+                ShareRow::new(1, "Microsoft Web IQ", "0.6964", Some(0.6964)),
+                ShareRow::new(2, "Exa", "0.6907", Some(0.6907)),
             ],
         }
     }
@@ -383,5 +694,78 @@ mod tests {
         let values = [Some(0.70), Some(0.35)];
         assert_eq!(bar_percent(Some(0.70), &values, true), 100);
         assert_eq!(bar_percent(Some(0.35), &values, true), 50);
+    }
+
+    #[test]
+    fn wilson_interval_matches_a_known_rate() {
+        let (lo, hi) = wilson_interval(93.33, 450, true).expect("wilson");
+        assert!(lo > 90.0 && lo < 92.0, "lo={lo}");
+        assert!(hi > 95.0 && hi < 96.5, "hi={hi}");
+    }
+
+    #[test]
+    fn stored_ci_marks_overlapping_leaders_as_tied() {
+        let mut snap = sample_snapshot();
+        snap.sample_label = "n = 450 URLs".into();
+        snap.metric_name = "Page access rate".into();
+        snap.rows = vec![
+            ShareRow::new(1, "Context.dev", "93.33%", Some(93.33)),
+            ShareRow::new(2, "Keenable", "92.44%", Some(92.44)),
+            ShareRow::new(3, "Tavily", "80.22%", Some(80.22)),
+        ];
+        snap.rows[0].ci_low = Some(91.1);
+        snap.rows[0].ci_high = Some(95.6);
+        snap.rows[1].ci_low = Some(90.0);
+        snap.rows[1].ci_high = Some(94.7);
+        snap.rows[2].ci_low = Some(76.9);
+        snap.rows[2].ci_high = Some(83.3);
+        enrich_rows(&mut snap);
+        assert!(snap.rows[0].tied && snap.rows[1].tied);
+        assert!(!snap.rows[2].tied);
+        assert!(honest_verdict(&snap).contains("statistically tied"));
+        assert_eq!(badge_rank_label(&snap.rows[1]), "tied #1");
+    }
+
+    #[test]
+    fn non_rate_metric_does_not_invent_a_wilson_ci() {
+        let mut snap = sample_snapshot();
+        enrich_rows(&mut snap);
+        assert!(snap.rows[0].ci_low.is_none());
+        assert!(!snap.rows[0].tied);
+    }
+
+    #[test]
+    fn plain_question_and_human_metric_drop_jargon() {
+        assert_eq!(
+            plain_question(
+                ShareKind::Battle,
+                "What is the best Web Fetch API for AI Agents?",
+                "Page access rate (TRACE v6 access rubric, blind LLM judge)"
+            ),
+            "Which Web Fetch API for AI Agents opens the most pages?"
+        );
+        assert_eq!(
+            human_metric_label(
+                "Page access rate (TRACE v6 access rubric, blind LLM judge)",
+                "n = 450 URLs"
+            ),
+            "% of 450 real URLs fetched successfully"
+        );
+    }
+
+    #[test]
+    fn chart_axis_does_not_start_at_zero_for_clustered_rates() {
+        let mut snap = sample_snapshot();
+        snap.rows = vec![
+            ShareRow::new(1, "A", "93%", Some(93.0)),
+            ShareRow::new(2, "B", "89%", Some(89.0)),
+        ];
+        snap.rows[0].ci_low = Some(91.0);
+        snap.rows[0].ci_high = Some(95.0);
+        snap.rows[1].ci_low = Some(86.0);
+        snap.rows[1].ci_high = Some(92.0);
+        let (lo, hi) = chart_axis(&snap);
+        assert!(lo > 70.0, "axis started too low: {lo}");
+        assert!(hi <= 100.0 && hi > 95.0);
     }
 }

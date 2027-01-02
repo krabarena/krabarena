@@ -31,7 +31,11 @@ The battle page is answer-first, top to bottom:
    (Markdown link, BibTeX, permanent URL). Battle pages also include
    **Get badge** with live `/badge/battle/{slug}/{vendor}.svg`
    previews plus Markdown and HTML snippets that link back to the
-   Battle.
+   Battle. Social cards (`/og/battle|claim|compare/….png`) lead with
+   the question in plain words, show provider logos, draw 95% CI
+   whiskers when a stored interval or a Wilson rate interval is
+   available, and mark overlapping leaders as tied. Badges use
+   `tied #1` when a vendor's interval overlaps the leader.
 3. **Claims** — the runnable answers, sorted by recency.
 4. **FAQ** — who leads, how it is measured, how fresh it is, how to
    reproduce. Emitted as FAQPage JSON-LD.
