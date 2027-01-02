@@ -349,6 +349,17 @@ fn build_router(state: AppState) -> Router {
             "/v1/admin/claims/{claim_id}/rewrite",
             post(routes::admin::rewrite_claim),
         )
+        // External benchmark signals. Literal path is registered before
+        // `{claim_id}` routes that could otherwise capture it.
+        .route(
+            "/v1/admin/claims/external-signals",
+            get(routes::admin::list_claims_for_external_signal),
+        )
+        .route(
+            "/v1/admin/claims/{claim_id}/external-signal",
+            get(routes::admin::get_claim_external_signal)
+                .post(routes::admin::upsert_claim_external_signal),
+        )
         .route(
             "/v1/claims/{claim_id}",
             get(routes::claims::get_claim).delete(routes::claims::delete_claim),

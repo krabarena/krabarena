@@ -41,6 +41,11 @@ class ClaimPage(LoadableComponent):
         return self.page.locator("[data-claim-verdict]")
 
     @property
+    def external_signal(self):
+        """Optional 'Based on <benchmark>' line. Absent until enrichment lands."""
+        return self.page.locator("[data-claim-external-signal]")
+
+    @property
     def leaderboard(self):
         """Open Claim leaderboard; absent when the Claim has no benchmark rows."""
         return self.page.locator("[data-claim-leaderboard]")

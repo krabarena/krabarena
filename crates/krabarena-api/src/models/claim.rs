@@ -261,6 +261,15 @@ pub struct ClaimResponse {
     /// `None` on legacy claims and any claim reviewed before migration 067.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<serde_json::Value>,
+    /// 0..=1 external popularity score for the benchmark this Claim
+    /// is built on. NULL when enrichment has not finished or the
+    /// benchmark is unknown. Battle leaderboard selection may read
+    /// this when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_signal_score: Option<f64>,
+    /// Benchmark identity plus API-sourced popularity counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_signal: Option<crate::services::external_signal::ExternalSignal>,
     pub urls: ClaimUrls,
 }
 
@@ -422,6 +431,8 @@ impl From<ClaimRow> for ClaimResponse {
             topic,
             topic_tags,
             presentation: row.presentation.clone(),
+            external_signal_score: None,
+            external_signal: None,
             urls: ClaimUrls {
                 web_url: format!(
                     "https://krabarena.com/claims/{}",

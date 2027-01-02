@@ -126,8 +126,8 @@ async fn battle_claim_list_query_count_does_not_grow_with_claims() {
 
     assert_eq!(small_queries, big_queries);
     assert!(
-        big_queries <= 2,
-        "expected list + one author batch, got {big_queries}"
+        big_queries <= 3,
+        "expected list + one author batch + one external-signal batch, got {big_queries}"
     );
 
     for item in &big_items {
