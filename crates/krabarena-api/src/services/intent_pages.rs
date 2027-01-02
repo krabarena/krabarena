@@ -131,6 +131,7 @@ pub struct MeasuredRow {
     pub rank: u32,
     pub score: f64,
     pub metrics: BTreeMap<String, f64>,
+    pub notes: String,
 }
 
 #[derive(Debug, Clone)]
@@ -358,6 +359,7 @@ pub fn measured_claim_from_parts(
             rank: entry.rank,
             score: entry.score,
             metrics: entry.metrics.clone().unwrap_or_default(),
+            notes: entry.notes.clone().unwrap_or_default(),
         });
     }
     if rows.is_empty() {
@@ -897,6 +899,7 @@ pub struct ComparePage {
     pub right_rank: u32,
     pub left_score_label: String,
     pub right_score_label: String,
+    pub methodology: String,
 }
 
 pub fn build_compare_page(corpus: &IntentCorpus, pair_slug: &str) -> Option<ComparePage> {
@@ -920,7 +923,7 @@ pub fn build_compare_page(corpus: &IntentCorpus, pair_slug: &str) -> Option<Comp
     }
 
     let mut metric_rows = vec![MetricCell {
-        label: latest.metric.clone(),
+        label: plain_metric_label(&latest.metric),
         left: format_metric_compact(
             left_row.score,
             latest.metric_unit.as_deref(),
@@ -955,16 +958,16 @@ pub fn build_compare_page(corpus: &IntentCorpus, pair_slug: &str) -> Option<Comp
         let Some(rr) = row_for(claim, &right.identity) else {
             continue;
         };
-        let winner = match compare_scores(lr.score, rr.score, claim.higher_is_better) {
-            std::cmp::Ordering::Greater => {
+        let winner = match compare_outcome(claim, lr, rr) {
+            CompareOutcome::Left => {
                 left_wins += 1;
                 left.display_name.clone()
             }
-            std::cmp::Ordering::Less => {
+            CompareOutcome::Right => {
                 right_wins += 1;
                 right.display_name.clone()
             }
-            std::cmp::Ordering::Equal => {
+            CompareOutcome::Tie | CompareOutcome::StatisticalTie => {
                 ties += 1;
                 "Tie".to_string()
             }
@@ -1025,15 +1028,17 @@ pub fn build_compare_page(corpus: &IntentCorpus, pair_slug: &str) -> Option<Comp
         claims.len(),
         &sample_label,
     );
-    let metric_for_h1 = latest.metric.trim();
-    let h1 = if metric_for_h1.is_empty() {
-        format!("{} vs {}: benchmark", left.display_name, right.display_name)
-    } else {
-        format!(
-            "{} vs {}: {} benchmark",
-            left.display_name, right.display_name, metric_for_h1
-        )
-    };
+    let question = intent_question(
+        latest.battle_title.as_deref().unwrap_or(""),
+        latest.battle_slug.as_deref().unwrap_or(""),
+        &latest.battle_tags,
+    );
+    let year = updated_at.format("%Y");
+    let h1 = format!(
+        "{} vs {}: {} ({} benchmark)",
+        left.display_name, right.display_name, question, year
+    );
+    let methodology = compare_methodology(latest, claims.len());
 
     let faq = vec![
         (
@@ -1045,16 +1050,7 @@ pub fn build_compare_page(corpus: &IntentCorpus, pair_slug: &str) -> Option<Comp
                 "How were {} and {} measured?",
                 left.display_name, right.display_name
             ),
-            format!(
-                "Both appear on the same KrabArena Claim leaderboard{} across {} shared Claim{}. The table lists the measured headline metric and any secondary metrics both rows recorded.",
-                latest
-                    .battle_title
-                    .as_deref()
-                    .map(|t| format!(" in {t}"))
-                    .unwrap_or_default(),
-                claims.len(),
-                if claims.len() == 1 { "" } else { "s" }
-            ),
+            methodology.clone(),
         ),
         (
             "When was this comparison updated?".to_string(),
@@ -1100,6 +1096,7 @@ pub fn build_compare_page(corpus: &IntentCorpus, pair_slug: &str) -> Option<Comp
             latest.metric_unit.as_deref(),
             Some(&latest.metric),
         ),
+        methodology,
     })
 }
 
@@ -1161,25 +1158,34 @@ fn compare_verdict(
         latest.metric_unit.as_deref(),
         Some(&latest.metric),
     );
-    let delta = (left_row.score - right_row.score).abs();
-    let delta_label =
-        format_metric_compact(delta, latest.metric_unit.as_deref(), Some(&latest.metric));
-    let latest_winner =
-        match compare_scores(left_row.score, right_row.score, latest.higher_is_better) {
-            std::cmp::Ordering::Greater => Some(left.display_name.as_str()),
-            std::cmp::Ordering::Less => Some(right.display_name.as_str()),
-            std::cmp::Ordering::Equal => None,
-        };
-    let first = match latest_winner {
-        Some(winner) => format!(
-            "On the latest shared Claim, {winner} leads on {} ({left_name} {left_score} vs {right_name} {right_score}, a {delta_label} gap; {sample_label}).",
-            latest.metric,
-            left_name = left.display_name,
-            right_name = right.display_name,
+    let plain = plain_metric_label(&latest.metric);
+    let n = sample_n_for_pair(latest, left_row, right_row);
+    let first = match compare_outcome(latest, left_row, right_row) {
+        CompareOutcome::Left => plain_lead_sentence(
+            &left.display_name,
+            &right.display_name,
+            &left_score,
+            &right_score,
+            latest,
+            n,
+            sample_label,
         ),
-        None => format!(
-            "On the latest shared Claim, {} and {} tie on {} at {left_score} ({sample_label}).",
-            left.display_name, right.display_name, latest.metric
+        CompareOutcome::Right => plain_lead_sentence(
+            &right.display_name,
+            &left.display_name,
+            &right_score,
+            &left_score,
+            latest,
+            n,
+            sample_label,
+        ),
+        CompareOutcome::Tie => format!(
+            "On the latest shared Claim, {} and {} tie on {plain} at {left_score} ({sample_label}).",
+            left.display_name, right.display_name
+        ),
+        CompareOutcome::StatisticalTie => format!(
+            "On the latest shared Claim, {} and {} are statistically tied on {plain} ({} {left_score} vs {} {right_score}; {sample_label}). Their 95% confidence intervals overlap.",
+            left.display_name, right.display_name, left.display_name, right.display_name
         ),
     };
     let second = format!(
@@ -1189,6 +1195,308 @@ fn compare_verdict(
         right.display_name,
     );
     format!("{first} {second}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompareOutcome {
+    Left,
+    Right,
+    Tie,
+    StatisticalTie,
+}
+
+fn compare_outcome(
+    claim: &MeasuredClaim,
+    left: &MeasuredRow,
+    right: &MeasuredRow,
+) -> CompareOutcome {
+    if intervals_overlap(claim, left, right) {
+        return CompareOutcome::StatisticalTie;
+    }
+    match compare_scores(left.score, right.score, claim.higher_is_better) {
+        std::cmp::Ordering::Greater => CompareOutcome::Left,
+        std::cmp::Ordering::Less => CompareOutcome::Right,
+        std::cmp::Ordering::Equal => CompareOutcome::Tie,
+    }
+}
+
+fn intervals_overlap(claim: &MeasuredClaim, left: &MeasuredRow, right: &MeasuredRow) -> bool {
+    let Some((ll, lh)) = confidence_interval(claim, left) else {
+        return false;
+    };
+    let Some((rl, rh)) = confidence_interval(claim, right) else {
+        return false;
+    };
+    ll <= rh && rl <= lh
+}
+
+fn confidence_interval(claim: &MeasuredClaim, row: &MeasuredRow) -> Option<(f64, f64)> {
+    if let Some(bounds) = parse_ci_bounds(&row.notes) {
+        return Some(bounds);
+    }
+    let n = row_sample_n(row).or(claim.sample_n)?;
+    let p = as_proportion(row.score, claim.metric_unit.as_deref(), &claim.metric)?;
+    let (lo, hi) = wilson_interval(p, n)?;
+    if score_is_percent(row.score, claim.metric_unit.as_deref(), &claim.metric) {
+        Some((lo * 100.0, hi * 100.0))
+    } else {
+        Some((lo, hi))
+    }
+}
+
+fn parse_ci_bounds(notes: &str) -> Option<(f64, f64)> {
+    let idx = notes.find("CI [")?;
+    let rest = &notes[idx + 4..];
+    let end = rest.find(']')?;
+    let inner = rest[..end].trim();
+    let (a, b) = inner.split_once(',')?;
+    let low = a.trim().parse::<f64>().ok()?;
+    let high = b.trim().parse::<f64>().ok()?;
+    if low.is_finite() && high.is_finite() {
+        Some((low.min(high), low.max(high)))
+    } else {
+        None
+    }
+}
+
+fn wilson_interval(p: f64, n: f64) -> Option<(f64, f64)> {
+    if !(0.0..=1.0).contains(&p) || n < 1.0 {
+        return None;
+    }
+    let z = 1.96;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = p + z2 / (2.0 * n);
+    let margin = z * ((p * (1.0 - p) / n) + z2 / (4.0 * n * n)).sqrt();
+    Some((
+        ((center - margin) / denom).clamp(0.0, 1.0),
+        ((center + margin) / denom).clamp(0.0, 1.0),
+    ))
+}
+
+fn as_proportion(score: f64, unit: Option<&str>, metric: &str) -> Option<f64> {
+    if !score.is_finite() {
+        return None;
+    }
+    if score_is_percent(score, unit, metric) && (0.0..=100.0).contains(&score) {
+        return Some(score / 100.0);
+    }
+    if (0.0..=1.0).contains(&score) && metric_looks_like_rate(metric) {
+        return Some(score);
+    }
+    None
+}
+
+fn score_is_percent(score: f64, unit: Option<&str>, metric: &str) -> bool {
+    let unit = unit.unwrap_or("").trim();
+    unit == "%"
+        || metric.contains('%')
+        || metric.to_ascii_lowercase().contains("pct")
+        || metric.to_ascii_lowercase().contains("percent")
+        || ((0.0..=100.0).contains(&score) && metric_looks_like_rate(metric) && score > 1.0)
+}
+
+fn metric_looks_like_rate(metric: &str) -> bool {
+    let m = metric.to_ascii_lowercase();
+    [
+        "rate", "pct", "percent", "accuracy", "recall", "access", "success",
+    ]
+    .iter()
+    .any(|n| m.contains(n))
+}
+
+fn row_sample_n(row: &MeasuredRow) -> Option<f64> {
+    for key in SAMPLE_KEYS {
+        if let Some(v) = row.metrics.get(*key) {
+            if v.is_finite() && *v > 0.0 {
+                return Some(*v);
+            }
+        }
+    }
+    parse_sample_from_text(&row.notes)
+}
+
+fn sample_n_for_pair(
+    claim: &MeasuredClaim,
+    left: &MeasuredRow,
+    right: &MeasuredRow,
+) -> Option<f64> {
+    row_sample_n(left)
+        .or_else(|| row_sample_n(right))
+        .or(claim.sample_n)
+}
+
+fn plain_lead_sentence(
+    winner: &str,
+    loser: &str,
+    winner_score: &str,
+    loser_score: &str,
+    claim: &MeasuredClaim,
+    n: Option<f64>,
+    sample_label: &str,
+) -> String {
+    let metric = claim.metric.to_ascii_lowercase();
+    if metric.contains("access") || metric.contains("fetch") {
+        if let Some(n) = n {
+            return format!(
+                "{winner} fetched {winner_score} of {} test pages vs {loser} {loser_score}.",
+                trim_float(n)
+            );
+        }
+    }
+    format!(
+        "On the latest shared Claim, {winner} leads on {} ({winner} {winner_score} vs {loser} {loser_score}; {sample_label}).",
+        plain_metric_label(&claim.metric)
+    )
+}
+
+pub fn plain_metric_label(metric: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for c in metric.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            other if depth == 0 => out.push(other),
+            _ => {}
+        }
+    }
+    let collapsed = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        "the headline metric".to_string()
+    } else {
+        collapsed.to_ascii_lowercase()
+    }
+}
+
+pub fn intent_question(battle_title: &str, battle_slug: &str, tags: &[String]) -> String {
+    let title = battle_title.trim().trim_end_matches('?').trim();
+    let lower = title.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("what is the best ") {
+        return which_works_better(rest);
+    }
+    if lower.starts_with("which ") {
+        return format!("{}?", restore_acronyms(title));
+    }
+    let mut hay = lower.clone();
+    hay.push(' ');
+    hay.push_str(&battle_slug.to_ascii_lowercase());
+    for tag in tags {
+        hay.push(' ');
+        hay.push_str(&tag.to_ascii_lowercase());
+    }
+    if hay.contains("web-fetch") || hay.contains("web fetch") {
+        return "which web fetch API works better for AI agents?".into();
+    }
+    if hay.contains("web-access") || hay.contains("web access") {
+        return "which web access API works better for AI agents?".into();
+    }
+    if hay.contains("web-search") || hay.contains("web search") || hay.contains("search api") {
+        return "which web search API works better for AI agents?".into();
+    }
+    if hay.contains("news") {
+        return "which news API works better for AI agents?".into();
+    }
+    if !title.is_empty() {
+        return format!(
+            "which option works better for {}?",
+            restore_acronyms(&title.to_ascii_lowercase())
+        );
+    }
+    "which tool works better for AI agents?".into()
+}
+
+fn which_works_better(rest_lower: &str) -> String {
+    if let Some((subject, audience)) = rest_lower.split_once(" for ") {
+        format!(
+            "which {} works better for {}?",
+            restore_acronyms(subject),
+            restore_acronyms(audience)
+        )
+    } else {
+        format!("which {} works better?", restore_acronyms(rest_lower))
+    }
+}
+
+fn restore_acronyms(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| match word {
+            "api" | "apis" => word.to_ascii_uppercase(),
+            "ai" => "AI".into(),
+            "ocr" => "OCR".into(),
+            "pdf" | "pdfs" => word.to_ascii_uppercase(),
+            "html" => "HTML".into(),
+            "llm" | "llms" => word.to_ascii_uppercase(),
+            "url" | "urls" => word.to_ascii_uppercase(),
+            other => other.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn compare_methodology(latest: &MeasuredClaim, claim_count: usize) -> String {
+    let battle = latest
+        .battle_title
+        .as_deref()
+        .map(|t| format!(" in {t}"))
+        .unwrap_or_default();
+    let metric = latest.metric.trim();
+    let metric_clause = if metric.is_empty() {
+        String::new()
+    } else {
+        format!(" The newest shared Claim scored {metric}.")
+    };
+    format!(
+        "Both appear on the same KrabArena Claim leaderboard{battle} across {claim_count} shared Claim{}.{metric_clause} The table lists the measured headline metric and any secondary metrics both rows recorded.",
+        if claim_count == 1 { "" } else { "s" }
+    )
+}
+
+fn primary_battle_for_vendor<'a>(
+    corpus: &'a IntentCorpus,
+    vendor: &VendorRecord,
+) -> Option<&'a MeasuredClaim> {
+    let mut counts: HashMap<Uuid, (usize, bool, &'a MeasuredClaim)> = HashMap::new();
+    for claim in &corpus.claims {
+        if !claim_has(claim, &vendor.identity) {
+            continue;
+        }
+        let Some(battle_id) = claim.battle_id else {
+            continue;
+        };
+        let entry = counts
+            .entry(battle_id)
+            .or_insert((0, claim.in_focus_area(), claim));
+        entry.0 += 1;
+        if claim.in_focus_area() {
+            entry.1 = true;
+        }
+    }
+    counts
+        .into_values()
+        .max_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)))
+        .map(|(_, _, claim)| claim)
+}
+
+fn topic_for_vendor(corpus: &IntentCorpus, vendor: &VendorRecord) -> (String, String) {
+    if let Some(claim) = primary_battle_for_vendor(corpus, vendor) {
+        let question = intent_question(
+            claim.battle_title.as_deref().unwrap_or(""),
+            claim.battle_slug.as_deref().unwrap_or(""),
+            &claim.battle_tags,
+        );
+        let topic = question
+            .strip_prefix("which ")
+            .and_then(|rest| rest.strip_suffix('?'))
+            .map(|rest| rest.replace(" works better for ", " for "))
+            .unwrap_or_else(|| "AI agent tools".into());
+        (question, topic)
+    } else {
+        (
+            "which tool works better for AI agents?".into(),
+            "AI agent tools".into(),
+        )
+    }
 }
 
 fn humanize_metric_key(key: &str) -> String {
@@ -1302,6 +1610,8 @@ pub fn build_alternatives_page(corpus: &IntentCorpus, slug: &str) -> Option<Alte
         return None;
     }
     let top = &rows[0];
+    let (question, _) = topic_for_vendor(corpus, vendor);
+    let year = updated_at.format("%Y");
     let verdict = format!(
         "{} alternatives ranked from KrabArena Battles: {} shares measured Claims with {} ({} vs {} on {}). Ranked by how many Claims measured both.",
         vendor.display_name,
@@ -1309,7 +1619,7 @@ pub fn build_alternatives_page(corpus: &IntentCorpus, slug: &str) -> Option<Alte
         top.display_name,
         top.vendor_score,
         top.alt_score,
-        top.latest_metric
+        plain_metric_label(&top.latest_metric)
     );
     let faq = vec![
         (
@@ -1325,8 +1635,8 @@ pub fn build_alternatives_page(corpus: &IntentCorpus, slug: &str) -> Option<Alte
         vendor_name: vendor.display_name.clone(),
         vendor_slug: vendor.slug.clone(),
         h1: format!(
-            "{} alternatives: ranked benchmark results",
-            vendor.display_name
+            "{} alternatives: {} ({} benchmark)",
+            vendor.display_name, question, year
         ),
         verdict,
         updated_at,
@@ -1433,6 +1743,8 @@ pub fn build_vendor_page(corpus: &IntentCorpus, slug: &str) -> Option<VendorPage
         latest.metric_unit.as_deref(),
         Some(&latest.metric),
     );
+    let (_, topic) = topic_for_vendor(corpus, vendor);
+    let year = updated_at.format("%Y");
     let verdict = format!(
         "{} appears in {} Claim{} across {} Battle{}. On the newest Claim it ranks #{} with {} on {}.",
         vendor.display_name,
@@ -1446,7 +1758,7 @@ pub fn build_vendor_page(corpus: &IntentCorpus, slug: &str) -> Option<VendorPage
         },
         latest_row.rank,
         latest_score,
-        latest.metric
+        plain_metric_label(&latest.metric)
     );
     let compare_links =
         compare_links_for_row_gated(corpus, &corpus.claims, &vendor.display_name, 24, true);
@@ -1468,7 +1780,10 @@ pub fn build_vendor_page(corpus: &IntentCorpus, slug: &str) -> Option<VendorPage
     Some(VendorPage {
         display_name: vendor.display_name.clone(),
         slug: vendor.slug.clone(),
-        h1: format!("{} benchmark results", vendor.display_name),
+        h1: format!(
+            "{}: {} benchmark results ({})",
+            vendor.display_name, topic, year
+        ),
         verdict,
         updated_at,
         battles: battles.into_values().collect(),
@@ -1505,6 +1820,7 @@ pub fn measured_claims_from_leaderboards(
                         rank: 0,
                         score: 0.0,
                         metrics: BTreeMap::new(),
+                        notes: String::new(),
                     })
                 })
                 .collect();
@@ -1623,24 +1939,86 @@ mod tests {
     fn compare_verdict_uses_measured_scores_and_sample_size() {
         let corpus = build_corpus(vec![claim(1, &[("Exa", 90.0), ("Tavily", 80.0)], true)]);
         let page = build_compare_page(&corpus, "exa-vs-tavily").unwrap();
-        assert_eq!(page.h1, "Exa vs Tavily: accuracy benchmark");
+        assert_eq!(
+            page.h1,
+            "Exa vs Tavily: which web access API works better for AI agents? (2027 benchmark)"
+        );
+        assert!(!page.h1.to_ascii_lowercase().contains("accuracy"));
         assert!(page.verdict.contains("Exa"));
         assert!(page.verdict.contains("90"));
         assert!(page.verdict.contains("80"));
         assert!(page.verdict.contains("n=50"));
+        assert!(page.verdict.contains("statistically tied"));
+        assert!(page.methodology.contains("accuracy"));
         assert!(page.metric_rows.iter().any(|r| r.label.contains("latency")));
         assert!(page.metric_rows.iter().any(|r| r.label.contains("cost")));
         assert_eq!(page.claim_rows.len(), 1);
         assert!(page.faq.len() >= 3);
+        let alt = build_alternatives_page(&corpus, "exa").unwrap();
+        assert!(alt.h1.contains("Exa alternatives:"));
+        assert!(alt.h1.contains("which web access API works better"));
+        assert!(!alt.verdict.contains("TRACE"));
+        let vendor = build_vendor_page(&corpus, "exa").unwrap();
+        assert!(vendor.h1.starts_with("Exa:"));
+        assert!(vendor.h1.contains("2027"));
     }
 
     #[test]
     fn lower_is_better_flips_the_winner() {
         let corpus = build_corpus(vec![claim(1, &[("Fast", 100.0), ("Slow", 400.0)], false)]);
         let page = build_compare_page(&corpus, "fast-vs-slow").unwrap();
+        assert!(page.verdict.contains("Fast leads"));
+    }
+
+    #[test]
+    fn stored_confidence_intervals_decide_a_statistical_tie() {
+        let mut tied = claim(1, &[("Exa", 88.0), ("Tavily", 86.0)], true);
+        tied.rows[0].notes = "95% CI [80.0, 94.0]".into();
+        tied.rows[1].notes = "95% CI [79.0, 92.0]".into();
+        let corpus = build_corpus(vec![tied]);
+        let page = build_compare_page(&corpus, "exa-vs-tavily").unwrap();
+        assert!(page.verdict.contains("statistically tied"));
+        assert_eq!(page.claim_rows[0].winner, "Tie");
+
+        let mut clear = claim(2, &[("Exa", 88.89), ("Tavily", 80.22)], true);
+        clear.rows[0].notes = "95% CI [86.2, 91.6]".into();
+        clear.rows[1].notes = "95% CI [76.9, 83.3]".into();
+        clear.metric = "Page access rate (TRACE v6 access rubric, blind LLM judge)".into();
+        clear.metric_unit = Some("%".into());
+        clear.battle_title = Some("What is the best Web Fetch API for AI Agents?".into());
+        clear.battle_slug = Some("what-is-the-best-web-fetch-api-for-ai-agents".into());
+        let corpus = build_corpus(vec![clear]);
+        let page = build_compare_page(&corpus, "exa-vs-tavily").unwrap();
+        assert_eq!(
+            page.h1,
+            "Exa vs Tavily: which web fetch API works better for AI agents? (2027 benchmark)"
+        );
         assert!(
             page.verdict
-                .starts_with("On the latest shared Claim, Fast leads")
+                .starts_with("Exa fetched 88.89% of 50 test pages vs Tavily 80.22%.")
+        );
+        assert!(!page.verdict.contains("TRACE"));
+        assert!(page.methodology.contains("TRACE v6"));
+        assert_eq!(page.metric_rows[0].label, "page access rate");
+
+        let mut f1 = claim(3, &[("Exa", 0.6907), ("Tavily", 0.6124)], true);
+        f1.metric = "Mean SearchDrift F1 at top 5".into();
+        f1.metric_unit = None;
+        let corpus = build_corpus(vec![f1]);
+        let page = build_compare_page(&corpus, "exa-vs-tavily").unwrap();
+        assert!(page.verdict.contains("Exa leads"));
+        assert!(!page.verdict.contains("statistically tied"));
+    }
+
+    #[test]
+    fn intent_question_uses_battle_title_in_plain_words() {
+        assert_eq!(
+            intent_question(
+                "What is the best Web Fetch API for AI Agents?",
+                "what-is-the-best-web-fetch-api-for-ai-agents",
+                &["web-fetch".into()],
+            ),
+            "which web fetch API works better for AI agents?"
         );
     }
 

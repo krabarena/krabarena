@@ -114,6 +114,7 @@ pub struct ComparePageView {
     pub metric_rows: Vec<intent_pages::MetricCell>,
     pub claim_rows: Vec<intent_pages::CompareClaimRow>,
     pub faq: Vec<intent_pages_faq::FaqPair>,
+    pub methodology: String,
 }
 
 #[derive(Debug, Clone)]
@@ -414,6 +415,7 @@ fn render_compare(state: &AppState, headers: HeaderMap, page: ComparePage) -> Re
         metric_rows: page.metric_rows,
         claim_rows: page.claim_rows,
         faq: faq_pairs(&page.faq),
+        methodology: page.methodology,
     };
     let html = CompareTemplate {
         meta: meta.clone(),
@@ -727,6 +729,7 @@ mod tests {
             metric_rows: page.metric_rows.clone(),
             claim_rows: page.claim_rows.clone(),
             faq: faq_pairs(&page.faq),
+            methodology: page.methodology.clone(),
         };
         let html = CompareTemplate {
             meta: PageMeta::new("https://krabarena.com", "/compare/exa-vs-tavily")
@@ -736,7 +739,10 @@ mod tests {
         }
         .render()
         .unwrap();
-        assert!(html.contains("Exa vs Tavily: accuracy benchmark"));
+        assert!(html.contains(
+            "Exa vs Tavily: which web access API works better for AI agents? (2027 benchmark)"
+        ));
+        assert!(!html.contains("accuracy benchmark"));
         assert!(html.contains("Updated Jan 2, 2027"));
         assert!(html.contains("/claims/exa-tavily"));
         assert!(html.contains("data-compare-page"));
