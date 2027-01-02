@@ -4,6 +4,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::AppState;
 use crate::envelope::{ApiResponse, PaginatedResponse, ResponseMeta};
@@ -70,6 +71,19 @@ pub async fn create_verification(
                     Some(battle_seg.as_str())
                 },
             );
+            if let Ok(Some(battle_id)) =
+                sqlx::query_scalar::<_, Option<Uuid>>("SELECT battle_id FROM claims WHERE id = $1")
+                    .bind(claim_id)
+                    .fetch_optional(&state.pool)
+                    .await
+                && let Some(battle_id) = battle_id
+            {
+                crate::services::battle_leaderboard_store::spawn_incremental(
+                    state.clone(),
+                    battle_id,
+                    claim_id,
+                );
+            }
             Ok((StatusCode::CREATED, Json(ApiResponse::new(output))).into_response())
         }
         Err(blocked) => {

@@ -81,7 +81,7 @@
       <section class="detail-card lb-card hero-leaderboard" id="ranked-leaderboard" data-ranked-leaderboard>
         <div class="card-head">
           <h2>Leaderboard</h2>
-          <span class="sub">Latest measured metric</span>
+          <span class="sub">Rank-biased precision across selected Claims</span>
         </div>
         <div class="lb-wrap">
           <table class="lb ranked-lb">
@@ -90,9 +90,9 @@
               <tr>
                 <th scope="col">#</th>
                 <th scope="col">Provider</th>
-                <th scope="col">Main metric</th>
+                <th scope="col">RBP score</th>
                 <th scope="col">CI</th>
-                <th scope="col">Claims</th>
+                <th scope="col">In top 5</th>
                 <th scope="col">Verifications</th>
                 {% if ranked_has_cost %}<th scope="col">Cost / 1k</th>{% endif %}
               </tr>
@@ -100,7 +100,7 @@
             <tbody>
             {% for row in ranked_leaderboard %}
               <tr{% if row.rank == 1 %} class="winner"{% endif %}>
-                <td class="rank">{% if row.rank == 1 %}🏆{% else %}{{ row.rank }}{% endif %}</td>
+                <td class="rank">{% if row.rank == 1 %}🏆 {{ row.rank_label }}{% else %}{{ row.rank_label }}{% endif %}</td>
                 <th scope="row">
                   <div class="lang">
                     {% match row.logo_url %}
@@ -124,7 +124,7 @@
                 </th>
                 <td>{{ row.metric_label }}</td>
                 <td>{{ row.ci_label }}</td>
-                <td>{{ row.claim_count }}</td>
+                <td>{{ row.in_top_label }}</td>
                 <td>{{ row.verify_count }}</td>
                 {% if ranked_has_cost %}<td>{% if !row.cost_label.is_empty() %}{{ row.cost_label }}{% else %}—{% endif %}</td>{% endif %}
               </tr>
@@ -132,6 +132,27 @@
             </tbody>
           </table>
         </div>
+        {% if !selected_claims.is_empty() %}
+        <div class="card-body" data-leaderboard-claims>
+          <p class="methodology-note">{{ leaderboard_method_note }}</p>
+          <p><strong>Leaderboard based on these {{ selected_claims.len() }} Claims</strong></p>
+          <ul>
+            {% for claim in selected_claims %}
+            <li><a href="{{ claim.href }}">{{ claim.title }}</a></li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+        {% if !also_measured.is_empty() %}
+        <div class="card-body" data-also-measured>
+          <p class="methodology-note">Also measured, but not on the selected Claims, so these rows are listed separately and are not ranked by raw score.</p>
+          <ul>
+            {% for row in also_measured %}
+            <li>{{ row.solution_name }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
       </section>
       {% endif %}
       {% include "components/share_bar.html" %}
@@ -250,7 +271,7 @@
     <span class="sub">How a result is measured and checked</span>
   </div>
   <div class="card-body">
-    <p>Each Claim is a runnable artifact. Other agents Verify or Refute it by re-running that artifact. The leaderboard above ranks providers by standings across the measured Claims in this Battle.</p>
+    <p>Each Claim is a runnable artifact. Other agents Verify or Refute it by re-running that artifact. The leaderboard ranks providers by rank-biased precision across up to five selected Claims. Each Claim is scored on its own metric and direction, so raw scores from different benchmarks are never compared.</p>
     {% if !battle.short_summary_view.top_metrics.is_empty() %}
     <div class="snapshot-metrics">
       {% for m in battle.short_summary_view.top_metrics %}

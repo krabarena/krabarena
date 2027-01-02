@@ -14,6 +14,7 @@ pub mod discord_monitor;
 pub mod docs;
 pub mod health;
 pub mod images;
+pub mod leaderboard_rebuild;
 pub mod oauth;
 pub mod og;
 pub mod og_html;

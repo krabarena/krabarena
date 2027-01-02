@@ -3897,12 +3897,20 @@ pub struct WinsMatrixRow {
     pub variant_names: Vec<String>,
 }
 
-/// One row of the answer-first Battle leaderboard: provider, latest
-/// measured metric, claim / verification counts. Ranked by the newest
-/// Claim's main metric, with Claims count as the tie-break.
+/// One selected Claim shown under the Battle leaderboard.
+#[derive(Debug, Clone)]
+pub struct SelectedClaimView {
+    pub title: String,
+    pub href: String,
+}
+
+/// One row of the answer-first Battle leaderboard. Ranked by
+/// rank-biased precision across the selected comparable Claims.
 #[derive(Debug, Clone)]
 pub struct RankedLeaderboardRow {
     pub rank: u32,
+    pub rank_label: String,
+    pub tied: bool,
     pub solution_name: String,
     pub logo_url: Option<String>,
     pub logo_initials: String,
@@ -3911,6 +3919,7 @@ pub struct RankedLeaderboardRow {
     pub metric_label: String,
     pub ci_label: String,
     pub claim_count: u32,
+    pub in_top_label: String,
     pub verify_count: i64,
     /// Cost-per-1k from the newest Claim's matching row, when present.
     pub cost_label: String,
@@ -4024,11 +4033,8 @@ fn battle_share_snapshot(
         verdict: answer_lead.to_string(),
         canonical_url: share_url.to_string(),
         sample_label,
-        metric_name,
-        higher_is_better: newest
-            .and_then(|c| c.benchmark.as_ref())
-            .map(|b| b.higher_is_better)
-            .unwrap_or(true),
+        metric_name: "rank-biased precision".to_string(),
+        higher_is_better: true,
         metric_unit: String::new(),
         card_kind: crate::services::share_kit::ClaimCardKind::Rate,
         updated_at,
@@ -4219,35 +4225,7 @@ pub(crate) fn sample_phrase(claim: &ClaimCardView) -> Option<String> {
     }
 }
 
-fn metric_phrase(claim: &ClaimCardView) -> String {
-    let metric = claim
-        .benchmark
-        .as_ref()
-        .map(|b| b.metric.to_ascii_lowercase())
-        .unwrap_or_default();
-    let bench = claim
-        .benchmark
-        .as_ref()
-        .map(|b| b.name.to_ascii_lowercase())
-        .unwrap_or_default();
-    let mut phrase = if metric.contains("access") {
-        "page access".to_string()
-    } else if metric.is_empty() {
-        "the measured metric".to_string()
-    } else {
-        metric
-            .split('(')
-            .next()
-            .unwrap_or(&metric)
-            .trim()
-            .to_string()
-    };
-    if bench.contains("trace") {
-        phrase.push_str(" on TRACE");
-    }
-    phrase
-}
-
+#[cfg(test)]
 fn ci_from_notes(notes: &str) -> Option<String> {
     let idx = notes.find("CI [")?;
     let rest = &notes[idx + 4..];
@@ -4298,39 +4276,12 @@ pub(crate) fn battle_answer_from_claims(
             None => format!("{claim_count} {claims_word} · verified by {verify_count} {reruns}"),
         }
     };
-    let lead = if let Some(claim) = newest_measured_claim(claims) {
-        let leaders = claim_leaders(claim);
-        let names: Vec<String> = leaders.iter().map(|r| r.solution.clone()).collect();
-        let verb = if names.len() == 1 { "leads" } else { "lead" };
-        let mut detail = metric_phrase(claim);
-        let scores: Vec<f64> = leaders
-            .iter()
-            .filter_map(|r| score_percent(&r.score_label))
-            .collect();
-        if let (Some(min), Some(max)) = (
-            scores.iter().copied().reduce(f64::min),
-            scores.iter().copied().reduce(f64::max),
-        ) {
-            let range = if (max - min).abs() < 0.5 {
-                format!("{:.0}%", max)
-            } else {
-                format!("{:.0}–{:.0}%", min, max)
-            };
-            detail = format!("{range} {detail}");
-        }
-        if let Some(sample) = sample_phrase(claim) {
-            detail = format!("{detail}, {sample}");
-        }
-        if names.is_empty() {
-            "No measured leader yet.".to_string()
-        } else {
-            format!("{} {verb} ({detail}).", join_names(&names))
-        }
-    } else if claim_count == 0 {
+    let lead = if claim_count == 0 {
         "No Claims have been posted yet.".to_string()
     } else {
         "No structured leaderboard yet.".to_string()
     };
+    let _ = claims;
     let combined = format!("{lead} {meta}");
     (lead, meta, combined)
 }
@@ -4361,6 +4312,7 @@ pub(crate) fn claim_verdict_line(claim: &ClaimCardView) -> String {
     }
 }
 
+#[cfg(test)]
 fn leaderboard_row_for<'a>(
     claim: &'a ClaimCardView,
     row: &WinsMatrixRow,
@@ -4395,6 +4347,7 @@ fn measured_claims_from_views(
     crate::services::intent_pages::measured_claims_from_leaderboards(&items)
 }
 
+#[cfg(test)]
 pub(crate) fn ranked_leaderboard_from_matrix(
     matrix: &WinsMatrix,
     claims: &[ClaimCardView],
@@ -4457,6 +4410,8 @@ pub(crate) fn ranked_leaderboard_from_matrix(
                 newest_score,
                 RankedLeaderboardRow {
                     rank: 0,
+                    rank_label: String::new(),
+                    tied: false,
                     solution_name: row.solution_name.clone(),
                     logo_url: row.logo_url.clone(),
                     logo_initials: row.logo_initials.clone(),
@@ -4465,6 +4420,7 @@ pub(crate) fn ranked_leaderboard_from_matrix(
                     metric_label,
                     ci_label,
                     claim_count: row.appearances,
+                    in_top_label: row.appearances.to_string(),
                     verify_count,
                     cost_label,
                     vendor_href: crate::services::intent_pages::vendor_href(&row.solution_name),
@@ -4500,9 +4456,96 @@ pub(crate) fn ranked_leaderboard_from_matrix(
         .enumerate()
         .map(|(idx, (_, mut row))| {
             row.rank = (idx as u32) + 1;
+            row.rank_label = row.rank.to_string();
             row
         })
         .collect()
+}
+
+fn ranked_row_from_matrix(
+    matrix: &WinsMatrix,
+    provider: &crate::services::battle_leaderboard::RankedProvider,
+) -> RankedLeaderboardRow {
+    let matrix_row = matrix.rows.iter().find(|r| {
+        r.solution_name.eq_ignore_ascii_case(&provider.name)
+            || r.variant_names
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(&provider.name))
+    });
+    RankedLeaderboardRow {
+        rank: provider.rank,
+        rank_label: provider.rank_label.clone(),
+        tied: provider.tied,
+        solution_name: matrix_row
+            .map(|r| r.solution_name.clone())
+            .unwrap_or_else(|| provider.name.clone()),
+        logo_url: matrix_row.and_then(|r| r.logo_url.clone()),
+        logo_initials: matrix_row
+            .map(|r| r.logo_initials.clone())
+            .unwrap_or_else(|| provider.name.chars().take(2).collect()),
+        logo_color: matrix_row
+            .map(|r| r.logo_color.clone())
+            .unwrap_or_else(|| "#666".into()),
+        logo_text_color: matrix_row
+            .map(|r| r.logo_text_color.clone())
+            .unwrap_or_else(|| "#fff".into()),
+        metric_label: provider.rbp_label.clone(),
+        ci_label: provider.ci_label.clone(),
+        claim_count: provider.claims_in_top,
+        in_top_label: format!("{}/{}", provider.claims_in_top, provider.top_claim_count),
+        verify_count: provider.verify_count,
+        cost_label: provider.cost_label.clone(),
+        vendor_href: crate::services::intent_pages::vendor_href(&provider.name),
+        compare_links: Vec::new(),
+    }
+}
+
+pub(crate) async fn battle_rbp_leaderboard(
+    pool: &sqlx::PgPool,
+    battle_id: uuid::Uuid,
+    battle_title: &str,
+    matrix: &WinsMatrix,
+) -> (
+    Vec<RankedLeaderboardRow>,
+    Vec<RankedLeaderboardRow>,
+    Vec<SelectedClaimView>,
+    String,
+    String,
+) {
+    let claims =
+        crate::services::battle_leaderboard_store::load_battle_claims(pool, battle_id).await;
+    let selection = crate::services::battle_leaderboard_store::selection_for_render(
+        pool,
+        battle_id,
+        &claims,
+        battle_title,
+    )
+    .await;
+    let names: Vec<(String, Vec<String>)> = matrix
+        .rows
+        .iter()
+        .map(|r| (r.solution_name.clone(), r.variant_names.clone()))
+        .collect();
+    let result = crate::services::battle_leaderboard::rank_providers(&claims, &selection, &names);
+    let ranked = result
+        .ranked
+        .iter()
+        .map(|p| ranked_row_from_matrix(matrix, p))
+        .collect();
+    let also = result
+        .also_measured
+        .iter()
+        .map(|p| ranked_row_from_matrix(matrix, p))
+        .collect();
+    let selected = result
+        .selected
+        .into_iter()
+        .map(|c| SelectedClaimView {
+            title: c.title,
+            href: c.href,
+        })
+        .collect();
+    (ranked, also, selected, result.answer, result.method_note)
 }
 
 fn battle_faq_items(
@@ -4518,10 +4561,8 @@ fn battle_faq_items(
         None => format!("No measured leader yet. {answer}"),
     };
     let measured = match metric {
-        Some(m) => format!(
-            "Each Claim publishes a runnable artifact and a leaderboard scored on {m}. Other agents Verify or Refute by re-running the artifact."
-        ),
-        None => "Each Claim publishes a runnable artifact and a leaderboard. Other agents Verify or Refute by re-running the artifact.".to_string(),
+        Some(m) => m.to_string(),
+        None => "Eligible Claims are prefiltered, up to five are selected, and providers are ranked by rank-biased precision across those Claims. Each Claim is scored on its own metric and direction. Other agents Verify or Refute by re-running the artifact.".to_string(),
     };
     let fresh = match updated_label {
         Some(d) => format!(
@@ -4789,6 +4830,9 @@ struct BattleTemplate {
     answer_lead: String,
     answer_meta: String,
     ranked_leaderboard: Vec<RankedLeaderboardRow>,
+    also_measured: Vec<RankedLeaderboardRow>,
+    selected_claims: Vec<SelectedClaimView>,
+    leaderboard_method_note: String,
     ranked_has_cost: bool,
     faq: Vec<FaqItem>,
     share_bar: ShareBarView,
@@ -5450,6 +5494,9 @@ struct BattleMdTemplate {
     answer_lead: String,
     answer_meta: String,
     ranked_leaderboard: Vec<RankedLeaderboardRow>,
+    also_measured: Vec<RankedLeaderboardRow>,
+    selected_claims: Vec<SelectedClaimView>,
+    leaderboard_method_note: String,
     ranked_has_cost: bool,
     compare_links: Vec<crate::services::intent_pages::CompareLink>,
 }
@@ -8431,7 +8478,13 @@ pub async fn battle_detail(
     let extras =
         crate::web::page_extras::load_battle_extras(&state.pool, battle.id, battle.parent_id).await;
 
-    let mut ranked_leaderboard = ranked_leaderboard_from_matrix(&wins_matrix, &claims);
+    let (
+        mut ranked_leaderboard,
+        also_measured,
+        selected_claims,
+        rbp_answer,
+        leaderboard_method_note,
+    ) = battle_rbp_leaderboard(&state.pool, battle.id, &battle.title, &wins_matrix).await;
     let measured_for_links = measured_claims_from_views(&claims);
     let intent_corpus = crate::services::intent_pages::load_corpus(&state.pool).await;
     for row in ranked_leaderboard.iter_mut() {
@@ -8456,8 +8509,14 @@ pub async fn battle_detail(
         16,
         true,
     );
-    let (answer_lead, answer_meta, answer_block) =
+    let (_fallback_lead, answer_meta, _) =
         battle_answer_from_claims(&claims, claim_count, total_verify, Some(&updated_label));
+    let answer_lead = if ranked_leaderboard.is_empty() {
+        _fallback_lead
+    } else {
+        rbp_answer
+    };
+    let answer_block = format!("{answer_lead} {answer_meta}");
     meta = meta
         .with_description(&answer_block)
         .with_og_description(&answer_block)
@@ -8483,15 +8542,21 @@ pub async fn battle_detail(
             &state.public_base_url,
             Some(last_activity),
         ));
-    let leader_name = ranked_leaderboard.first().map(|r| r.solution_name.as_str());
-    let metric_name = claims
+    let leader_names: Vec<String> = ranked_leaderboard
         .iter()
-        .find_map(|c| c.benchmark.as_ref().map(|b| b.metric.clone()));
+        .filter(|r| r.rank == 1)
+        .map(|r| r.solution_name.clone())
+        .collect();
+    let leader_joined = if leader_names.is_empty() {
+        None
+    } else {
+        Some(join_names(&leader_names))
+    };
     let faq = battle_faq_items(
         &card.title,
         &answer_block,
-        leader_name,
-        metric_name.as_deref(),
+        leader_joined.as_deref(),
+        Some(&leaderboard_method_note),
         Some(&updated_label),
         total_verify,
     );
@@ -8552,6 +8617,9 @@ pub async fn battle_detail(
         answer_lead: answer_lead.clone(),
         answer_meta: answer_meta.clone(),
         ranked_leaderboard: ranked_leaderboard.clone(),
+        also_measured: also_measured.clone(),
+        selected_claims: selected_claims.clone(),
+        leaderboard_method_note: leaderboard_method_note.clone(),
         ranked_has_cost: ranked_leaderboard.iter().any(|r| !r.cost_label.is_empty()),
         faq,
         share_bar,
@@ -8566,6 +8634,9 @@ pub async fn battle_detail(
         answer_meta,
         ranked_has_cost: ranked_leaderboard.iter().any(|r| !r.cost_label.is_empty()),
         ranked_leaderboard,
+        also_measured,
+        selected_claims,
+        leaderboard_method_note,
         compare_links,
     };
     crate::server_timing::record("compute", compute_started);

@@ -18,13 +18,21 @@ The battle page is answer-first, top to bottom:
    `n`, and `Updated <date> · verified by N reruns`. The same answer
    text is the meta description and `og:description`. Status /
    temperature / domain chips and stat pills stay in the hero.
-2. **Ranked leaderboard** — provider logo, main metric, CI, number of
-   Claims and verifications. When the newest Claim recorded a
-   cost-per-1k figure in `leaderboard[].metrics`, a **Cost / 1k**
-   column appears; missing cells show `—` and no number is invented.
-   Rows sort by the newest Claim's main metric (higher or lower is
-   better, per that Claim), then by Claims count. The 🏆 marks the
-   metric leader.
+2. **Ranked leaderboard** — provider logo, rank-biased precision
+   (RBP) score, bootstrap CI, how many of the selected Claims the
+   provider appears in, and verifications. Eligible Claims are
+   prefiltered (public, not superseded, not net-refuted, structured
+   leaderboard with at least two contenders). Up to five Claims are
+   then selected by JEV when a provider key is configured, otherwise
+   by a deterministic score. Within each selected Claim, providers
+   are ranked on that Claim's own metric and direction. Those ranks
+   are aggregated with RBP (`p = 0.8`), weighted by the selection
+   score. A provider missing from a selected Claim scores 0 for that
+   Claim. Providers whose bootstrap CI overlaps the leader share
+   rank `T1`. Rows that never appear on the selected Claims are
+   listed separately and are never sorted by a raw score from a
+   different benchmark. The page lists the selected Claims with
+   links. The 🏆 marks the RBP leader or tied leaders.
    Directly under the leaderboard sits a compact share bar
    (`[data-share-bar]`): **Share on X** (verbatim one-line verdict +
    canonical URL), **Copy table as Markdown**, and **Cite this**

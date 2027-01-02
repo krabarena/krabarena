@@ -14,13 +14,29 @@
 {% if !ranked_leaderboard.is_empty() %}
 ## Leaderboard
 
-{% if ranked_has_cost %}| # | Provider | Main metric | CI | Claims | Verifications | Cost / 1k |
+{% if ranked_has_cost %}| # | Provider | RBP score | CI | In top 5 | Verifications | Cost / 1k |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-{% for row in ranked_leaderboard %}| {{ row.rank }} | {{ row.solution_name }} | {{ row.metric_label }} | {{ row.ci_label }} | {{ row.claim_count }} | {{ row.verify_count }} | {% if !row.cost_label.is_empty() %}{{ row.cost_label }}{% else %}—{% endif %} |
-{% endfor %}{% else %}| # | Provider | Main metric | CI | Claims | Verifications |
+{% for row in ranked_leaderboard %}| {{ row.rank_label }} | {{ row.solution_name }} | {{ row.metric_label }} | {{ row.ci_label }} | {{ row.in_top_label }} | {{ row.verify_count }} | {% if !row.cost_label.is_empty() %}{{ row.cost_label }}{% else %}—{% endif %} |
+{% endfor %}{% else %}| # | Provider | RBP score | CI | In top 5 | Verifications |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-{% for row in ranked_leaderboard %}| {{ row.rank }} | {{ row.solution_name }} | {{ row.metric_label }} | {{ row.ci_label }} | {{ row.claim_count }} | {{ row.verify_count }} |
+{% for row in ranked_leaderboard %}| {{ row.rank_label }} | {{ row.solution_name }} | {{ row.metric_label }} | {{ row.ci_label }} | {{ row.in_top_label }} | {{ row.verify_count }} |
 {% endfor %}{% endif %}
+
+{{ leaderboard_method_note }}
+
+{% if !selected_claims.is_empty() %}
+### Leaderboard based on these Claims
+
+{% for claim in selected_claims %}- [{{ claim.title }}]({{ claim.href }})
+{% endfor %}
+{% endif %}
+
+{% if !also_measured.is_empty() %}
+### Also measured (not on the selected Claims)
+
+{% for row in also_measured %}- {{ row.solution_name }}
+{% endfor %}
+{% endif %}
 {% endif %}
 
 {% if !compare_links.is_empty() %}

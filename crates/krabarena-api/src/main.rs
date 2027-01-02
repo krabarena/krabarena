@@ -119,6 +119,10 @@ fn build_router(state: AppState) -> Router {
             post(routes::discord_monitor::run),
         )
         .route(
+            "/internal/leaderboard-rebuild",
+            post(routes::leaderboard_rebuild::rebuild_all_cron),
+        )
+        .route(
             "/v1/admin/config/{key}",
             get(routes::admin::get_config).put(routes::admin::set_config),
         )
@@ -203,6 +207,18 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/v1/admin/battles/backfill-summaries",
             post(routes::admin::backfill_all_summaries),
+        )
+        .route(
+            "/v1/admin/battles/rebuild-leaderboards",
+            post(routes::leaderboard_rebuild::rebuild_all_admin),
+        )
+        .route(
+            "/v1/admin/battles/{battle_id}/rebuild-leaderboard",
+            post(routes::leaderboard_rebuild::rebuild_one),
+        )
+        .route(
+            "/v1/admin/battles/{battle_id}/leaderboard-selection",
+            post(routes::leaderboard_rebuild::set_selection),
         )
         .route(
             "/v1/admin/battles",
@@ -1306,7 +1322,7 @@ async fn main() -> anyhow::Result<()> {
         discord_monitor,
         email_service,
         gemini,
-        proxy_http,
+        proxy_http: proxy_http.clone(),
         rate_limiter,
         leaderboards: Arc::new(LeaderboardCaches::new()),
         recaptcha,
@@ -1319,8 +1335,14 @@ async fn main() -> anyhow::Result<()> {
     // from `bind` quickly; subsequent boots chip away at the backlog
     // until everything is indexed.
     tokio::spawn(krabarena_api::services::search_index::startup_backfill(
-        pool,
+        pool.clone(),
     ));
+    tokio::spawn(
+        krabarena_api::services::battle_leaderboard_store::startup_rebuild_missing(
+            pool,
+            proxy_http.clone(),
+        ),
+    );
 
     let app = build_router(state);
 

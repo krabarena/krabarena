@@ -1,0 +1,886 @@
+//! Persist JEV/fallback Battle leaderboard selections and rebuild them.
+//!
+//! Writes never block Claim post/verify: callers `tokio::spawn` the
+//! incremental updater. Full rebuilds run from admin/cron and once at
+//! startup for Battles that have no stored selection yet.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::models::claim::not_superseded;
+use crate::services::battle_leaderboard::{
+    ClaimScore, LeaderboardClaim, LeaderboardContender, Selection, compact_claim_summary,
+    deterministic_selection, eligible_claims, parse_ci_from_notes,
+};
+use crate::services::jev_client::{
+    self, JevConfig, ScoreQuestion, normalize_suitability, parse_score_answer,
+};
+
+const CLAIM_LOAD_SQL: &str = "SELECT c.id, c.slug, c.claim, c.verify_count, c.refute_count, \
+        c.created_at, c.updated_at, COALESCE(c.visibility, 'public') AS visibility, \
+        c.claim_structure, c.artifact_url, c.predecessor_id \
+     FROM claims c \
+     WHERE c.battle_id = $1 AND c.deleted_at IS NULL \
+       AND (c.visibility IS NULL OR c.visibility IN ('public', 'adopted'))";
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct SelectionRow {
+    battle_id: Uuid,
+    claim_ids: Vec<Uuid>,
+    claim_scores: Value,
+    method: String,
+    provider: Option<String>,
+    model: Option<String>,
+    rationale: String,
+    selected_at: DateTime<Utc>,
+}
+
+pub async fn load_selection(pool: &PgPool, battle_id: Uuid) -> Option<Selection> {
+    let row = sqlx::query_as::<_, SelectionRow>(
+        "SELECT battle_id, claim_ids, claim_scores, method, provider, model, rationale, selected_at \
+         FROM battle_leaderboard_selections WHERE battle_id = $1",
+    )
+    .bind(battle_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()?;
+    let _ = row.battle_id;
+    let mut claim_scores = BTreeMap::new();
+    if let Some(map) = row.claim_scores.as_object() {
+        for (k, v) in map {
+            if let Ok(id) = Uuid::parse_str(k) {
+                claim_scores.insert(
+                    id,
+                    ClaimScore {
+                        score: v.get("score").and_then(Value::as_f64).unwrap_or(1.0),
+                        confidence: v.get("confidence").and_then(Value::as_f64).unwrap_or(0.0),
+                    },
+                );
+            }
+        }
+    }
+    Some(Selection {
+        claim_ids: row.claim_ids,
+        claim_scores,
+        method: row.method,
+        provider: row.provider,
+        model: row.model,
+        rationale: row.rationale,
+        selected_at: row.selected_at,
+    })
+}
+
+pub async fn load_battle_claims(pool: &PgPool, battle_id: Uuid) -> Vec<LeaderboardClaim> {
+    let superseded = not_superseded("c");
+    let sql =
+        format!("{CLAIM_LOAD_SQL} AND {superseded} ORDER BY c.updated_at DESC, c.created_at DESC");
+    let rows = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            Option<String>,
+            String,
+            i32,
+            i32,
+            DateTime<Utc>,
+            DateTime<Utc>,
+            String,
+            Option<Value>,
+            Option<String>,
+            Option<Uuid>,
+        ),
+    >(&sql)
+    .bind(battle_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    rows.into_iter()
+        .map(
+            |(
+                id,
+                slug,
+                body,
+                verify_count,
+                refute_count,
+                created_at,
+                updated_at,
+                visibility,
+                structure,
+                artifact_url,
+                _predecessor,
+            )| {
+                claim_from_parts(
+                    id,
+                    slug,
+                    &body,
+                    verify_count,
+                    refute_count,
+                    created_at,
+                    updated_at,
+                    visibility,
+                    structure.as_ref(),
+                    artifact_url,
+                    false,
+                )
+            },
+        )
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn claim_from_parts(
+    id: Uuid,
+    slug: Option<String>,
+    body: &str,
+    verify_count: i32,
+    refute_count: i32,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    visibility: String,
+    structure: Option<&Value>,
+    artifact_url: Option<String>,
+    superseded: bool,
+) -> LeaderboardClaim {
+    let title = body
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('#')
+        .trim()
+        .to_string();
+    let mut metric = String::new();
+    let mut metric_unit = None;
+    let mut higher_is_better = true;
+    let mut dataset = String::new();
+    let mut sample_n = None;
+    let mut cost_usd = None;
+    let mut rows = Vec::new();
+    if let Some(structure) = structure {
+        if let Some(b) = structure.get("benchmark") {
+            metric = b
+                .get("metric")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            metric_unit = b
+                .get("metric_unit")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            higher_is_better = b
+                .get("higher_is_better")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            dataset = b
+                .get("dataset")
+                .and_then(Value::as_str)
+                .or_else(|| b.get("name").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string();
+            sample_n = parse_sample_n(b, structure);
+        }
+        cost_usd = structure
+            .pointer("/cost/usd")
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                structure
+                    .pointer("/cost/external_usd")
+                    .and_then(Value::as_f64)
+            });
+        if let Some(lb) = structure.get("leaderboard").and_then(Value::as_array) {
+            for row in lb {
+                let Some(score) = row.get("score").and_then(Value::as_f64) else {
+                    continue;
+                };
+                let notes = row
+                    .get("notes")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let (mut lo, mut hi) = parse_ci_from_notes(&notes);
+                if lo.is_none()
+                    && let Some(metrics) = row.get("metrics")
+                {
+                    lo = first_metric(metrics, &["ci95_lo", "ci_low", "f1_ci95_lo"]);
+                    hi = first_metric(metrics, &["ci95_hi", "ci_high", "f1_ci95_hi"]);
+                }
+                rows.push(LeaderboardContender {
+                    solution: row
+                        .get("solution")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    score,
+                    score_label: score.to_string(),
+                    notes,
+                    cost_label: String::new(),
+                    ci_low: lo,
+                    ci_high: hi,
+                });
+            }
+        }
+    }
+    let has_ci = rows
+        .iter()
+        .any(|r| r.ci_low.is_some() && r.ci_high.is_some());
+    LeaderboardClaim {
+        id,
+        slug,
+        title,
+        verify_count,
+        refute_count,
+        created_at,
+        updated_at,
+        visibility,
+        superseded,
+        metric,
+        metric_unit,
+        higher_is_better,
+        dataset,
+        sample_n,
+        has_ci,
+        artifact_url,
+        cost_usd,
+        rows,
+    }
+}
+
+fn first_metric(metrics: &Value, keys: &[&str]) -> Option<f64> {
+    let obj = metrics.as_object()?;
+    for (k, v) in obj {
+        let lk = k.to_ascii_lowercase();
+        if keys.iter().any(|want| lk.ends_with(want) || lk == *want) {
+            return v.as_f64();
+        }
+    }
+    None
+}
+
+fn parse_sample_n(benchmark: &Value, structure: &Value) -> Option<f64> {
+    if let Some(lb) = structure.get("leaderboard").and_then(Value::as_array) {
+        for row in lb {
+            if let Some(metrics) = row.get("metrics") {
+                for key in ["n", "sample_size", "trials", "n_trials"] {
+                    if let Some(v) = metrics.get(key).and_then(Value::as_f64)
+                        && v > 0.0
+                    {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    let hay = format!(
+        "{} {}",
+        benchmark
+            .get("dataset")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        benchmark.get("setup").and_then(Value::as_str).unwrap_or("")
+    );
+    parse_sample_from_text(&hay)
+}
+
+fn parse_sample_from_text(text: &str) -> Option<f64> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b',') {
+                i += 1;
+            }
+            let raw: String = lower[start..i].chars().filter(|c| *c != ',').collect();
+            let n: f64 = raw.parse().ok()?;
+            let rest = lower[i..].trim_start();
+            if n >= 10.0
+                && (rest.starts_with("question")
+                    || rest.starts_with("quer")
+                    || rest.starts_with("task")
+                    || rest.starts_with("url")
+                    || rest.starts_with("page")
+                    || rest.starts_with("doc")
+                    || rest.starts_with("example"))
+            {
+                return Some(n);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+async fn battle_title(pool: &PgPool, battle_id: Uuid) -> String {
+    sqlx::query_scalar::<_, String>(
+        "SELECT title FROM battles WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(battle_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
+async fn budget_allows(pool: &PgPool, limit: i64) -> bool {
+    let used: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(calls, 0)::bigint FROM jev_call_budget WHERE day = (now() AT TIME ZONE 'utc')::date",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(0);
+    used < limit
+}
+
+async fn record_budget(pool: &PgPool, input_tokens: i64, cost: f64) {
+    let _ = sqlx::query(
+        "INSERT INTO jev_call_budget (day, calls, input_tokens, cost_usd) \
+         VALUES ((now() AT TIME ZONE 'utc')::date, 1, $1, $2) \
+         ON CONFLICT (day) DO UPDATE SET \
+           calls = jev_call_budget.calls + 1, \
+           input_tokens = jev_call_budget.input_tokens + EXCLUDED.input_tokens, \
+           cost_usd = jev_call_budget.cost_usd + EXCLUDED.cost_usd",
+    )
+    .bind(input_tokens)
+    .bind(cost)
+    .execute(pool)
+    .await;
+}
+
+async fn persist_selection(
+    pool: &PgPool,
+    battle_id: Uuid,
+    selection: &Selection,
+    candidate_scores: &Value,
+    jev_answers: Option<&Value>,
+) -> Result<(), sqlx::Error> {
+    let mut scores = serde_json::Map::new();
+    for (id, score) in &selection.claim_scores {
+        scores.insert(
+            id.to_string(),
+            json!({"score": score.score, "confidence": score.confidence}),
+        );
+    }
+    sqlx::query(
+        "INSERT INTO battle_leaderboard_selections \
+            (battle_id, claim_ids, claim_scores, candidate_scores, method, provider, model, rationale, jev_answers, rbp_p, selected_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0.8, $10, now()) \
+         ON CONFLICT (battle_id) DO UPDATE SET \
+            claim_ids = EXCLUDED.claim_ids, \
+            claim_scores = EXCLUDED.claim_scores, \
+            candidate_scores = EXCLUDED.candidate_scores, \
+            method = EXCLUDED.method, \
+            provider = EXCLUDED.provider, \
+            model = EXCLUDED.model, \
+            rationale = EXCLUDED.rationale, \
+            jev_answers = EXCLUDED.jev_answers, \
+            rbp_p = EXCLUDED.rbp_p, \
+            selected_at = EXCLUDED.selected_at, \
+            updated_at = now()",
+    )
+    .bind(battle_id)
+    .bind(&selection.claim_ids)
+    .bind(Value::Object(scores))
+    .bind(candidate_scores)
+    .bind(&selection.method)
+    .bind(&selection.provider)
+    .bind(&selection.model)
+    .bind(&selection.rationale)
+    .bind(jev_answers)
+    .bind(selection.selected_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Full rebuild for one Battle. Uses JEV when configured and under
+/// budget; otherwise stores the deterministic fallback.
+pub async fn rebuild_battle(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    battle_id: Uuid,
+) -> Result<Selection, String> {
+    let title = battle_title(pool, battle_id).await;
+    let claims = load_battle_claims(pool, battle_id).await;
+    let config = JevConfig::from_env();
+    let (selection, candidate_scores, answers) =
+        select_claims(pool, http, &config, &title, &claims).await;
+    persist_selection(
+        pool,
+        battle_id,
+        &selection,
+        &candidate_scores,
+        answers.as_ref(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(selection)
+}
+
+async fn select_claims(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    config: &JevConfig,
+    battle_title: &str,
+    claims: &[LeaderboardClaim],
+) -> (Selection, Value, Option<Value>) {
+    let fallback = deterministic_selection(claims, battle_title);
+    let eligible: Vec<&LeaderboardClaim> = eligible_claims(claims);
+    if eligible.is_empty() {
+        return (fallback, json!({}), None);
+    }
+    if !config.is_configured() || !budget_allows(pool, config.daily_limit).await {
+        let scores = candidate_score_map(&fallback, claims, battle_title);
+        return (fallback, scores, None);
+    }
+
+    match jev_score_claims(http, config, battle_title, &eligible).await {
+        Ok((answers, usage_tokens, usage_cost, provider, model)) => {
+            record_budget(pool, usage_tokens, usage_cost).await;
+            tracing::info!(
+                provider = %provider,
+                model = %model,
+                input_tokens = usage_tokens,
+                cost_usd = usage_cost,
+                claims = eligible.len(),
+                "jev.leaderboard.scored"
+            );
+            let mut scored: Vec<(Uuid, ClaimScore)> = Vec::new();
+            let mut candidate_scores = serde_json::Map::new();
+            for claim in &eligible {
+                let key = format!("claim_{}", claim.id);
+                let parsed = answers
+                    .get(&key)
+                    .and_then(parse_score_answer)
+                    .map(|a| ClaimScore {
+                        score: normalize_suitability(a.score),
+                        confidence: a.confidence,
+                    })
+                    .unwrap_or(ClaimScore {
+                        score: 0.0,
+                        confidence: 0.0,
+                    });
+                candidate_scores.insert(
+                    claim.id.to_string(),
+                    json!({"score": parsed.score, "confidence": parsed.confidence}),
+                );
+                scored.push((claim.id, parsed));
+            }
+            scored.sort_by(|a, b| {
+                b.1.score
+                    .partial_cmp(&a.1.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let top: Vec<(Uuid, ClaimScore)> = scored.into_iter().take(5).collect();
+            let mut claim_scores = BTreeMap::new();
+            let mut claim_ids = Vec::new();
+            for (id, score) in top {
+                claim_ids.push(id);
+                claim_scores.insert(id, score);
+            }
+            let rationale = format!(
+                "JEV ({provider}/{model}) scored {} eligible Claims on relevance, sample size, confidence intervals, verification, recency, reproducibility, coverage, and cost realism, and kept the top {}.",
+                eligible.len(),
+                claim_ids.len()
+            );
+            (
+                Selection {
+                    claim_ids,
+                    claim_scores,
+                    method: "jev".into(),
+                    provider: Some(provider),
+                    model: Some(model),
+                    rationale,
+                    selected_at: Utc::now(),
+                },
+                Value::Object(candidate_scores),
+                Some(Value::Object(answers)),
+            )
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "jev.leaderboard.fallback");
+            let scores = candidate_score_map(&fallback, claims, battle_title);
+            (fallback, scores, None)
+        }
+    }
+}
+
+fn candidate_score_map(
+    selection: &Selection,
+    claims: &[LeaderboardClaim],
+    battle_title: &str,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    for claim in eligible_claims(claims) {
+        let score = selection
+            .claim_scores
+            .get(&claim.id)
+            .map(|s| s.score)
+            .unwrap_or_else(|| {
+                crate::services::battle_leaderboard::deterministic_claim_score(claim, battle_title)
+            });
+        map.insert(
+            claim.id.to_string(),
+            json!({"score": score, "confidence": 0.5}),
+        );
+    }
+    Value::Object(map)
+}
+
+async fn jev_score_claims(
+    http: &reqwest::Client,
+    config: &JevConfig,
+    battle_title: &str,
+    eligible: &[&LeaderboardClaim],
+) -> Result<(serde_json::Map<String, Value>, i64, f64, String, String), String> {
+    let summaries: Vec<Value> = eligible.iter().map(|c| compact_claim_summary(c)).collect();
+    let state = json!({
+        "battle_question": battle_title,
+        "task": "Score each candidate Claim for whether it should be one of the five Claims that decide this Battle leaderboard.",
+        "candidates": summaries,
+    });
+    let mut questions = serde_json::Map::new();
+    for claim in eligible {
+        let q = ScoreQuestion::suitability(format!(
+            "How suitable is candidate Claim `{}` ({}) as one of the five Claims that should decide the Battle `{}`? Judge relevance to the Battle question, sample size, confidence intervals, verification and refute counts, recency, reproducibility, number of contenders, and cost realism. The compact fields are in `candidates`.",
+            claim.id, claim.title, battle_title
+        ));
+        questions.insert(
+            format!("claim_{}", claim.id),
+            serde_json::to_value(q).unwrap(),
+        );
+    }
+    let response = jev_client::decide(http, config, &state, &Value::Object(questions)).await?;
+    Ok((
+        response.answers,
+        response.input_tokens,
+        response.cost_usd,
+        response.provider.as_str().to_string(),
+        response.model,
+    ))
+}
+
+/// Incremental update after a Claim post / verify / refute / supersede.
+/// One cheap JEV call compares the changed Claim against the current
+/// top 5. If JEV is unavailable, recompute the deterministic top 5.
+pub async fn incremental_update(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    battle_id: Uuid,
+    changed_claim_id: Uuid,
+) -> Result<bool, String> {
+    let title = battle_title(pool, battle_id).await;
+    let claims = load_battle_claims(pool, battle_id).await;
+    let current = load_selection(pool, battle_id).await;
+    let config = JevConfig::from_env();
+
+    let Some(current) = current else {
+        rebuild_battle(pool, http, battle_id).await?;
+        return Ok(true);
+    };
+
+    let eligible_ids: Vec<Uuid> = eligible_claims(&claims).iter().map(|c| c.id).collect();
+    let selected_still_eligible = current.claim_ids.iter().all(|id| eligible_ids.contains(id));
+    let changed_eligible = eligible_ids.contains(&changed_claim_id);
+
+    if !config.is_configured() || !budget_allows(pool, config.daily_limit).await {
+        let next = deterministic_selection(&claims, &title);
+        let changed = next.claim_ids != current.claim_ids;
+        if changed || !selected_still_eligible {
+            persist_selection(
+                pool,
+                battle_id,
+                &next,
+                &candidate_score_map(&next, &claims, &title),
+                None,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+
+    let mut slate: Vec<&LeaderboardClaim> = current
+        .claim_ids
+        .iter()
+        .filter_map(|id| claims.iter().find(|c| c.id == *id))
+        .collect();
+    if changed_eligible
+        && !current.claim_ids.contains(&changed_claim_id)
+        && let Some(changed) = claims.iter().find(|c| c.id == changed_claim_id)
+    {
+        slate.push(changed);
+    }
+    if slate.is_empty() {
+        rebuild_battle(pool, http, battle_id).await?;
+        return Ok(true);
+    }
+
+    match jev_score_claims(http, &config, &title, &slate).await {
+        Ok((answers, tokens, cost, provider, model)) => {
+            record_budget(pool, tokens, cost).await;
+            tracing::info!(
+                provider = %provider,
+                model = %model,
+                input_tokens = tokens,
+                cost_usd = cost,
+                battle_id = %battle_id,
+                "jev.leaderboard.incremental"
+            );
+            let mut scored: Vec<(Uuid, ClaimScore)> = slate
+                .iter()
+                .map(|c| {
+                    let key = format!("claim_{}", c.id);
+                    let parsed = answers
+                        .get(&key)
+                        .and_then(parse_score_answer)
+                        .map(|a| ClaimScore {
+                            score: normalize_suitability(a.score),
+                            confidence: a.confidence,
+                        })
+                        .unwrap_or(ClaimScore {
+                            score: 0.0,
+                            confidence: 0.0,
+                        });
+                    (c.id, parsed)
+                })
+                .collect();
+            scored.sort_by(|a, b| {
+                b.1.score
+                    .partial_cmp(&a.1.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let mut next_ids: Vec<Uuid> = scored.iter().take(5).map(|s| s.0).collect();
+            // If a selected Claim dropped out of eligibility, fill from
+            // stored candidate scores without a second JEV call.
+            if next_ids.len() < 5 {
+                if let Ok(Some(row)) = sqlx::query_scalar::<_, Value>(
+                    "SELECT candidate_scores FROM battle_leaderboard_selections WHERE battle_id = $1",
+                )
+                .bind(battle_id)
+                .fetch_optional(pool)
+                .await
+                {
+                    let mut extras: Vec<(Uuid, f64)> = row
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(k, v)| {
+                            let id = Uuid::parse_str(k).ok()?;
+                            if next_ids.contains(&id) || !eligible_ids.contains(&id) {
+                                return None;
+                            }
+                            Some((id, v.get("score").and_then(Value::as_f64).unwrap_or(0.0)))
+                        })
+                        .collect();
+                    extras.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                    for (id, _) in extras {
+                        if next_ids.len() >= 5 {
+                            break;
+                        }
+                        next_ids.push(id);
+                    }
+                }
+            }
+            let changed = next_ids != current.claim_ids || !selected_still_eligible;
+            if !changed {
+                return Ok(false);
+            }
+            let mut claim_scores = BTreeMap::new();
+            for (id, score) in scored {
+                if next_ids.contains(&id) {
+                    claim_scores.insert(id, score);
+                }
+            }
+            let selection = Selection {
+                claim_ids: next_ids,
+                claim_scores,
+                method: "jev".into(),
+                provider: Some(provider.clone()),
+                model: Some(model.clone()),
+                rationale: format!(
+                    "JEV ({provider}/{model}) compared the changed Claim with the current top 5 and updated the selection."
+                ),
+                selected_at: Utc::now(),
+            };
+            persist_selection(
+                pool,
+                battle_id,
+                &selection,
+                &Value::Object(answers.clone()),
+                Some(&Value::Object(answers)),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "jev.leaderboard.incremental_fallback");
+            let next = deterministic_selection(&claims, &title);
+            persist_selection(
+                pool,
+                battle_id,
+                &next,
+                &candidate_score_map(&next, &claims, &title),
+                None,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+    }
+}
+
+pub async fn rebuild_all(pool: &PgPool, http: &reqwest::Client) -> (usize, usize) {
+    let ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM battles WHERE deleted_at IS NULL ORDER BY created_at")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+    let mut ok = 0usize;
+    let mut failed = 0usize;
+    for id in ids {
+        match rebuild_battle(pool, http, id).await {
+            Ok(_) => ok += 1,
+            Err(e) => {
+                failed += 1;
+                tracing::warn!(battle_id = %id, error = %e, "leaderboard rebuild failed");
+            }
+        }
+    }
+    (ok, failed)
+}
+
+pub async fn startup_rebuild_missing(pool: PgPool, http: reqwest::Client) {
+    let jev_ready = crate::services::jev_client::JevConfig::from_env().is_configured();
+    let ids: Vec<Uuid> = if jev_ready {
+        sqlx::query_scalar(
+            "SELECT b.id FROM battles b \
+             LEFT JOIN battle_leaderboard_selections s ON s.battle_id = b.id \
+             WHERE b.deleted_at IS NULL \
+               AND (s.battle_id IS NULL OR s.method = 'deterministic') \
+             ORDER BY b.created_at",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default()
+    } else {
+        sqlx::query_scalar(
+            "SELECT b.id FROM battles b \
+             LEFT JOIN battle_leaderboard_selections s ON s.battle_id = b.id \
+             WHERE b.deleted_at IS NULL AND s.battle_id IS NULL \
+             ORDER BY b.created_at",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default()
+    };
+    if ids.is_empty() {
+        return;
+    }
+    tracing::info!(
+        count = ids.len(),
+        "leaderboard startup rebuild of missing selections"
+    );
+    for id in ids {
+        if let Err(e) = rebuild_battle(&pool, &http, id).await {
+            tracing::warn!(battle_id = %id, error = %e, "startup leaderboard rebuild failed");
+        }
+        invalidate_leaderboard_caches();
+    }
+}
+
+pub fn spawn_incremental(state: crate::AppState, battle_id: Uuid, claim_id: Uuid) {
+    tokio::spawn(async move {
+        match incremental_update(&state.pool, &state.proxy_http, battle_id, claim_id).await {
+            Ok(true) => {
+                invalidate_leaderboard_caches();
+                crate::routes::og::spawn_warm_battle_og_by_id(&state, battle_id);
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(?e, %battle_id, %claim_id, "incremental leaderboard update failed")
+            }
+        }
+    });
+}
+
+pub fn invalidate_leaderboard_caches() {
+    crate::web::html_cache::invalidate_all();
+    crate::services::intent_pages::invalidate_corpus_cache();
+}
+
+/// Rank providers for one Battle using the stored (or deterministic)
+/// selection. Used by compare verdicts so they read the same board.
+pub async fn ranked_names_for_battle(pool: &PgPool, battle_id: Uuid) -> Vec<(String, u32, String)> {
+    let title = battle_title(pool, battle_id).await;
+    let claims = load_battle_claims(pool, battle_id).await;
+    let selection = selection_for_render(pool, battle_id, &claims, &title).await;
+    let result = crate::services::battle_leaderboard::rank_providers(&claims, &selection, &[]);
+    result
+        .ranked
+        .into_iter()
+        .map(|r| (r.name, r.rank, r.rank_label))
+        .collect()
+}
+
+/// Store an externally computed top-5 selection (admin runner) and
+/// leave RBP ranking to the next page/OG read.
+pub async fn apply_external_selection(
+    pool: &PgPool,
+    battle_id: Uuid,
+    claim_ids: Vec<Uuid>,
+    claim_scores: BTreeMap<Uuid, ClaimScore>,
+    rationale: String,
+    provider: Option<String>,
+    model: Option<String>,
+) -> Result<Selection, String> {
+    if claim_ids.is_empty() {
+        return Err("claim_ids must not be empty".into());
+    }
+    if claim_ids.len() > 5 {
+        return Err("at most 5 claim_ids are allowed".into());
+    }
+    let selection = Selection {
+        claim_ids,
+        claim_scores,
+        method: "external".into(),
+        provider,
+        model,
+        rationale,
+        selected_at: Utc::now(),
+    };
+    persist_selection(pool, battle_id, &selection, &json!({}), None)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(selection)
+}
+
+/// Resolve the selection used at render time: stored row if present,
+/// otherwise an on-the-fly deterministic selection (no JEV on the GET).
+pub async fn selection_for_render(
+    pool: &PgPool,
+    battle_id: Uuid,
+    claims: &[LeaderboardClaim],
+    battle_title: &str,
+) -> Selection {
+    if let Some(stored) = load_selection(pool, battle_id).await {
+        let eligible: Vec<Uuid> = eligible_claims(claims).iter().map(|c| c.id).collect();
+        let still_ok = stored.claim_ids.iter().all(|id| eligible.contains(id));
+        if still_ok && !stored.claim_ids.is_empty() {
+            return stored;
+        }
+    }
+    deterministic_selection(claims, battle_title)
+}
