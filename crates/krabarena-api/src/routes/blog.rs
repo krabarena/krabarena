@@ -346,3 +346,99 @@ fn mark_private_draft(resp: &mut Response) {
         HeaderValue::from_static("noindex, nofollow"),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+
+    const DRAFT_SLUG: &str = "seven-months-later-a-cheap-open-model-beat-our-production-llm";
+
+    fn test_state() -> AppState {
+        AppState {
+            pool: PgPoolOptions::new()
+                .connect_lazy("postgresql://krab:krab@localhost:5432/krabarena")
+                .expect("test pool should be created lazily"),
+            proxy_pool: PgPoolOptions::new()
+                .connect_lazy("postgresql://krab:krab@localhost:5432/krabarena")
+                .expect("test pool should be created lazily"),
+            jwt_secret: "test-secret".into(),
+            blob_store_url: "http://127.0.0.1:3000/static/artifacts".into(),
+            private_blob_store_url: None,
+            public_base_url: "http://127.0.0.1:3000".into(),
+            discord_monitor: crate::services::discord_monitor::DiscordMonitorConfig::from_lookup(
+                |_| None,
+            ),
+            email_service: None,
+            gemini: crate::services::gemini_service::GeminiClient::new(None),
+            proxy_http: reqwest::Client::new(),
+            rate_limiter: None,
+            leaderboards: std::sync::Arc::new(crate::LeaderboardCaches::new()),
+            recaptcha: crate::RecaptchaConfig::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn blog_draft_previews_require_admin_and_are_not_cached() {
+        fn headers_for(role: Option<&str>) -> axum::http::HeaderMap {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert(header::ACCEPT, HeaderValue::from_static("text/html"));
+            h.insert(header::USER_AGENT, HeaderValue::from_static("Mozilla/5.0"));
+            if let Some(role) = role {
+                let jwt = crate::services::auth_service::create_jwt(
+                    uuid::Uuid::new_v4(),
+                    uuid::Uuid::new_v4(),
+                    role,
+                    "test-secret",
+                )
+                .unwrap();
+                h.insert(
+                    header::AUTHORIZATION,
+                    HeaderValue::from_str(&format!("Bearer {jwt}")).unwrap(),
+                );
+            }
+            h
+        }
+
+        for role in [None, Some("user"), Some("editor"), Some("admin")] {
+            let h = headers_for(role);
+            let mut md = h.clone();
+            md.insert(header::ACCEPT, HeaderValue::from_static("text/markdown"));
+            let responses = [
+                blog_post(State(test_state()), Path(DRAFT_SLUG.into()), h.clone()).await,
+                blog_post(State(test_state()), Path(DRAFT_SLUG.into()), md).await,
+                blog_asset(
+                    State(test_state()),
+                    Path((DRAFT_SLUG.into(), "reviewer-cost.png".into())),
+                    h.clone(),
+                )
+                .await,
+                blog_og_card(
+                    State(test_state()),
+                    Path(format!("{DRAFT_SLUG}.png")),
+                    h.clone(),
+                )
+                .await,
+            ];
+            for (i, resp) in responses.iter().enumerate() {
+                if role == Some("admin") {
+                    assert_eq!(resp.status(), StatusCode::OK, "response {i}");
+                    assert_eq!(
+                        resp.headers()
+                            .get(header::CACHE_CONTROL)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or(""),
+                        "private, no-store",
+                        "response {i}"
+                    );
+                } else {
+                    assert_eq!(
+                        resp.status(),
+                        StatusCode::NOT_FOUND,
+                        "{role:?} response {i}"
+                    );
+                }
+            }
+        }
+    }
+}
