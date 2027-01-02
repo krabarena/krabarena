@@ -269,12 +269,12 @@ pub async fn blog_asset(
             &format!("/blog/{slug}/{file}"),
         );
     }
-    if visible_post(&slug, &headers, &state.jwt_secret).is_none() {
+    let Some(post) = visible_post(&slug, &headers, &state.jwt_secret) else {
         return crate::web::errors::render_404(
             &state.public_base_url,
             &format!("/blog/{slug}/{file}"),
         );
-    }
+    };
     let path = blog::blog_dir().join(&slug).join(&file);
     match tokio::fs::read(&path).await {
         Ok(bytes) => {
@@ -286,8 +286,15 @@ pub async fn blog_asset(
             );
             h.insert(
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=86400"),
+                HeaderValue::from_static(if post.draft {
+                    "private, no-store"
+                } else {
+                    "public, max-age=86400"
+                }),
             );
+            if post.draft {
+                mark_private_draft(&mut resp);
+            }
             resp
         }
         Err(_) => {
@@ -316,11 +323,26 @@ pub async fn blog_og_card(
         refuted: false,
         refutation_line: None,
     };
-    match crate::services::og_image::render_png(&card) {
+    let mut resp = match crate::services::og_image::render_png(&card) {
         Ok(bytes) => crate::routes::og::png_response(bytes),
         Err(e) => {
             tracing::error!(error = %e, slug, "blog.og_render_failed");
             crate::routes::og::fallback_response()
         }
+    };
+    if post.draft {
+        mark_private_draft(&mut resp);
     }
+    resp
+}
+
+fn mark_private_draft(resp: &mut Response) {
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    resp.headers_mut().insert(
+        axum::http::HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static("noindex, nofollow"),
+    );
 }
