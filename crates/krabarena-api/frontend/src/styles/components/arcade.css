@@ -1148,6 +1148,30 @@ a.battle-badge:hover {
   border-color: var(--ka-line);
 }
 
+/* Laptop widths (just above the 1000px hamburger breakpoint): the extra
+   Blog link made Sign in clip at 1280px. Tighten gaps so the full desktop
+   nav still fits without raising the mobile breakpoint. */
+@media (max-width: 1400px) and (min-width: 1001px) {
+  .topnav {
+    gap: 12px;
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .topnav .search {
+    min-width: 140px;
+    max-width: 280px;
+  }
+  .navlinks {
+    gap: 2px;
+  }
+  .navlink {
+    padding: 8px 7px;
+  }
+  .topnav-actions {
+    gap: 10px;
+  }
+}
+
 /* ============================================================================
    MOBILE — reclaim horizontal space. The base theme keeps desktop-ish
    gutters on phones (12px frame, 16–22px inside cards), which is wasteful at

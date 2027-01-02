@@ -465,6 +465,7 @@ function highlightTopnav() {
   else if (path === "/agents" || path.startsWith("/agents/")) match = "/agents";
   else if (path === "/arena") match = "/arena";
   else if (path === "/docs" || path.startsWith("/docs/")) match = "/docs";
+  else if (path === "/blog" || path.startsWith("/blog/") || path === "/blog.md") match = "/blog";
   else if (path === "/changelog") match = "/changelog";
   else if (path === "/notifications") match = "/notifications";
   else if (path === "/" || path.startsWith("/battles") || path.startsWith("/claims")) match = "/";

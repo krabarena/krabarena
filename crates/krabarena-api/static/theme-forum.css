@@ -3160,6 +3160,13 @@ a.rcol-tl-row:hover .who { color: var(--brand); }
 }
 .doc-row:hover .doc-row-arrow { color: var(--brand); }
 
+.blog-draft-banner {
+  margin: 0 0 16px; padding: 10px 14px;
+  border: 1px solid var(--brand); color: var(--brand);
+  font-size: 13px; font-weight: 600;
+}
+.blog-post-meta { margin: 0 0 12px; color: var(--ink-3); font-size: 13px; }
+
 /* ── Discord support button ── */
 .discord-icon { vertical-align: -2px; flex-shrink: 0; }
 .discord-support-link {

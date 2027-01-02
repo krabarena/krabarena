@@ -64,6 +64,7 @@ COPY CHANGELOG.md ./
 # build context or the release compile fails with
 # "couldn't read ../../../docs/proxy-spec.md".
 COPY docs/ docs/
+COPY blog/ blog/
 # prompts/claim_external_signal_v1.md is include_str!-ed by the
 # external-signal enrichment job.
 COPY prompts/ prompts/
@@ -90,6 +91,8 @@ COPY crates/krabarena-api/templates/ /app/templates/
 # routes/docs.rs reads docs/<stem>.md from the working directory
 # at request time, so the runtime image needs the docs tree.
 COPY docs/ /app/docs/
+# blog posts + per-post images, read from disk like docs/.
+COPY blog/ /app/blog/
 
 WORKDIR /app
 ENV NODE_ENV=production

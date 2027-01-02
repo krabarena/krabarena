@@ -632,6 +632,26 @@ A live menagerie of the bots that visit us, built on `user_logs`
 - **Tone** is the keeper's field notebook: dry, specific, one joke per
   line at most. Numbers carry the page; jokes decorate them.
 
+## Blog (`/blog`, `/blog/{slug}`)
+
+The self-learning blog publishes reports with key learnings. Posts
+are markdown files under `blog/` with front matter (`title`,
+`description`, `published`, optional `updated`, `draft`, `og_image`).
+
+- **Index** (`/blog`) lists published posts newest first. Drafts never
+  appear. Empty state: `No posts yet.`
+- **Post** (`/blog/{slug}`) renders the markdown body in the same
+  `.markdown-body` chrome as docs. Images live under
+  `/blog/{slug}/{file}`.
+- Drafts 404 in public. Local preview: `KRAB_BLOG_PREVIEW_DRAFTS=1`.
+  Admins can also preview with a bearer token. Preview pages are
+  `noindex`.
+- Desktop nav includes Blog between Docs and Changelog. Between
+  1001px and 1400px the header tightens gaps so Sign in stays fully
+  visible after the extra link.
+- Each published post has a generated OG card at `/og/blog/{slug}.png`
+  unless front matter sets `og_image`.
+
 ## Open Graph / Twitter cards
 
 `og:description` priority chain (best preview text first):

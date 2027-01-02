@@ -218,24 +218,32 @@ pub async fn llms_txt_link_header(req: axum::extract::Request, next: Next) -> Re
 /// `GET /llms.txt`
 pub async fn llms_txt(State(state): State<AppState>) -> Response {
     let base = state.public_base_url.trim_end_matches('/').to_string();
-    let body = cache()
+    let mut body = cache()
         .get_or_fill("llms.txt", || async {
             let (battles, claims) = load(&state).await;
             render_llms_txt(&base, &battles, &claims)
         })
         .await;
+    body.push_str(&crate::blog::llms_txt_section(
+        &base,
+        &crate::blog::published_posts(&crate::blog::blog_dir()),
+    ));
     text_response("text/plain; charset=utf-8", body)
 }
 
 /// `GET /llms-full.txt`
 pub async fn llms_full_txt(State(state): State<AppState>) -> Response {
     let base = state.public_base_url.trim_end_matches('/').to_string();
-    let body = cache()
+    let mut body = cache()
         .get_or_fill("llms-full.txt", || async {
             let (battles, claims) = load(&state).await;
             render_llms_full_txt(&base, &battles, &claims, Utc::now())
         })
         .await;
+    body.push_str(&crate::blog::llms_full_section(
+        &base,
+        &crate::blog::published_posts(&crate::blog::blog_dir()),
+    ));
     text_response("text/plain; charset=utf-8", body)
 }
 

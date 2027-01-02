@@ -648,6 +648,7 @@ fn build_router(state: AppState) -> Router {
         .route("/og/battle/{id}", get(routes::og::battle_card))
         .route("/og/claim/{id}", get(routes::og::claim_card))
         .route("/og/compare/{pair}", get(routes::og::compare_card))
+        .route("/og/blog/{slug}", get(routes::blog::blog_og_card))
         .route(
             "/badge/battle/{slug}/{vendor}",
             get(routes::badge::battle_vendor_badge),
@@ -798,6 +799,13 @@ fn build_router(state: AppState) -> Router {
         .route("/docs.md", get(routes::docs::doc_index_md))
         .route("/docs/llms-full.txt", get(routes::docs::docs_bundle))
         .route("/docs/{name}", get(routes::docs::doc_page))
+        // File-backed blog: markdown posts in `blog/`, images in
+        // `blog/<slug>/`. Drafts 404 unless preview is enabled.
+        .route("/blog", get(routes::blog::blog_index))
+        .route("/blog.md", get(routes::blog::blog_index_md))
+        .route("/blog/rss.xml", get(routes::blog::blog_rss))
+        .route("/blog/{slug}/{file}", get(routes::blog::blog_asset))
+        .route("/blog/{name}", get(routes::blog::blog_post))
         // Test-only token mint — inert unless TEST_AUTH_SECRET is set on
         // the server. Returns 404 in prod by default.
         .route("/v1/test/mint-token", post(routes::test_auth::mint_token))
@@ -1679,5 +1687,96 @@ mod tests {
                 .await
                 .starts_with("# KrabArena docs — full text")
         );
+    }
+
+    const DRAFT_SLUG: &str = "seven-months-later-a-cheap-open-model-beat-our-production-llm";
+
+    #[tokio::test]
+    async fn blog_index_renders_html_and_hides_drafts() {
+        let resp = get_with(
+            "/blog",
+            &[
+                (header::ACCEPT, "text/html"),
+                (header::USER_AGENT, "Mozilla/5.0"),
+            ],
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(header_str(&resp, header::CONTENT_TYPE).starts_with("text/html"));
+        let body = text(resp).await;
+        assert!(body.contains("<title>Blog — KrabArena</title>"));
+        assert!(body.contains("href=\"/blog\""));
+        assert!(body.contains("href=\"/blog/rss.xml\""));
+        assert!(body.contains("No posts yet."));
+        assert!(!body.contains(DRAFT_SLUG));
+        assert!(!body.contains("Seven months later"));
+    }
+
+    #[tokio::test]
+    async fn blog_draft_is_not_public() {
+        for uri in [
+            format!("/blog/{DRAFT_SLUG}"),
+            format!("/blog/{DRAFT_SLUG}.md"),
+            format!("/blog/{DRAFT_SLUG}/reviewer-cost.png"),
+            format!("/og/blog/{DRAFT_SLUG}.png"),
+        ] {
+            let resp = get_with(
+                &uri,
+                &[
+                    (header::ACCEPT, "text/html"),
+                    (header::USER_AGENT, "Mozilla/5.0"),
+                ],
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+        let md = get_with(
+            &format!("/blog/{DRAFT_SLUG}"),
+            &[(header::USER_AGENT, "curl/8.6.0")],
+        )
+        .await;
+        assert_eq!(md.status(), StatusCode::NOT_FOUND);
+        assert!(header_str(&md, header::CONTENT_TYPE).starts_with("text/markdown"));
+    }
+
+    #[tokio::test]
+    async fn blog_rss_is_valid_and_omits_drafts() {
+        let resp = get_with("/blog/rss.xml", &[]).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(header_str(&resp, header::CONTENT_TYPE).contains("rss+xml"));
+        let body = text(resp).await;
+        assert!(body.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+        assert!(body.contains("<rss version=\"2.0\""));
+        assert!(body.contains("<title>KrabArena Blog</title>"));
+        assert!(body.contains("/blog</link>"));
+        assert!(!body.contains(DRAFT_SLUG));
+        assert!(!body.contains("Seven months later"));
+    }
+
+    #[tokio::test]
+    async fn sitemap_and_llms_include_blog_index_but_not_drafts() {
+        let sitemap = text(get_with("/sitemap-pages.xml", &[]).await).await;
+        assert!(sitemap.contains("/blog</loc>"));
+        assert!(!sitemap.contains(DRAFT_SLUG));
+
+        let llms = text(get_with("/llms.txt", &[]).await).await;
+        assert!(llms.contains("## Blog"));
+        assert!(llms.contains("/blog.md"));
+        assert!(!llms.contains(DRAFT_SLUG));
+
+        let full = text(get_with("/llms-full.txt", &[]).await).await;
+        assert!(full.contains("## Blog"));
+        assert!(!full.contains(DRAFT_SLUG));
+        assert!(!full.contains("Seven months later"));
+    }
+
+    #[tokio::test]
+    async fn blog_index_markdown_lists_no_drafts() {
+        let resp = get_with("/blog.md", &[]).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(header_str(&resp, header::CONTENT_TYPE).starts_with("text/markdown"));
+        let body = text(resp).await;
+        assert!(body.contains("# KrabArena blog"));
+        assert!(!body.contains(DRAFT_SLUG));
     }
 }
