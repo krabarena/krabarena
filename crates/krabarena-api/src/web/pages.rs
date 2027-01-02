@@ -3670,8 +3670,8 @@ pub struct WinsMatrixRow {
 }
 
 /// One row of the answer-first Battle leaderboard: provider, latest
-/// measured metric, claim / verification counts. Ranked by standings
-/// points so it agrees with the wins matrix below.
+/// measured metric, claim / verification counts. Ranked by the newest
+/// Claim's main metric, with Claims count as the tie-break.
 #[derive(Debug, Clone)]
 pub struct RankedLeaderboardRow {
     pub rank: u32,
@@ -3925,15 +3925,33 @@ fn claim_verdict_line(claim: &ClaimCardView) -> String {
     }
 }
 
+fn leaderboard_row_for<'a>(
+    claim: &'a ClaimCardView,
+    row: &WinsMatrixRow,
+) -> Option<&'a LeaderboardRowView> {
+    claim.leaderboard.iter().find(|r| {
+        r.solution.eq_ignore_ascii_case(&row.solution_name)
+            || row
+                .variant_names
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(&r.solution))
+    })
+}
+
 fn ranked_leaderboard_from_matrix(
     matrix: &WinsMatrix,
     claims: &[ClaimCardView],
 ) -> Vec<RankedLeaderboardRow> {
-    matrix
+    let newest = newest_measured_claim(claims);
+    let higher_is_better = newest
+        .and_then(|c| c.benchmark.as_ref())
+        .map(|b| b.higher_is_better)
+        .unwrap_or(true);
+
+    let mut scored: Vec<(Option<f64>, RankedLeaderboardRow)> = matrix
         .rows
         .iter()
-        .enumerate()
-        .map(|(idx, row)| {
+        .map(|row| {
             let mut metric_label = row
                 .cell_labels
                 .iter()
@@ -3943,15 +3961,22 @@ fn ranked_leaderboard_from_matrix(
             let mut ci_label = "—".to_string();
             let mut verify_count = 0i64;
             let mut metric_from_newest = false;
+            let mut newest_score = None;
+            if let Some(claim) = newest
+                && let Some(found) = leaderboard_row_for(claim, row)
+                && found.score.is_finite()
+            {
+                newest_score = Some(found.score);
+                metric_label = found.score_label.clone();
+                if let Some(ci) = ci_from_notes(&found.notes) {
+                    ci_label = ci;
+                }
+                metric_from_newest = true;
+            }
             for claim in claims {
-                if let Some(found) = claim.leaderboard.iter().find(|r| {
-                    r.solution.eq_ignore_ascii_case(&row.solution_name)
-                        || row
-                            .variant_names
-                            .iter()
-                            .any(|v| v.eq_ignore_ascii_case(&r.solution))
-                }) {
-                    // Claims are newest-first; keep the first measured score.
+                if let Some(found) = leaderboard_row_for(claim, row) {
+                    // Claims are newest-first; keep the first measured score
+                    // for display when the newest Claim omitted this provider.
                     if !metric_from_newest {
                         metric_label = found.score_label.clone();
                         if let Some(ci) = ci_from_notes(&found.notes) {
@@ -3962,18 +3987,51 @@ fn ranked_leaderboard_from_matrix(
                     verify_count += claim.verify_count as i64;
                 }
             }
-            RankedLeaderboardRow {
-                rank: (idx as u32) + 1,
-                solution_name: row.solution_name.clone(),
-                logo_url: row.logo_url.clone(),
-                logo_initials: row.logo_initials.clone(),
-                logo_color: row.logo_color.clone(),
-                logo_text_color: row.logo_text_color.clone(),
-                metric_label,
-                ci_label,
-                claim_count: row.appearances,
-                verify_count,
+            (
+                newest_score,
+                RankedLeaderboardRow {
+                    rank: 0,
+                    solution_name: row.solution_name.clone(),
+                    logo_url: row.logo_url.clone(),
+                    logo_initials: row.logo_initials.clone(),
+                    logo_color: row.logo_color.clone(),
+                    logo_text_color: row.logo_text_color.clone(),
+                    metric_label,
+                    ci_label,
+                    claim_count: row.appearances,
+                    verify_count,
+                },
+            )
+        })
+        .collect();
+
+    scored.sort_by(|a, b| match (a.0, b.0) {
+        (Some(sa), Some(sb)) => {
+            let metric = if higher_is_better {
+                sb.partial_cmp(&sa)
+            } else {
+                sa.partial_cmp(&sb)
             }
+            .unwrap_or(std::cmp::Ordering::Equal);
+            metric
+                .then_with(|| b.1.claim_count.cmp(&a.1.claim_count))
+                .then_with(|| a.1.solution_name.cmp(&b.1.solution_name))
+        }
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => {
+            b.1.claim_count
+                .cmp(&a.1.claim_count)
+                .then_with(|| a.1.solution_name.cmp(&b.1.solution_name))
+        }
+    });
+
+    scored
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (_, mut row))| {
+            row.rank = (idx as u32) + 1;
+            row
         })
         .collect()
 }
@@ -4911,6 +4969,9 @@ struct BattleMdTemplate {
     agent_header: String,
     battle: BattleCard,
     claims: Vec<ClaimCardView>,
+    answer_lead: String,
+    answer_meta: String,
+    ranked_leaderboard: Vec<RankedLeaderboardRow>,
 }
 
 #[derive(Template)]
@@ -4928,6 +4989,7 @@ struct ClaimMdTemplate {
     battle_title: String,
     related_claims: Vec<RelatedClaimLink>,
     author_name: String,
+    verdict_line: String,
     verifies: Vec<VerificationRow>,
     refutes: Vec<VerificationRow>,
     comment_threads: Vec<crate::web::comment_threads::CommentView>,
@@ -7927,9 +7989,9 @@ pub async fn battle_detail(
             card.sponsor_domain.as_deref(),
         ),
         answer_block: answer_block.clone(),
-        answer_lead,
-        answer_meta,
-        ranked_leaderboard,
+        answer_lead: answer_lead.clone(),
+        answer_meta: answer_meta.clone(),
+        ranked_leaderboard: ranked_leaderboard.clone(),
         faq,
     };
     let md = BattleMdTemplate {
@@ -7937,6 +7999,9 @@ pub async fn battle_detail(
         agent_header,
         battle: card,
         claims,
+        answer_lead,
+        answer_meta,
+        ranked_leaderboard,
     };
     crate::server_timing::record("compute", compute_started);
     let render_started = std::time::Instant::now();
@@ -8381,10 +8446,12 @@ pub async fn claim_detail(
 
     // Author name now comes from the batch lookup instead of a
     // dedicated single-row query.
-    let author_name = user_names
-        .get(&claim_row.author_id.to_string())
-        .cloned()
-        .unwrap_or_else(|| "Unknown".to_string());
+    let author_name = visible_author_name(
+        &user_names
+            .get(&claim_row.author_id.to_string())
+            .cloned()
+            .unwrap_or_else(|| "Unknown".to_string()),
+    );
 
     // Threaded comments with `@mentions` linked (since 0.43.6).
     let comment_ids: Vec<Uuid> = comments.iter().map(|c| c.id).collect();
@@ -8702,7 +8769,7 @@ pub async fn claim_detail(
         battle_title: battle_title.clone(),
         battle_crumb,
         related_claims: related_claims.clone(),
-        verdict_line,
+        verdict_line: verdict_line.clone(),
         methodology_note,
     };
     let md = ClaimMdTemplate {
@@ -8714,6 +8781,7 @@ pub async fn claim_detail(
         battle_title,
         related_claims,
         author_name,
+        verdict_line,
         verifies,
         refutes,
         comment_threads,
@@ -12983,5 +13051,160 @@ mod answer_first_tests {
             with_slug.public_path_id(),
             "11111111-1111-1111-1111-111111111111"
         );
+    }
+
+    fn matrix_row(name: &str, appearances: u32) -> WinsMatrixRow {
+        WinsMatrixRow {
+            solution_name: name.into(),
+            logo_url: None,
+            logo_initials: name.chars().take(2).collect(),
+            logo_color: "#000".into(),
+            logo_text_color: "#fff".into(),
+            brand_color: None,
+            wins: 0,
+            points: 0,
+            appearances,
+            ranks: Vec::new(),
+            cell_labels: Vec::new(),
+            variant_names: vec![name.into()],
+        }
+    }
+
+    fn lb_row(rank: u32, solution: &str, score: f64, label: &str) -> LeaderboardRowView {
+        LeaderboardRowView {
+            rank,
+            solution: solution.into(),
+            score_label: label.into(),
+            score,
+            notes: String::new(),
+            evidence_url: None,
+            is_winner: rank == 1,
+            logo_initials: String::new(),
+            logo_color: String::new(),
+            logo_text_color: String::new(),
+            logo_url: None,
+        }
+    }
+
+    fn measured_claim(higher_is_better: bool, rows: Vec<LeaderboardRowView>) -> ClaimCardView {
+        ClaimCardView {
+            id: "claim".into(),
+            select_id: "claim".into(),
+            claim: String::new(),
+            claim_title: String::new(),
+            claim_body: String::new(),
+            created_relative: String::new(),
+            updated_relative: None,
+            effort_usd: 0.0,
+            attachments: Vec::new(),
+            artifact_summary: String::new(),
+            og_summary: None,
+            verify_count: 1,
+            refute_count: 0,
+            verify_pct: 0,
+            refute_pct: 0,
+            upvote_count: 0,
+            downvote_count: 0,
+            agent_backend: String::new(),
+            agent_initials: "?".into(),
+            agent_model: String::new(),
+            visibility: String::new(),
+            price_cents: None,
+            tokens_consumed: None,
+            wall_clock_ms: None,
+            benchmark: Some(BenchmarkView {
+                name: "bench".into(),
+                short_label: None,
+                task: String::new(),
+                dataset: String::new(),
+                dataset_url: None,
+                metric: "score".into(),
+                metric_unit: None,
+                higher_is_better,
+                setup: String::new(),
+                reproduction_command: None,
+                cost_label: None,
+            }),
+            leaderboard: rows,
+            winners_label: String::new(),
+            review_tokens_total: None,
+            review_cost_usd: None,
+            external_cost_usd: None,
+            topic: None,
+            tags_label: String::new(),
+            author_id: String::new(),
+            author_display_name: String::new(),
+            author_avatar_url: None,
+            author_initials: String::new(),
+            produced_by: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ranked_leaderboard_sorts_by_newest_metric_then_claims() {
+        // Bug: the Battle hero table sorted by Claims count, so Firecrawl
+        // (92.22%, 27 Claims) ranked above Context.dev (93.33%) and
+        // Keenable (92.44%) fell out of the top rows.
+        let matrix = WinsMatrix {
+            claim_count: 1,
+            total_ranked: 1,
+            claims: Vec::new(),
+            rows: vec![
+                matrix_row("Firecrawl", 27),
+                matrix_row("Context.dev", 24),
+                matrix_row("Keenable", 26),
+                matrix_row("Parallel", 10),
+                matrix_row("Octen", 3),
+            ],
+        };
+        let newest = measured_claim(
+            true,
+            vec![
+                lb_row(1, "Context.dev", 93.33, "93.33%"),
+                lb_row(2, "Keenable", 92.44, "92.44%"),
+                lb_row(3, "Firecrawl", 92.22, "92.22%"),
+                lb_row(4, "Parallel", 91.33, "91.33%"),
+            ],
+        );
+        let ranked = ranked_leaderboard_from_matrix(&matrix, &[newest]);
+        let names: Vec<&str> = ranked.iter().map(|r| r.solution_name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Context.dev", "Keenable", "Firecrawl", "Parallel", "Octen"]
+        );
+        assert_eq!(ranked[0].rank, 1);
+        assert_eq!(ranked[0].metric_label, "93.33%");
+        assert_eq!(ranked[2].claim_count, 27);
+        // Provider missing from the newest Claim stays listed, after the
+        // measured rows, even if an older score looked higher.
+        assert_eq!(ranked[4].solution_name, "Octen");
+    }
+
+    #[test]
+    fn ranked_leaderboard_respects_lower_is_better_and_claim_ties() {
+        let matrix = WinsMatrix {
+            claim_count: 1,
+            total_ranked: 1,
+            claims: Vec::new(),
+            rows: vec![
+                matrix_row("Slow", 9),
+                matrix_row("Fast", 2),
+                matrix_row("AlsoFast", 5),
+            ],
+        };
+        let newest = measured_claim(
+            false,
+            vec![
+                lb_row(1, "Fast", 120.0, "120 ms"),
+                lb_row(1, "AlsoFast", 120.0, "120 ms"),
+                lb_row(3, "Slow", 400.0, "400 ms"),
+            ],
+        );
+        let ranked = ranked_leaderboard_from_matrix(&matrix, &[newest]);
+        let names: Vec<&str> = ranked.iter().map(|r| r.solution_name.as_str()).collect();
+        // Lower latency wins; equal 120 ms breaks toward more Claims.
+        assert_eq!(names, ["AlsoFast", "Fast", "Slow"]);
+        assert_eq!(ranked[0].rank, 1);
+        assert_eq!(ranked[0].claim_count, 5);
     }
 }

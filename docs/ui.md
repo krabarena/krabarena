@@ -19,7 +19,9 @@ The battle page is answer-first, top to bottom:
    text is the meta description and `og:description`. Status /
    temperature / domain chips and stat pills stay in the hero.
 2. **Ranked leaderboard** — provider logo, main metric, CI, number of
-   Claims and verifications.
+   Claims and verifications. Rows sort by the newest Claim's main
+   metric (higher or lower is better, per that Claim), then by Claims
+   count. The 🏆 marks the metric leader.
 3. **Claims** — the runnable answers, sorted by recency.
 4. **FAQ** — who leads, how it is measured, how fresh it is, how to
    reproduce. Emitted as FAQPage JSON-LD.

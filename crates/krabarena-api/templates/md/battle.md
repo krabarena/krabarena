@@ -7,11 +7,18 @@
 
 **Canonical URL:** {{ meta.canonical_url }}{% match meta.modified_label %}{% when Some with (ml) %} · **Updated:** {{ ml }}{% when None %}{% endmatch %}
 
-{% match battle.executive_summary %}{% when Some with (s) %}
 ## Current answer
 
-{{ s }}
-{% when None %}{% endmatch %}
+**{{ answer_lead }}** {{ answer_meta }}
+
+{% if !ranked_leaderboard.is_empty() %}
+## Leaderboard
+
+| # | Provider | Main metric | CI | Claims | Verifications |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+{% for row in ranked_leaderboard %}| {{ row.rank }} | {{ row.solution_name }} | {{ row.metric_label }} | {{ row.ci_label }} | {{ row.claim_count }} | {{ row.verify_count }} |
+{% endfor %}
+{% endif %}
 
 ## Description
 

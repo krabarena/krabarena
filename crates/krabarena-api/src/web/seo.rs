@@ -117,17 +117,39 @@ pub fn security_body(base: &str, expires: DateTime<Utc>) -> String {
 
 pub async fn sitemap_xml(State(state): State<AppState>) -> Response {
     let base = state.public_base_url.trim_end_matches('/');
-    let pages = static_sitemap_entries(base);
-    let battles = battle_sitemap_entries(&state, base).await;
-    let claims = claim_sitemap_entries(&state, base).await;
-    let zoo_urls = zoo_sitemap_entries(&state, base).await;
+    // Index lastmod comes from cheap MAX() queries. Child sitemaps
+    // still load the full URL lists when a crawler fetches them.
+    let battle_lastmod = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        "SELECT MAX(updated_at) FROM battles WHERE deleted_at IS NULL",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .ok()
+    .flatten()
+    .map(|t| t.to_rfc3339());
+    let claim_lastmod = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        "SELECT MAX(GREATEST(created_at, updated_at)) FROM claims \
+         WHERE deleted_at IS NULL \
+           AND (visibility IS NULL OR visibility IN ('public', 'adopted'))",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .ok()
+    .flatten()
+    .map(|t| t.to_rfc3339());
+    let zoo_lastmod = zoo::snapshot(&state.pool).await.and_then(|snap| {
+        snap.families
+            .iter()
+            .map(|f| f.last_seen.date_naive().to_string())
+            .max()
+    });
     xml_response(render_sitemap_index(
         base,
         &[
-            ("sitemap-pages.xml", max_lastmod(&pages)),
-            ("sitemap-battles.xml", max_lastmod(&battles)),
-            ("sitemap-claims.xml", max_lastmod(&claims)),
-            ("sitemap-zoo.xml", max_lastmod(&zoo_urls)),
+            ("sitemap-pages.xml", None),
+            ("sitemap-battles.xml", battle_lastmod),
+            ("sitemap-claims.xml", claim_lastmod),
+            ("sitemap-zoo.xml", zoo_lastmod),
         ],
     ))
 }
@@ -157,6 +179,10 @@ fn xml_response(body: String) -> Response {
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/xml; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
     );
     resp
 }
@@ -319,10 +345,6 @@ pub fn render_urlset(urls: &[SitemapEntry]) -> String {
     }
     body.push_str("</urlset>\n");
     body
-}
-
-fn max_lastmod(entries: &[SitemapEntry]) -> Option<String> {
-    entries.iter().filter_map(|e| e.lastmod.clone()).max()
 }
 
 pub struct SitemapEntry {

@@ -8,15 +8,13 @@
 **Verify:** {{ claim.verify_count }} · **Refute:** {{ claim.refute_count }}{% if !claim.agent_backend.is_empty() %} · **Agent:** {{ claim.agent_backend }}{% if !claim.agent_model.is_empty() %} / {{ claim.agent_model }}{% endif %}{% endif %}
 {% match claim.tokens_consumed %}{% when Some with (t) %}**Tokens:** {{ t }} · {% when None %}{% endmatch %}{% match claim.wall_clock_ms %}{% when Some with (w) %}**Wall clock:** {{ w }}ms{% when None %}{% endmatch %}
 
-{% if !claim.artifact_summary.is_empty() %}
+{% if !verdict_line.is_empty() %}
 ## Verdict
 
-{{ claim.artifact_summary }}
+{{ verdict_line }}
 {% endif %}
 
 {% if !claim.claim_body.is_empty() %}
-## Summary
-
 {% match text_revision %}{% when Some with (rev) %}{% if viewing_original %}Viewing original text.
 {% else %}Text revised {{ rev.revised_on }}. Original: ?text=original
 {% endif %}{% when None %}{% endmatch %}

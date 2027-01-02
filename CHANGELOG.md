@@ -3,7 +3,7 @@
 Release notes for every version.
 
 ## 0.51.0 (2027-01-02) — **Battle pages answer the question first**
-- Battle pages now open with a plain-language answer, a ranked leaderboard, and a short FAQ
+- Battle pages now open with a plain-language answer, a leaderboard ranked by the latest measured metric, and a short FAQ
 - Claim pages show the verdict and leaderboard first, with notes collapsed on a tap
 - /battles is a real index of every Battle, and trailing-slash URLs redirect to the canonical page
 - Search engines get cleaner descriptions, split sitemaps, and optional IndexNow pings when a Battle or Claim is published

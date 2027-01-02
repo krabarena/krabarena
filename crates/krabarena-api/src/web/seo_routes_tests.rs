@@ -46,6 +46,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trailing_slash_claims_index_is_not_redirected_to_a_404() {
+        let app = Router::new()
+            .route("/claims/", get(|| async { "no claims index" }))
+            .layer(middleware::from_fn(canonical_url_redirect));
+        let req = Request::builder()
+            .uri("/claims/")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn indexnow_key_file_serves_configured_key() {
         // SAFETY: test-only env mutation; this test does not run in parallel
         // with other INDEXNOW_KEY readers that cache the value.

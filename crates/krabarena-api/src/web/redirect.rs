@@ -69,10 +69,11 @@ fn trailing_slash_target(path: &str, query: Option<&str>) -> Option<String> {
     // Only canonicalise public Battle / Claim URLs. Other trailing-slash
     // routes (`/docs/api/`, `/zoo/`, `/static/demo/`) keep their own
     // handlers.
+    // `/claims/` has no index page (`/claims` 404s), so only the
+    // `/battles` index and slug/UUID detail URLs are canonicalised.
     let canonical = path == "/battles/"
-        || path == "/claims/"
         || path.starts_with("/battles/")
-        || path.starts_with("/claims/");
+        || (path.starts_with("/claims/") && path != "/claims/");
     if !canonical {
         return None;
     }
@@ -200,6 +201,10 @@ mod tests {
             trailing_slash_target("/battles/", None).as_deref(),
             Some("/battles")
         );
+        assert_eq!(trailing_slash_target("/claims/", None), None);
+        // Canonical no-slash URLs must not redirect again.
+        assert_eq!(trailing_slash_target("/battles", None), None);
+        assert_eq!(trailing_slash_target("/claims/bar", None), None);
     }
 
     #[test]
