@@ -205,9 +205,6 @@ pub async fn run_harness_shadow(
         .harness_url
         .as_deref()
         .ok_or_else(|| "REVIEW_HARNESS_URL is unset".to_string())?;
-    if config.harness_token.is_none() {
-        return Err("REVIEW_HARNESS_TOKEN is unset".into());
-    }
     let model = shadow_model_name(config);
     let backend = ExternalHarnessBackend::new(url, config.harness_token.clone(), model)
         .with_timeout(config.shadow_timeout);
@@ -535,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn shadow_harness_backend_needs_url_and_token() {
+    fn shadow_harness_backend_needs_url() {
         let ready = ReviewLlmConfig::from_values(ReviewLlmConfigValues {
             shadow: Some("1"),
             shadow_backend: Some("external_harness"),
@@ -554,8 +551,8 @@ mod tests {
             ..Default::default()
         });
         assert!(
-            !should_run_shadow(&url_only, 0.0),
-            "harness shadow must not fall back to the OpenRouter loop"
+            should_run_shadow(&url_only, 0.0),
+            "harness shadow depends on the URL, not the static token"
         );
     }
 

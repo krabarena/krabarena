@@ -335,7 +335,7 @@ fn spawn_harness_summary_shadow(
         tracing::warn!(
             event = "summary_llm.shadow.harness_unconfigured",
             job = call.job,
-            "SUMMARY_LLM_SHADOW_BACKEND=external_harness but REVIEW_HARNESS_URL or REVIEW_HARNESS_TOKEN is unset"
+            "SUMMARY_LLM_SHADOW_BACKEND=external_harness but REVIEW_HARNESS_URL is unset"
         );
         return;
     }

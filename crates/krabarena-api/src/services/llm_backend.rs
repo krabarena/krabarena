@@ -161,9 +161,10 @@ impl ReviewLlmConfig {
         self.harness_url.is_some()
     }
 
-    /// Shadow harness calls need both the URL and the bearer token.
+    /// Harness calls need the URL. Auth uses a Google ID token on Cloud
+    /// Run; `REVIEW_HARNESS_TOKEN` is only a fallback off Cloud Run.
     pub fn harness_ready(&self) -> bool {
-        self.harness_url.is_some() && self.harness_token.is_some()
+        self.harness_url.is_some()
     }
 
     pub fn openrouter_client(&self, model: &str) -> OpenRouterClient {
@@ -458,13 +459,14 @@ impl LlmBackend for OpenRouterBackend {
 /// HTTP client for the sandboxed harness (`POST REVIEW_HARNESS_URL`).
 ///
 /// POST `{job, claim_id|battle_id, model, claim, claim_structure,
-/// artifact_url, files, bundle_b64}` with
-/// `Authorization: Bearer $REVIEW_HARNESS_TOKEN` when the token is
-/// set. The response is the same structured verdict / summary JSON
-/// the in-process backends produce.
+/// artifact_url, files, bundle_b64}` with a Google ID token from the
+/// Cloud Run metadata server. `REVIEW_HARNESS_TOKEN` is used only when
+/// that metadata fetch fails. The response is the same structured
+/// verdict / summary JSON the in-process backends produce.
 pub struct ExternalHarnessBackend {
     http: reqwest::Client,
     url: String,
+    audience: String,
     token: Option<String>,
     model: String,
     timeout: Duration,
@@ -477,9 +479,12 @@ impl ExternalHarnessBackend {
             .timeout(timeout)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let url = url.into();
+        let audience = crate::services::harness_auth::harness_audience(&url);
         Self {
             http,
-            url: url.into(),
+            url,
+            audience,
             token,
             model: model.into(),
             timeout,
@@ -491,9 +496,36 @@ impl ExternalHarnessBackend {
         self
     }
 
+    async fn bearer(&self) -> Option<String> {
+        match crate::services::harness_auth::id_token(&self.audience).await {
+            Ok(id) => Some(id),
+            Err(e) => match self.token.as_deref() {
+                Some(token) => Some(token.to_string()),
+                None => {
+                    tracing::warn!(
+                        event = "harness.id_token_unavailable",
+                        error = %e,
+                        "no Google ID token and no static harness token"
+                    );
+                    None
+                }
+            },
+        }
+    }
+
     async fn post(&self, body: Value) -> Result<Value, BackendError> {
-        let mut req = self.http.post(&self.url).timeout(self.timeout).json(&body);
-        if let Some(token) = self.token.as_deref() {
+        match self.post_once(&body).await {
+            Err(BackendError::Message(msg)) if msg.starts_with("harness returned 401") => {
+                crate::services::harness_auth::invalidate().await;
+                self.post_once(&body).await
+            }
+            other => other,
+        }
+    }
+
+    async fn post_once(&self, body: &Value) -> Result<Value, BackendError> {
+        let mut req = self.http.post(&self.url).timeout(self.timeout).json(body);
+        if let Some(token) = self.bearer().await {
             req = req.bearer_auth(token);
         }
         let resp = req.send().await.map_err(|e| {
@@ -948,7 +980,7 @@ pub async fn run_live_review_recorded(
             let harness_call = async {
                 if !config.harness_ready() {
                     return Err(BackendError::Message(
-                        "harness URL or token is not configured".into(),
+                        "harness URL is not configured".into(),
                     ));
                 }
                 if claim_id.is_none()
@@ -1192,7 +1224,10 @@ mod tests {
             harness_url: Some("https://harness.test/run"),
             ..Default::default()
         });
-        assert!(!missing_token.harness_ready());
+        assert!(
+            missing_token.harness_ready(),
+            "harness readiness depends on the URL, not the static token"
+        );
     }
 
     #[test]
@@ -1741,5 +1776,78 @@ mod tests {
         ));
         assert_eq!(provenance.backend, "gemini");
         assert!(provenance.fallback_reason.is_some());
+    }
+
+    #[tokio::test]
+    async fn harness_post_prefers_google_id_token() {
+        let _guard = crate::services::harness_auth::test_lock().lock().await;
+        crate::services::harness_auth::invalidate().await;
+        let metadata = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/computeMetadata/v1/instance/service-accounts/default/identity",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string("google-id-token"))
+            .mount(&metadata)
+            .await;
+        crate::services::harness_auth::set_test_metadata_base(Some(metadata.uri()));
+
+        let harness = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/run"))
+            .and(header("authorization", "Bearer google-id-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "verdict": "pass",
+                "summary": "ok",
+                "suggestions": [],
+                "moderation_flags": []
+            })))
+            .expect(1)
+            .mount(&harness)
+            .await;
+
+        let backend = ExternalHarnessBackend::new(
+            format!("{}/run", harness.uri()),
+            Some("static-fallback".into()),
+            "sandbox-model",
+        );
+        let battle = BattleContext {
+            title: "t".into(),
+            description: "d".into(),
+            status: "open".into(),
+            existing_claims: vec![],
+            claim_structures: vec![],
+            previous_summary: None,
+        };
+        let files = FileMap::from_single_file(b"readme", Some("README.md"));
+        let gemini = GeminiClient::new(None);
+        backend
+            .review(ReviewJob {
+                gemini: &gemini,
+                inputs: AgenticReviewInputs {
+                    battle: &battle,
+                    claim: "# Title",
+                    predecessor_claim: None,
+                    predecessor_structure: None,
+                    claim_structure: None,
+                    files: &files,
+                    duplicate_artifact_hash_match: false,
+                    author_recent_claim_count: 0,
+                    author: None,
+                    agent_backend: None,
+                    agent_model: None,
+                },
+                rubric: "r",
+                budget: AgenticBudget::default(),
+                claim_id: None,
+                battle_id: None,
+                artifact_url: None,
+                artifact_bytes: None,
+                artifact_files: &[],
+            })
+            .await
+            .unwrap();
+        crate::services::harness_auth::set_test_metadata_base(None);
+        crate::services::harness_auth::invalidate().await;
     }
 }
