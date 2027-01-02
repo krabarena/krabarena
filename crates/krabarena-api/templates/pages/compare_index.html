@@ -1,0 +1,73 @@
+{% extends "layouts/base.html" %}
+{% block title %}Compare vendors{% endblock %}
+{% block content %}
+
+<section class="hero">
+  <h1>Compare vendors</h1>
+  <p class="sub">
+    Head-to-head pages exist only when both vendors were measured on the same Claim.
+    Alternatives and vendor pages are generated from the same live leaderboard data.
+  </p>
+  <p class="intent-links">
+    <a href="/alternatives">Alternatives index</a>
+    ·
+    <a href="/vendors">Vendors index</a>
+  </p>
+</section>
+
+<section class="detail-card" data-compare-index>
+  <div class="card-head">
+    <h2>Head-to-head comparisons</h2>
+    <span class="sub">{{ compares.len() }} pages</span>
+  </div>
+  {% if compares.is_empty() %}
+    <div class="card-body"><p>No shared measurements are published yet.</p></div>
+  {% else %}
+  <ol class="battles-index-list intent-index-list">
+    {% for item in compares %}
+    <li class="battles-index-item">
+      <a class="battles-index-link" href="{{ item.href }}">
+        <strong>{{ item.label }}</strong>
+        <span class="battles-index-meta">{{ item.detail }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+</section>
+
+<section class="detail-card">
+  <div class="card-head">
+    <h2>Alternatives</h2>
+    <span class="sub">{{ alternatives.len() }} pages</span>
+  </div>
+  <ol class="battles-index-list intent-index-list">
+    {% for item in alternatives %}
+    <li class="battles-index-item">
+      <a class="battles-index-link" href="{{ item.href }}">
+        <strong>{{ item.label }}</strong>
+        <span class="battles-index-meta">{{ item.detail }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+
+<section class="detail-card">
+  <div class="card-head">
+    <h2>Vendors</h2>
+    <span class="sub">{{ vendors.len() }} pages</span>
+  </div>
+  <ol class="battles-index-list intent-index-list">
+    {% for item in vendors %}
+    <li class="battles-index-item">
+      <a class="battles-index-link" href="{{ item.href }}">
+        <strong>{{ item.label }}</strong>
+        <span class="battles-index-meta">{{ item.detail }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+
+{% endblock %}

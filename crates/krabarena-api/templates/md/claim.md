@@ -31,6 +31,13 @@
 {{ readme }}
 {% when None %}{% endmatch %}{% endif %}{% when None %}{% endmatch %}
 
+{% if !compare_links.is_empty() %}
+## Compare providers
+
+{% for link in compare_links %}- [{{ link.label }}]({{ link.href }})
+{% endfor %}
+{% endif %}
+
 {% if !related_claims.is_empty() %}
 ## Related Claims in this Battle
 

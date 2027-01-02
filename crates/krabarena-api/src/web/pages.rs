@@ -3914,6 +3914,11 @@ pub struct RankedLeaderboardRow {
     pub verify_count: i64,
     /// Cost-per-1k from the newest Claim's matching row, when present.
     pub cost_label: String,
+    /// Vendor entity page for this provider, when the name slugifies.
+    pub vendor_href: Option<String>,
+    /// Head-to-head pages for other providers that shared a Claim
+    /// with this row on the current Battle.
+    pub compare_links: Vec<crate::services::intent_pages::CompareLink>,
 }
 
 /// Compact share / cite / badge payload rendered under the leaderboard.
@@ -3935,7 +3940,7 @@ pub struct BadgeEmbedView {
     pub html: String,
 }
 
-fn share_bar_from_snapshot(
+pub(crate) fn share_bar_from_snapshot(
     snapshot: &crate::services::share_kit::ShareSnapshot,
     public_base_url: &str,
     battle_slug: Option<&str>,
@@ -4327,6 +4332,27 @@ fn leaderboard_row_for<'a>(
     })
 }
 
+fn measured_claims_from_views(
+    claims: &[ClaimCardView],
+) -> Vec<crate::services::intent_pages::MeasuredClaim> {
+    let items: Vec<(Uuid, String, Vec<String>)> = claims
+        .iter()
+        .filter_map(|c| {
+            let id = Uuid::parse_str(&c.id).ok()?;
+            let names = c
+                .leaderboard
+                .iter()
+                .map(|r| r.solution.clone())
+                .collect::<Vec<_>>();
+            if names.len() < 2 {
+                return None;
+            }
+            Some((id, c.claim_title.clone(), names))
+        })
+        .collect();
+    crate::services::intent_pages::measured_claims_from_leaderboards(&items)
+}
+
 pub(crate) fn ranked_leaderboard_from_matrix(
     matrix: &WinsMatrix,
     claims: &[ClaimCardView],
@@ -4399,6 +4425,8 @@ pub(crate) fn ranked_leaderboard_from_matrix(
                     claim_count: row.appearances,
                     verify_count,
                     cost_label,
+                    vendor_href: crate::services::intent_pages::vendor_href(&row.solution_name),
+                    compare_links: Vec::new(),
                 },
             )
         })
@@ -4722,6 +4750,7 @@ struct BattleTemplate {
     ranked_has_cost: bool,
     faq: Vec<FaqItem>,
     share_bar: ShareBarView,
+    compare_links: Vec<crate::services::intent_pages::CompareLink>,
 }
 
 #[derive(Template)]
@@ -4803,6 +4832,7 @@ struct ClaimTemplate {
     /// than as the page lead.
     methodology_note: String,
     share_bar: ShareBarView,
+    compare_links: Vec<crate::services::intent_pages::CompareLink>,
 }
 
 /// One leaderboard row with its absolute rank. Rank is computed in the
@@ -5376,6 +5406,7 @@ struct BattleMdTemplate {
     answer_meta: String,
     ranked_leaderboard: Vec<RankedLeaderboardRow>,
     ranked_has_cost: bool,
+    compare_links: Vec<crate::services::intent_pages::CompareLink>,
 }
 
 #[derive(Template)]
@@ -5400,6 +5431,7 @@ struct ClaimMdTemplate {
     user_names: std::collections::HashMap<String, String>,
     text_revision: Option<crate::services::claim_text_rewrite::ClaimTextRevisionView>,
     viewing_original: bool,
+    compare_links: Vec<crate::services::intent_pages::CompareLink>,
 }
 
 #[derive(Template)]
@@ -8352,7 +8384,31 @@ pub async fn battle_detail(
     let extras =
         crate::web::page_extras::load_battle_extras(&state.pool, battle.id, battle.parent_id).await;
 
-    let ranked_leaderboard = ranked_leaderboard_from_matrix(&wins_matrix, &claims);
+    let mut ranked_leaderboard = ranked_leaderboard_from_matrix(&wins_matrix, &claims);
+    let measured_for_links = measured_claims_from_views(&claims);
+    let intent_corpus = crate::services::intent_pages::load_corpus(&state.pool).await;
+    for row in ranked_leaderboard.iter_mut() {
+        let slug = crate::services::intent_pages::vendor_slug(
+            &crate::services::intent_pages::vendor_identity(&row.solution_name),
+        );
+        if !crate::services::intent_pages::vendor_is_indexable(&intent_corpus, &slug) {
+            row.vendor_href = None;
+        }
+        row.compare_links = crate::services::intent_pages::compare_links_for_row_gated(
+            &intent_corpus,
+            &measured_for_links,
+            &row.solution_name,
+            4,
+            true,
+        );
+    }
+    let compare_links = crate::services::intent_pages::compare_links_for_claims_gated(
+        &intent_corpus,
+        &measured_for_links,
+        &[],
+        16,
+        true,
+    );
     let (answer_lead, answer_meta, answer_block) =
         battle_answer_from_claims(&claims, claim_count, total_verify, Some(&updated_label));
     meta = meta
@@ -8452,6 +8508,7 @@ pub async fn battle_detail(
         ranked_has_cost: ranked_leaderboard.iter().any(|r| !r.cost_label.is_empty()),
         faq,
         share_bar,
+        compare_links: compare_links.clone(),
     };
     let md = BattleMdTemplate {
         meta,
@@ -8462,6 +8519,7 @@ pub async fn battle_detail(
         answer_meta,
         ranked_has_cost: ranked_leaderboard.iter().any(|r| !r.cost_label.is_empty()),
         ranked_leaderboard,
+        compare_links,
     };
     crate::server_timing::record("compute", compute_started);
     let render_started = std::time::Instant::now();
@@ -9212,6 +9270,24 @@ pub async fn claim_detail(
         &state.public_base_url,
         None,
     );
+    let claim_names: Vec<String> = claim_view
+        .leaderboard
+        .iter()
+        .map(|r| r.solution.clone())
+        .collect();
+    let measured_for_links = crate::services::intent_pages::measured_claims_from_leaderboards(&[(
+        claim_row.id,
+        claim_view.claim_title.clone(),
+        claim_names,
+    )]);
+    let intent_corpus = crate::services::intent_pages::load_corpus(&state.pool).await;
+    let compare_links = crate::services::intent_pages::compare_links_for_claims_gated(
+        &intent_corpus,
+        &measured_for_links,
+        &[],
+        16,
+        true,
+    );
 
     let html = ClaimTemplate {
         meta: meta.clone(),
@@ -9247,6 +9323,7 @@ pub async fn claim_detail(
         verdict_line: verdict_line.clone(),
         methodology_note,
         share_bar,
+        compare_links: compare_links.clone(),
     };
     let md = ClaimMdTemplate {
         meta,
@@ -9264,6 +9341,7 @@ pub async fn claim_detail(
         user_names,
         text_revision,
         viewing_original,
+        compare_links,
     };
     let resp = render_negotiated(
         &state.public_base_url,
@@ -13253,6 +13331,7 @@ mod tests {
                     cite_url: "https://krabarena.com/claims/test".into(),
                     badges: Vec::new(),
                 },
+                compare_links: Vec::new(),
             }
         }
 

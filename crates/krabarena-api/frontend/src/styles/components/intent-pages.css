@@ -1,0 +1,47 @@
+/* Compare / alternatives / vendor intent pages. */
+
+.intent-page .hero h1,
+.hero h1 {
+  margin: 0 0 8px;
+}
+
+.intent-updated {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.intent-links {
+  margin: 10px 0 0;
+  font-size: 14px;
+}
+
+.intent-rank {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.intent-index-list {
+  padding: 10px 12px 14px;
+}
+
+.intent-compare-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.intent-compare-list li {
+  margin: 4px 0;
+}
+
+.lb-compare-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.lb-compare-links a {
+  white-space: nowrap;
+}

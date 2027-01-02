@@ -9,6 +9,7 @@ pub mod frontier_chart;
 pub mod html_cache;
 pub mod icons;
 pub mod indexnow;
+pub mod intent;
 pub mod login;
 pub mod meta;
 pub mod negotiate;

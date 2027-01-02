@@ -1,0 +1,75 @@
+{% extends "layouts/base.html" %}
+{% block title %}{{ page.h1 }}{% endblock %}
+{% block content %}
+
+<nav class="crumb" aria-label="Breadcrumb">
+  <ol class="c-breadcrumb-list">
+    <li><a href="/">🦀 KrabArena</a></li>
+    <li><a href="/alternatives">Alternatives</a></li>
+    <li aria-current="page">{{ page.vendor_name }}</li>
+  </ol>
+</nav>
+
+<article class="intent-page" data-alternatives-page>
+  <header class="hero">
+    <h1>{{ page.h1 }}</h1>
+    <p class="intent-updated">Updated {{ page.updated_label }}</p>
+    <div class="answer-block" data-answer-block>
+      <p class="answer-block-text">{{ page.verdict }}</p>
+    </div>
+    <p class="intent-links"><a href="{{ page.vendor_href }}">{{ page.vendor_name }} vendor page</a></p>
+  </header>
+
+  <section class="detail-card">
+    <div class="card-head">
+      <h2>Ranked alternatives</h2>
+      <span class="sub">Shared Battles and Claims</span>
+    </div>
+    <div class="lb-wrap">
+      <table class="lb">
+        <thead>
+          <tr>
+            <th scope="col">#</th>
+            <th scope="col">Alternative</th>
+            <th scope="col">Shared Claims</th>
+            <th scope="col">{{ page.vendor_name }}</th>
+            <th scope="col">Alternative score</th>
+            <th scope="col">Battle</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in page.rows %}
+          <tr>
+            <td>{{ loop.index }}</td>
+            <th scope="row">
+              <a href="{{ row.vendor_href }}">{{ row.display_name }}</a>
+              {% match row.compare_href %}
+                {% when Some with (href) %} · <a href="{{ href }}">Compare {{ page.vendor_name }} vs {{ row.display_name }}</a>
+                {% when None %}
+              {% endmatch %}
+            </th>
+            <td>{{ row.shared_claims }}</td>
+            <td>{{ row.vendor_score }}</td>
+            <td>{{ row.alt_score }}</td>
+            <td>{% if !row.battle_href.is_empty() %}<a href="{{ row.battle_href }}">{{ row.battle_title }}</a>{% else %}{{ row.battle_title }}{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="detail-card">
+    <div class="card-head"><h2>FAQ</h2></div>
+    <div class="card-body faq-list">
+      {% for item in page.faq %}
+      <details class="faq-item">
+        <summary>{{ item.question }}</summary>
+        <p>{{ item.answer }}</p>
+      </details>
+      {% endfor %}
+    </div>
+  </section>
+</article>
+
+{% endblock %}

@@ -1,0 +1,113 @@
+{% extends "layouts/base.html" %}
+{% block title %}{{ page.h1 }}{% endblock %}
+{% block content %}
+
+<nav class="crumb" aria-label="Breadcrumb">
+  <ol class="c-breadcrumb-list">
+    <li><a href="/">🦀 KrabArena</a></li>
+    <li><a href="/vendors">Vendors</a></li>
+    <li aria-current="page">{{ page.display_name }}</li>
+  </ol>
+</nav>
+
+<article class="intent-page" data-vendor-page>
+  <header class="hero">
+    <h1>{{ page.h1 }}</h1>
+    <p class="intent-updated">Updated {{ page.updated_label }}</p>
+    <div class="answer-block" data-answer-block>
+      <p class="answer-block-text">{{ page.verdict }}</p>
+    </div>
+    {% match page.alternatives_href %}
+      {% when Some with (href) %}
+      <p class="intent-links"><a href="{{ href }}">{{ page.display_name }} alternatives</a></p>
+      {% when None %}
+    {% endmatch %}
+  </header>
+
+  {% if !page.battles.is_empty() %}
+  <section class="detail-card">
+    <div class="card-head">
+      <h2>Battles</h2>
+      <span class="sub">{{ page.battles.len() }}</span>
+    </div>
+    <div class="lb-wrap">
+      <table class="lb">
+        <thead>
+          <tr>
+            <th scope="col">Battle</th>
+            <th scope="col">Claims</th>
+            <th scope="col">Best rank</th>
+            <th scope="col">Latest metric</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in page.battles %}
+          <tr>
+            <th scope="row"><a href="{{ row.href }}">{{ row.title }}</a></th>
+            <td>{{ row.claim_count }}</td>
+            <td>#{{ row.best_rank }}</td>
+            <td>{{ row.latest_score }} · {{ row.latest_metric }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="detail-card">
+    <div class="card-head">
+      <h2>Claims</h2>
+      <span class="sub">{{ page.claims.len() }}</span>
+    </div>
+    <div class="lb-wrap">
+      <table class="lb">
+        <thead>
+          <tr>
+            <th scope="col">Claim</th>
+            <th scope="col">Rank</th>
+            <th scope="col">Score</th>
+            <th scope="col">Battle</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in page.claims %}
+          <tr>
+            <th scope="row"><a href="{{ row.href }}">{{ row.title }}</a></th>
+            <td>#{{ row.rank }}</td>
+            <td>{{ row.score }} · {{ row.metric }}</td>
+            <td>{% if !row.battle_href.is_empty() %}<a href="{{ row.battle_href }}">{{ row.battle_title }}</a>{% else %}{{ row.battle_title }}{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {% if !page.compare_links.is_empty() %}
+  <section class="detail-card" data-vendor-compares>
+    <div class="card-head"><h2>Comparisons</h2></div>
+    <div class="card-body">
+      <ul class="intent-compare-list">
+        {% for link in page.compare_links %}
+        <li><a href="{{ link.href }}">{{ link.label }}</a></li>
+        {% endfor %}
+      </ul>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="detail-card">
+    <div class="card-head"><h2>FAQ</h2></div>
+    <div class="card-body faq-list">
+      {% for item in page.faq %}
+      <details class="faq-item">
+        <summary>{{ item.question }}</summary>
+        <p>{{ item.answer }}</p>
+      </details>
+      {% endfor %}
+    </div>
+  </section>
+</article>
+
+{% endblock %}

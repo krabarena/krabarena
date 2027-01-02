@@ -65,6 +65,7 @@ pub fn render_share_png(snapshot: &ShareSnapshot) -> Result<Vec<u8>, String> {
     let kind = match snapshot.kind {
         crate::services::share_kit::ShareKind::Battle => "BATTLE",
         crate::services::share_kit::ShareKind::Claim => "CLAIM",
+        crate::services::share_kit::ShareKind::Compare => "COMPARE",
     };
     draw_text(&mut pixmap, font_medium(), 18.0, 1040.0, 46.0, BAR, kind);
 

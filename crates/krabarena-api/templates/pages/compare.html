@@ -1,0 +1,105 @@
+{% extends "layouts/base.html" %}
+{% block title %}{{ page.h1 }}{% endblock %}
+{% block content %}
+
+<nav class="crumb" aria-label="Breadcrumb">
+  <ol class="c-breadcrumb-list">
+    <li><a href="/">🦀 KrabArena</a></li>
+    <li><a href="/compare">Compare</a></li>
+    <li aria-current="page">{{ page.left_name }} vs {{ page.right_name }}</li>
+  </ol>
+</nav>
+
+<article class="intent-page" data-compare-page>
+  <header class="hero">
+    <h1>{{ page.h1 }}</h1>
+    <p class="intent-updated">Updated {{ page.updated_label }} · {{ page.sample_label }} · {{ page.claim_count }} shared Claim{% if page.claim_count != 1 %}s{% endif %}</p>
+    <div class="answer-block" data-answer-block>
+      <p class="answer-block-text">{{ page.verdict }}</p>
+    </div>
+    <p class="intent-links">
+      <a href="{{ page.left_vendor_href }}">{{ page.left_name }}</a>
+      ·
+      <a href="{{ page.right_vendor_href }}">{{ page.right_name }}</a>
+      ·
+      <a href="{{ page.left_alternatives_href }}">{{ page.left_name }} alternatives</a>
+      ·
+      <a href="{{ page.right_alternatives_href }}">{{ page.right_name }} alternatives</a>
+    </p>
+  </header>
+
+  <section class="detail-card" data-compare-metrics>
+    <div class="card-head">
+      <h2>Measured metrics</h2>
+      <span class="sub">Latest shared Claim</span>
+    </div>
+    <div class="lb-wrap">
+      <table class="lb">
+        <caption class="u-visually-hidden">Side-by-side metrics for {{ page.left_name }} and {{ page.right_name }}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Metric</th>
+            <th scope="col">{{ page.left_name }}</th>
+            <th scope="col">{{ page.right_name }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in page.metric_rows %}
+          <tr>
+            <th scope="row">{{ row.label }}</th>
+            <td>{{ row.left }}</td>
+            <td>{{ row.right }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {% include "components/share_bar.html" %}
+
+  <section class="detail-card" data-compare-claims>
+    <div class="card-head">
+      <h2>Source Claims</h2>
+      <span class="sub">Both vendors measured together</span>
+    </div>
+    <div class="lb-wrap">
+      <table class="lb">
+        <thead>
+          <tr>
+            <th scope="col">Claim</th>
+            <th scope="col">Battle</th>
+            <th scope="col">{{ page.left_name }}</th>
+            <th scope="col">{{ page.right_name }}</th>
+            <th scope="col">Leader</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in page.claim_rows %}
+          <tr>
+            <th scope="row"><a href="{{ row.href }}">{{ row.title }}</a></th>
+            <td>{% if !row.battle_href.is_empty() %}<a href="{{ row.battle_href }}">{{ row.battle_title }}</a>{% else %}{{ row.battle_title }}{% endif %}</td>
+            <td>{{ row.left_score }} <span class="intent-rank">#{{ row.left_rank }}</span></td>
+            <td>{{ row.right_score }} <span class="intent-rank">#{{ row.right_rank }}</span></td>
+            <td>{{ row.winner }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="detail-card" data-compare-faq>
+    <div class="card-head"><h2>FAQ</h2></div>
+    <div class="card-body faq-list">
+      {% for item in page.faq %}
+      <details class="faq-item">
+        <summary>{{ item.question }}</summary>
+        <p>{{ item.answer }}</p>
+      </details>
+      {% endfor %}
+    </div>
+  </section>
+</article>
+
+{% endblock %}

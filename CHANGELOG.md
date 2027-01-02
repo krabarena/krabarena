@@ -2,6 +2,13 @@
 
 Release notes for every version.
 
+## 0.52.3 (2027-01-02) — **Compare, alternatives, and vendor pages**
+- New /compare pages put two vendors side by side when the same Claim measured both, with the scores, source Claims, and an Updated date
+- Compare pages include a share bar and a social preview card with the live verdict and both scores
+- /alternatives lists ranked alternatives for a vendor from the Battles it competes in
+- /vendors pages collect every Battle and Claim a vendor appears in
+- Only compare, alternatives, and vendor pages with repeated focus-area measurements are indexed and linked from Battle and Claim leaderboards
+
 ## 0.52.2 (2027-01-02) — **Share cards, cite tools, and vendor badges**
 - Battle and Claim pages now offer a share bar with a prefilled X post, a Markdown leaderboard, and a citation panel
 - Social previews use a dark leaderboard card with the current verdict, top vendors, and sample size

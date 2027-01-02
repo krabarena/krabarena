@@ -109,7 +109,17 @@
                       {% when None %}
                         <div class="lang-logo" data-logo-bg="{{ row.logo_color }}" data-logo-fg="{{ row.logo_text_color }}">{{ row.logo_initials }}</div>
                     {% endmatch %}
-                    <div class="lang-name">{{ row.solution_name }}</div>
+                    <div class="lang-name">
+                      {% match row.vendor_href %}
+                        {% when Some with (href) %}<a href="{{ href }}" class="c-link-inherit">{{ row.solution_name }}</a>
+                        {% when None %}{{ row.solution_name }}
+                      {% endmatch %}
+                      {% if !row.compare_links.is_empty() %}
+                      <div class="lb-compare-links" data-compare-links>
+                        {% for link in row.compare_links %}<a href="{{ link.href }}">{{ link.label }}</a>{% endfor %}
+                      </div>
+                      {% endif %}
+                    </div>
                   </div>
                 </th>
                 <td>{{ row.metric_label }}</td>
@@ -125,6 +135,21 @@
       </section>
       {% endif %}
       {% include "components/share_bar.html" %}
+      {% if !compare_links.is_empty() %}
+      <section class="detail-card" data-battle-compare-links>
+        <div class="card-head">
+          <h2>Compare providers</h2>
+          <span class="sub">Measured on the same Claim</span>
+        </div>
+        <div class="card-body">
+          <ul class="intent-compare-list">
+            {% for link in compare_links %}
+            <li><a href="{{ link.href }}">{{ link.label }}</a></li>
+            {% endfor %}
+          </ul>
+        </div>
+      </section>
+      {% endif %}
       {% if !battle.domain_tags.is_empty() %}
       <div class="topic-row">
         {% for tag in battle.domain_tags %}<a class="topic-tag" href="/?tag={{ tag }}">#{{ tag }}</a>{% endfor %}

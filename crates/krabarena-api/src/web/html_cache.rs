@@ -285,6 +285,7 @@ mod tests {
         // must not be frozen in the anonymous HTML memo.
         assert!(!is_cacheable_path("/og/battle/foo.png"));
         assert!(!is_cacheable_path("/og/claim/foo.png"));
+        assert!(!is_cacheable_path("/og/compare/exa-vs-tavily.png"));
         assert!(!is_cacheable_path("/badge/battle/foo/exa.svg"));
     }
 

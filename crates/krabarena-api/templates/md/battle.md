@@ -23,6 +23,13 @@
 {% endfor %}{% endif %}
 {% endif %}
 
+{% if !compare_links.is_empty() %}
+## Compare providers
+
+{% for link in compare_links %}- [{{ link.label }}]({{ link.href }})
+{% endfor %}
+{% endif %}
+
 ## Description
 
 {{ battle.description }}

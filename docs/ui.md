@@ -460,6 +460,19 @@ Everything the CLI writes about a Battle is visible on its page:
   The newest 200 comments are shown; `krab battle comments --cursor`
   pages the rest. Hidden when there are none.
 
+## Compare, alternatives, and vendor pages
+
+These pages are generated from live Claim leaderboards. A URL 404s when the corpus has no qualifying measurement. A page is indexable only when it clears the quality gate below; thinner pages still render with `noindex,follow`, stay out of `sitemap-intent.xml`, and are not linked from Battle or Claim pages.
+
+- **`/compare/<a>-vs-<b>`** — only when both vendors appear on the same Claim. The H1 is `<A> vs <B>: <metric> benchmark`. The answer block is a two-sentence verdict from the measured scores, gap, and sample size. A side-by-side table lists the headline metric plus any secondary metrics both rows recorded (latency, cost, accuracy). Directly under that table sits the same compact share bar as Battle and Claim pages (Share on X, Copy table as Markdown, Cite this). Social previews use `/og/compare/<a>-vs-<b>.png` with the live verdict and both scores. Source Claims and Battles are linked. `a-vs-b` and `b-vs-a` canonicalize to alphabetical slug order. FAQPage and Dataset JSON-LD are emitted. `Updated <date>` is the newest shared Claim.
+- **`/alternatives/<vendor>`** — ranked alternatives from Battles the vendor competes in, with shared-Claim counts and the newest shared scores.
+- **`/vendors/<slug>`** — every Battle and Claim the vendor appears in, ranks, key metrics, and links to its compare and alternatives pages.
+- **Indexes** — `/compare`, `/alternatives`, and `/vendors` list only indexable pages. Those URLs are the ones in `sitemap-intent.xml`.
+- **Battle / Claim leaderboards** — indexable providers link to `/vendors/<slug>`, and indexable co-measured pairs get `Compare A vs B` links next to the row and in a Compare providers list.
+- **Quality gate** — a compare page is indexable when both names are products and the pair was measured together in at least 6 Claims on focus-area Battles (web search, fetch/access/scraping/crawling, markdown extraction, OCR/PDF, HTML parsing, rerankers/embeddings/routers, browser agents, headless browsers), or in exactly one such Claim with sample size n≥50. A vendor page is indexable when the vendor is a product and appears in at least 6 focus-area Claims. An alternatives page is indexable when the vendor page is indexable and at least 3 alternatives have shared measured Claims. Lane names (`baseline`, `control`), numeric labels, and strings that appear only with parameter parentheses stay below the gate.
+
+Vendor identity reuses the free-text `leaderboard[].solution` strings. Normalisation is case, spacing, parentheticals, and punctuation aliases only; nothing is written back to the database.
+
 ## Claim page extras (`/claims/{slug}`)
 
 The Claim hero shows **Updated &lt;date&gt;** from the latest Claim or

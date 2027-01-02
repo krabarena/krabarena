@@ -1,0 +1,28 @@
+{% extends "layouts/base.html" %}
+{% block title %}Vendor alternatives{% endblock %}
+{% block content %}
+
+<section class="hero">
+  <h1>Vendor alternatives</h1>
+  <p class="sub">Ranked alternatives for vendors that share a Battle with at least one other measured vendor.</p>
+  <p class="intent-links"><a href="/compare">Compare index</a> · <a href="/vendors">Vendors index</a></p>
+</section>
+
+<section class="detail-card" data-alternatives-index>
+  <div class="card-head">
+    <h2>Alternatives pages</h2>
+    <span class="sub">{{ items.len() }} pages</span>
+  </div>
+  <ol class="battles-index-list intent-index-list">
+    {% for item in items %}
+    <li class="battles-index-item">
+      <a class="battles-index-link" href="{{ item.href }}">
+        <strong>{{ item.label }}</strong>
+        <span class="battles-index-meta">{{ item.detail }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+
+{% endblock %}
