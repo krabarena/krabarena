@@ -2,6 +2,11 @@
 
 Release notes for every version.
 
+## 0.52.2 (2027-01-02) — **Share cards, cite tools, and vendor badges**
+- Battle and Claim pages now offer a share bar with a prefilled X post, a Markdown leaderboard, and a citation panel
+- Social previews use a dark leaderboard card with the current verdict, top vendors, and sample size
+- Vendors can embed a live rank badge that links back to the Battle
+
 ## 0.52.1 (2027-01-02) — **Faster Battle, Claim, and home pages**
 - Anonymous visits to the home page, Battle list, Battle pages, and Claim pages now reuse a freshly rendered copy for a few seconds
 - Battle pages with a long sponsored-proxy history load without waiting on the full request log

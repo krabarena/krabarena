@@ -25,6 +25,13 @@ The battle page is answer-first, top to bottom:
    Rows sort by the newest Claim's main metric (higher or lower is
    better, per that Claim), then by Claims count. The 🏆 marks the
    metric leader.
+   Directly under the leaderboard sits a compact share bar
+   (`[data-share-bar]`): **Share on X** (verbatim one-line verdict +
+   canonical URL), **Copy table as Markdown**, and **Cite this**
+   (Markdown link, BibTeX, permanent URL). Battle pages also include
+   **Get badge** with live `/badge/battle/{slug}/{vendor}.svg`
+   previews plus Markdown and HTML snippets that link back to the
+   Battle.
 3. **Claims** — the runnable answers, sorted by recency.
 4. **FAQ** — who leads, how it is measured, how fresh it is, how to
    reproduce. Emitted as FAQPage JSON-LD.
@@ -474,7 +481,8 @@ column only when at least one row has a price figure in
   Verifications, votes, and comments stay on the same Claim.
 - **Answer-first order.** Title and a one-line verdict, then the
   leaderboard (always open; per-row notes collapsed behind a tap),
-  then the Summary prose, then setup, verifications, votes, and the
+  then the same compact share bar as the Battle page, then the
+  Summary prose, then setup, verifications, votes, and the
   artifact. The parent Battle link uses the Battle slug and title.
   Related Claims in the same Battle are listed near the artifact.
 - **Reader votes.** In the Votes card after verifications, ▲ / ▼

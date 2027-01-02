@@ -604,6 +604,12 @@ fn build_router(state: AppState) -> Router {
         // `services/og_image.rs` for the renderer.
         .route("/og/battles/{id}", get(routes::og::battle_card))
         .route("/og/claims/{id}", get(routes::og::claim_card))
+        .route("/og/battle/{id}", get(routes::og::battle_card))
+        .route("/og/claim/{id}", get(routes::og::claim_card))
+        .route(
+            "/badge/battle/{slug}/{vendor}",
+            get(routes::badge::battle_vendor_badge),
+        )
         // HTML OG-card templates — the source the `og-render` headless
         // Chromium microservice screenshots into the leaderboard PNG.
         // Internal-ish (the render service navigates here) but harmless

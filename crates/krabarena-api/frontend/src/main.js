@@ -21,6 +21,7 @@ import { initNotifications } from "./notifications.js";
 import { initProducers } from "./producers.js";
 import { initProfile } from "./profile.js";
 import { initSearch } from "./search.js";
+import { initShareBar } from "./share-bar.js";
 import { initTableClamp } from "./table-clamp.js";
 import { initTableSort } from "./table-sort.js";
 
@@ -33,6 +34,7 @@ function initKrabFrontend() {
   initHtmxAuth();
   initNav();
   initSearch();
+  initShareBar();
   initLogin();
   initClipboard();
   initDialogs();

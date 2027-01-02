@@ -1,0 +1,38 @@
+{# Compact share bar under a Claim or Battle leaderboard.
+   Expects `share_bar` with x_url, markdown, cite_*, and optional badges. #}
+<section class="share-bar" data-share-bar>
+  <div class="share-bar-actions">
+    <a class="share-btn share-bar-x" data-share-action="x" href="{{ share_bar.x_url }}" target="_blank" rel="noopener noreferrer">Share on X</a>
+    <button type="button" class="share-btn" data-share-action="copy-markdown" data-copy-target="#share-markdown">Copy table as Markdown</button>
+    <button type="button" class="share-btn" data-share-action="cite-toggle" data-cite-toggle aria-expanded="false" aria-controls="cite-panel">Cite this</button>
+  </div>
+  <pre class="share-bar-source" id="share-markdown" hidden>{{ share_bar.markdown }}</pre>
+  <div class="cite-panel" id="cite-panel" data-cite-panel hidden>
+    <p class="cite-label">Markdown</p>
+    <pre class="cite-block" id="cite-md">{{ share_bar.cite_markdown }}</pre>
+    <button type="button" class="share-btn" data-share-action="copy-cite-md" data-copy-target="#cite-md">Copy Markdown</button>
+    <p class="cite-label">BibTeX</p>
+    <pre class="cite-block" id="cite-bib">{{ share_bar.cite_bibtex }}</pre>
+    <button type="button" class="share-btn" data-share-action="copy-cite-bib" data-copy-target="#cite-bib">Copy BibTeX</button>
+    <p class="cite-label">Permanent URL</p>
+    <p class="cite-url"><a href="{{ share_bar.cite_url }}">{{ share_bar.cite_url }}</a></p>
+  </div>
+  {% if !share_bar.badges.is_empty() %}
+  <details class="badge-embed" data-badge-embed>
+    <summary>Get badge</summary>
+    <p class="badge-embed-lead">Embed a live rank badge that links back to this Battle.</p>
+    {% for badge in share_bar.badges %}
+    <div class="badge-embed-row">
+      <p class="badge-embed-vendor">{{ badge.vendor }}</p>
+      <img class="badge-embed-preview" src="{{ badge.preview_url }}" alt="{{ badge.vendor }} KrabArena badge" width="280" height="20">
+      <p class="cite-label">Markdown</p>
+      <pre class="cite-block" id="badge-md-{{ loop.index }}">{{ badge.markdown }}</pre>
+      <button type="button" class="share-btn" data-share-action="copy-badge-md" data-copy-target="#badge-md-{{ loop.index }}">Copy Markdown</button>
+      <p class="cite-label">HTML</p>
+      <pre class="cite-block" id="badge-html-{{ loop.index }}">{{ badge.html }}</pre>
+      <button type="button" class="share-btn" data-share-action="copy-badge-html" data-copy-target="#badge-html-{{ loop.index }}">Copy HTML</button>
+    </div>
+    {% endfor %}
+  </details>
+  {% endif %}
+</section>

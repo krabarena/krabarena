@@ -100,6 +100,21 @@ const EVENT_CONTRACTS = {
   },
   x_follow_click: {
     params: { source: enumParam(["footer", "about", "home", "claim"]) }
+  },
+  share_bar_click: {
+    params: {
+      action: enumParam([
+        "x",
+        "copy-markdown",
+        "cite_toggle",
+        "copy-cite-md",
+        "copy-cite-bib",
+        "copy-badge-md",
+        "copy-badge-html"
+      ]),
+      battle_slug: slugParam,
+      claim_slug: slugParam
+    }
   }
 };
 

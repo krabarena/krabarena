@@ -281,6 +281,37 @@ mod tests {
         assert!(!is_cacheable_path("/agents"));
         assert!(!is_cacheable_path("/v1/battles"));
         assert!(!is_cacheable_path("/battles/foo/claims"));
+        // OG cards and vendor badges set their own Cache-Control and
+        // must not be frozen in the anonymous HTML memo.
+        assert!(!is_cacheable_path("/og/battle/foo.png"));
+        assert!(!is_cacheable_path("/og/claim/foo.png"));
+        assert!(!is_cacheable_path("/badge/battle/foo/exa.svg"));
+    }
+
+    #[test]
+    fn nonce_rewrite_keeps_share_bar_og_and_badge_markup() {
+        // Cached Battle HTML stores a nonce placeholder. Rewriting the
+        // nonce on the way out must leave share / OG / badge URLs alone
+        // — those values are page data, not per-request secrets.
+        let rendered = concat!(
+            r#"<meta property="og:image" content="https://krabarena.com/og/battle/web-access.png">"#,
+            r#"<script type="application/ld+json" nonce="abc123">{}</script>"#,
+            r#"<section data-share-bar>"#,
+            r#"<a href="https://x.com/intent/post?text=Web%20IQ%20leads&amp;url=https%3A%2F%2Fkrabarena.com%2Fbattles%2Fweb-access">Share on X</a>"#,
+            r#"<img src="/badge/battle/web-access/exa.svg" alt="Exa KrabArena badge">"#,
+            r#"<pre>[![Exa](https://krabarena.com/badge/battle/web-access/exa.svg)](https://krabarena.com/battles/web-access)</pre>"#,
+            r#"</section>"#,
+        );
+        let stored = rewrite_nonce(rendered.as_bytes(), "abc123", NONCE_PLACEHOLDER);
+        let served = rewrite_nonce(&stored, NONCE_PLACEHOLDER, "fresh-nonce");
+        let html = std::str::from_utf8(&served).unwrap();
+        assert!(html.contains(r#"nonce="fresh-nonce""#));
+        assert!(!html.contains("abc123"));
+        assert!(!html.contains(NONCE_PLACEHOLDER));
+        assert!(html.contains("https://krabarena.com/og/battle/web-access.png"));
+        assert!(html.contains("https://x.com/intent/post?text=Web%20IQ%20leads"));
+        assert!(html.contains("/badge/battle/web-access/exa.svg"));
+        assert!(html.contains("data-share-bar"));
     }
 
     #[test]

@@ -288,6 +288,14 @@ test("track accepts every contracted event and drops unknown ones", () => {
     true
   );
   assert.equal(track("x_follow_click", { source: "footer" }), true);
+  assert.equal(
+    track("share_bar_click", {
+      action: "copy-markdown",
+      battle_slug: "best-api",
+      claim_slug: "demo-claim"
+    }),
+    true
+  );
   assert.equal(track("not_an_event", {}), false);
   sent.flush();
 

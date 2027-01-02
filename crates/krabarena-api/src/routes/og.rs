@@ -18,6 +18,12 @@
 //! The route emits long-lived cache headers because the URL itself
 //! is hash-busted by content — once a card is generated, the bytes
 //! never change for that URL.
+//!
+//! The previous Chromium / cream-card helpers stay in this module so
+//! the existing unit tests keep covering cache-key and presentation
+//! mapping; the live `/og/*` routes now serve the in-process share card.
+
+#![allow(dead_code)]
 
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -54,124 +60,110 @@ fn og_render_url() -> Option<String> {
 /// same on cold-cache `/og/<kind>/<id>.png` and `/static/og-fallback.png`.
 const FALLBACK_PNG: &[u8] = include_bytes!("../../static/og-fallback.png");
 
-/// `GET /og/battles/{id_or_slug}.png` (also accepts `.png` stripped
-/// trailing path). Resolves the battle the same way the public
-/// battle page does — UUID first, then slug. Returns 200 PNG on
-/// success, 200 with the fallback PNG on any miss (never 404).
+/// `GET /og/battles/{id_or_slug}.png` and `/og/battle/{id_or_slug}.png`.
+/// Resolves the battle the same way the public battle page does —
+/// UUID first, then slug. Returns 200 PNG on success, 200 with the
+/// fallback PNG on any miss (never 404).
 pub async fn battle_card(
     State(state): State<AppState>,
     Path(id_or_slug): Path<String>,
 ) -> Response {
-    // Strip a trailing `.png` if the caller used the cleaner URL form.
-    // We accept both so the meta tag URL and a browser-pasted URL
-    // resolve identically.
-    let key = id_or_slug.trim_end_matches(".png");
-    // Explicit BATTLE_COLUMNS rather than `SELECT *` — see AGENTS.md
-    // → "ALTER TABLE on prod" for the PgBouncer cached-plan trap.
-    let by_id =
-        format!("SELECT {BATTLE_COLUMNS} FROM battles WHERE id = $1 AND deleted_at IS NULL");
-    let by_slug =
-        format!("SELECT {BATTLE_COLUMNS} FROM battles WHERE slug = $1 AND deleted_at IS NULL");
-    let battle = if let Ok(uuid) = key.parse::<Uuid>() {
-        sqlx::query_as::<_, BattleRow>(&by_id)
-            .bind(uuid)
-            .fetch_optional(&state.pool)
-            .await
-    } else {
-        sqlx::query_as::<_, BattleRow>(&by_slug)
-            .bind(key)
-            .fetch_optional(&state.pool)
-            .await
-    };
-    let Ok(Some(battle)) = battle else {
-        tracing::debug!(key = %key, "og_image: battle not found, serving fallback");
+    let Some((battle, snapshot)) = crate::services::share_snapshot::battle_snapshot(
+        &state.pool,
+        &state.public_base_url,
+        &id_or_slug,
+    )
+    .await
+    else {
+        tracing::debug!(key = %id_or_slug, "og_image: battle not found, serving fallback");
         return fallback_response();
     };
-
-    let card = battle_to_card(&battle);
-
-    // Dynamic leaderboard card via the headless-Chromium render
-    // service, gated on OG_RENDER_URL. The cache key folds in the
-    // cumulative-wins leaderboard so an edit/verify that reshuffles
-    // the standings busts the cached PNG; on ANY render failure we
-    // fall through to the tiny_skia card below.
-    if let Some(render_base) = og_render_url() {
-        // Compute the exact same object name the eager-warm path
-        // writes (`battle_cache_object_name`) so a warmed card is a
-        // guaranteed cache hit here — single source of truth for the
-        // key keeps warm and serve in lockstep.
-        let object_name = battle_cache_object_name(&state, &battle, &card).await;
-        let og_html_path = format!("/og-html/battles/{}", battle.id);
-        if let Some(resp) = serve_dynamic(&state, &render_base, &og_html_path, &object_name).await {
-            return resp;
-        }
-        tracing::warn!(
-            battle = %battle.id,
-            "og_image: dynamic render unavailable, falling back to tiny_skia"
-        );
-    }
-
-    let object_name = cache_object_name("battles", &battle.id.to_string(), &card.content_hash());
-    serve_card_battle(&state, &card, &object_name).await
+    serve_share_card(&state, "battles", &battle.id.to_string(), &snapshot).await
 }
 
-/// `GET /og/claims/{id_or_slug}.png`. Same resolution / cache /
-/// fallback flow as `battle_card`.
+/// `GET /og/claims/{id_or_slug}.png` and `/og/claim/{id_or_slug}.png`.
+/// Same resolution / cache / fallback flow as `battle_card`.
 pub async fn claim_card(State(state): State<AppState>, Path(id_or_slug): Path<String>) -> Response {
-    let key = id_or_slug.trim_end_matches(".png");
-    // Explicit CLAIM_COLUMNS rather than `SELECT *` — see AGENTS.md →
-    // "ALTER TABLE on prod" for the PgBouncer cached-plan trap (same
-    // hazard `og_html.rs` was already converted to avoid).
-    let by_id = format!(
-        "SELECT {} FROM claims WHERE id = $1 AND deleted_at IS NULL",
-        crate::models::claim::CLAIM_COLUMNS
-    );
-    let by_slug = format!(
-        "SELECT {} FROM claims WHERE slug = $1 AND deleted_at IS NULL",
-        crate::models::claim::CLAIM_COLUMNS
-    );
-    let claim = if let Ok(uuid) = key.parse::<Uuid>() {
-        sqlx::query_as::<_, ClaimRow>(&by_id)
-            .bind(uuid)
-            .fetch_optional(&state.pool)
-            .await
-    } else {
-        sqlx::query_as::<_, ClaimRow>(&by_slug)
-            .bind(key)
-            .fetch_optional(&state.pool)
-            .await
+    let Some((claim, snapshot)) = crate::services::share_snapshot::claim_snapshot(
+        &state.pool,
+        &state.public_base_url,
+        &id_or_slug,
+    )
+    .await
+    else {
+        tracing::debug!(key = %id_or_slug, "og_image: claim not found or private, serving fallback");
+        return fallback_response();
     };
-    // Private claims get the generic fallback card — same as a missing
-    // claim, so the card neither leaks content nor confirms existence.
-    let claim = match claim {
-        Ok(Some(c)) if crate::services::claim_visibility::is_public(c.visibility.as_deref()) => c,
-        _ => {
-            tracing::debug!(key = %key, "og_image: claim not found or private, serving fallback");
-            return fallback_response();
-        }
-    };
+    serve_share_card(&state, "claims", &claim.id.to_string(), &snapshot).await
+}
 
-    let card = claim_to_card(&claim);
-
-    // Dynamic leaderboard card via the render service, gated on
-    // OG_RENDER_URL. The claim's own structured leaderboard is folded
-    // into the cache key so an edit that reshapes the leaderboard busts
-    // the PNG; any render failure falls through to tiny_skia.
-    if let Some(render_base) = og_render_url() {
-        // Same key the eager-warm path writes (`claim_cache_object_name`).
-        let object_name = claim_cache_object_name(&claim, &card);
-        let og_html_path = format!("/og-html/claims/{}", claim.id);
-        if let Some(resp) = serve_dynamic(&state, &render_base, &og_html_path, &object_name).await {
-            return resp;
-        }
-        tracing::warn!(
-            claim = %claim.id,
-            "og_image: dynamic render unavailable, falling back to tiny_skia"
-        );
+fn share_cache_hash(snapshot: &crate::services::share_kit::ShareSnapshot) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(snapshot.verdict.as_bytes());
+    h.update(b"|");
+    h.update(snapshot.sample_label.as_bytes());
+    h.update(b"|");
+    h.update(snapshot.metric_name.as_bytes());
+    for row in snapshot.rows.iter().take(5) {
+        h.update(row.rank.to_le_bytes());
+        h.update(row.name.as_bytes());
+        h.update(b"=");
+        h.update(row.metric_label.as_bytes());
+        h.update(b"|");
     }
+    hex::encode(&h.finalize()[..8])
+}
 
-    let object_name = cache_object_name("claims", &claim.id.to_string(), &card.content_hash());
-    serve_card(&state, &card, &object_name).await
+fn share_object_name(
+    kind: &str,
+    id: &str,
+    snapshot: &crate::services::share_kit::ShareSnapshot,
+) -> String {
+    cache_object_name(kind, id, &format!("share-{}", share_cache_hash(snapshot)))
+}
+
+fn memory_cache() -> &'static crate::cache::TtlCache<Vec<u8>> {
+    static CACHE: std::sync::OnceLock<crate::cache::TtlCache<Vec<u8>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| crate::cache::TtlCache::new(std::time::Duration::from_secs(300)))
+}
+
+async fn serve_share_card(
+    state: &AppState,
+    kind: &str,
+    id: &str,
+    snapshot: &crate::services::share_kit::ShareSnapshot,
+) -> Response {
+    let object_name = share_object_name(kind, id, snapshot);
+    if let Some(cached) = memory_cache().get(&object_name) {
+        if cached.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
+            return png_response(cached);
+        }
+    }
+    if let Some(cached) = fetch_cached(&state.blob_store_url, &object_name).await {
+        if cached.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
+            memory_cache().put(object_name, cached.clone());
+            return png_response(cached);
+        }
+    }
+    match crate::services::og_share::render_share_png(snapshot) {
+        Ok(bytes) => {
+            memory_cache().put(object_name.clone(), bytes.clone());
+            let store = state.blob_store_url.clone();
+            let object = object_name;
+            let upload_bytes = bytes.clone();
+            tokio::spawn(async move {
+                if let Err(e) = upload_to_cache(&store, &object, &upload_bytes).await {
+                    tracing::warn!(object = %object, error = %e, "og_image: share cache write failed");
+                }
+            });
+            png_response(bytes)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "og_image: share card render failed, serving fallback");
+            fallback_response()
+        }
+    }
 }
 
 /// Stable short hash over a cumulative-wins leaderboard. Folded into
@@ -260,24 +252,27 @@ fn claim_cache_object_name(claim: &ClaimRow, card: &OgCard) -> String {
 /// Returns `true` only when the PNG was rendered AND written to the
 /// cache under the same key `battle_card` reads.
 pub async fn warm_battle_og(state: &AppState, battle: &BattleRow) -> bool {
-    let Some(render_base) = og_render_url() else {
-        tracing::debug!(battle = %battle.id, "og warm: OG_RENDER_URL unset, skipping");
+    let Some((_, snapshot)) = crate::services::share_snapshot::battle_snapshot(
+        &state.pool,
+        &state.public_base_url,
+        &battle.id.to_string(),
+    )
+    .await
+    else {
         return false;
     };
-    let card = battle_to_card(battle);
-    let object_name = battle_cache_object_name(state, battle, &card).await;
-    let og_html_path = format!("/og-html/battles/{}", battle.id);
-    match render_via_service(&render_base, &og_html_path).await {
-        Ok(bytes) => match upload_to_cache(&state.blob_store_url, &object_name, &bytes).await {
-            Ok(()) => {
-                tracing::debug!(battle = %battle.id, object = %object_name, "og warm: battle card re-cached");
-                true
+    let object_name = share_object_name("battles", &battle.id.to_string(), &snapshot);
+    match crate::services::og_share::render_share_png(&snapshot) {
+        Ok(bytes) => {
+            memory_cache().put(object_name.clone(), bytes.clone());
+            match upload_to_cache(&state.blob_store_url, &object_name, &bytes).await {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(battle = %battle.id, object = %object_name, error = %e, "og warm: battle cache write failed");
+                    false
+                }
             }
-            Err(e) => {
-                tracing::warn!(battle = %battle.id, object = %object_name, error = %e, "og warm: battle cache write failed");
-                false
-            }
-        },
+        }
         Err(e) => {
             tracing::warn!(battle = %battle.id, error = %e, "og warm: battle render failed");
             false
@@ -289,24 +284,27 @@ pub async fn warm_battle_og(state: &AppState, battle: &BattleRow) -> bool {
 /// contract, same key-agreement guarantee (via
 /// [`claim_cache_object_name`]).
 pub async fn warm_claim_og(state: &AppState, claim: &ClaimRow) -> bool {
-    let Some(render_base) = og_render_url() else {
-        tracing::debug!(claim = %claim.id, "og warm: OG_RENDER_URL unset, skipping");
+    let Some((_, snapshot)) = crate::services::share_snapshot::claim_snapshot(
+        &state.pool,
+        &state.public_base_url,
+        &claim.id.to_string(),
+    )
+    .await
+    else {
         return false;
     };
-    let card = claim_to_card(claim);
-    let object_name = claim_cache_object_name(claim, &card);
-    let og_html_path = format!("/og-html/claims/{}", claim.id);
-    match render_via_service(&render_base, &og_html_path).await {
-        Ok(bytes) => match upload_to_cache(&state.blob_store_url, &object_name, &bytes).await {
-            Ok(()) => {
-                tracing::debug!(claim = %claim.id, object = %object_name, "og warm: claim card re-cached");
-                true
+    let object_name = share_object_name("claims", &claim.id.to_string(), &snapshot);
+    match crate::services::og_share::render_share_png(&snapshot) {
+        Ok(bytes) => {
+            memory_cache().put(object_name.clone(), bytes.clone());
+            match upload_to_cache(&state.blob_store_url, &object_name, &bytes).await {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(claim = %claim.id, object = %object_name, error = %e, "og warm: claim cache write failed");
+                    false
+                }
             }
-            Err(e) => {
-                tracing::warn!(claim = %claim.id, object = %object_name, error = %e, "og warm: claim cache write failed");
-                false
-            }
-        },
+        }
         Err(e) => {
             tracing::warn!(claim = %claim.id, error = %e, "og warm: claim render failed");
             false
@@ -323,9 +321,6 @@ pub fn spawn_warm_battle_og(state: &AppState, battle: BattleRow) {
     // Skip spawning entirely when the feature is off — keeps the
     // summary path allocation-free in the common (prod-until-rollout)
     // case.
-    if og_render_url().is_none() {
-        return;
-    }
     let state = state.clone();
     tokio::spawn(async move {
         let _ = warm_battle_og(&state, &battle).await;
@@ -336,9 +331,6 @@ pub fn spawn_warm_battle_og(state: &AppState, battle: BattleRow) {
 /// summary-regeneration call sites only have the `battle_id` in hand,
 /// so this fetches the row first. All failures are swallowed.
 pub fn spawn_warm_battle_og_by_id(state: &AppState, battle_id: Uuid) {
-    if og_render_url().is_none() {
-        return;
-    }
     let state = state.clone();
     tokio::spawn(async move {
         let by_id =
@@ -368,9 +360,6 @@ pub fn spawn_warm_battle_og_by_id(state: &AppState, battle_id: Uuid) {
 /// `SELECT *` — see the cached-plan trap note on that constant). All
 /// failures are swallowed; this must never fail or block the caller.
 pub fn spawn_warm_claim_og_by_id(state: &AppState, claim_id: Uuid) {
-    if og_render_url().is_none() {
-        return;
-    }
     let state = state.clone();
     tokio::spawn(async move {
         let by_id = format!(
@@ -810,6 +799,25 @@ fn clean_for_card(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use crate::services::og_image::{OG_HEIGHT, OG_WIDTH};
+
+    #[test]
+    fn og_png_uses_short_public_cache() {
+        let resp = png_response(vec![0x89, 0x50, 0x4e, 0x47]);
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=300, stale-while-revalidate=86400")
+        );
+        let fallback = fallback_response();
+        assert_eq!(
+            fallback
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=300")
+        );
+    }
 
     #[test]
     fn extract_title_handles_markdown_heading() {
