@@ -1,0 +1,28 @@
+{% extends "layouts/base.html" %}
+{% block title %}Vendors{% endblock %}
+{% block content %}
+
+<section class="hero">
+  <h1>Vendors</h1>
+  <p class="sub">Every vendor or library that appears on a published Claim leaderboard.</p>
+  <p class="intent-links"><a href="/compare">Compare index</a> · <a href="/alternatives">Alternatives index</a></p>
+</section>
+
+<section class="detail-card" data-vendors-index>
+  <div class="card-head">
+    <h2>Vendor pages</h2>
+    <span class="sub">{{ items.len() }} pages</span>
+  </div>
+  <ol class="battles-index-list intent-index-list">
+    {% for item in items %}
+    <li class="battles-index-item">
+      <a class="battles-index-link" href="{{ item.href }}">
+        <strong>{{ item.label }}</strong>
+        <span class="battles-index-meta">{{ item.detail }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+
+{% endblock %}

@@ -71,6 +71,7 @@ pub fn render_robots_txt(base: &str) -> String {
     body.push_str(&format!("Sitemap: {base}/sitemap-pages.xml\n"));
     body.push_str(&format!("Sitemap: {base}/sitemap-battles.xml\n"));
     body.push_str(&format!("Sitemap: {base}/sitemap-claims.xml\n"));
+    body.push_str(&format!("Sitemap: {base}/sitemap-intent.xml\n"));
     body.push_str(
         "\n# /zoo is a crawler exhibit, not benchmark content. \
          The room at /zoo/trap/ is staff only.\n",
@@ -141,7 +142,8 @@ pub async fn sitemap_xml(State(state): State<AppState>) -> Response {
         &[
             ("sitemap-pages.xml", None),
             ("sitemap-battles.xml", battle_lastmod),
-            ("sitemap-claims.xml", claim_lastmod),
+            ("sitemap-claims.xml", claim_lastmod.clone()),
+            ("sitemap-intent.xml", claim_lastmod),
         ],
     ))
 }
@@ -166,6 +168,14 @@ pub async fn sitemap_zoo_xml(State(_state): State<AppState>) -> Response {
     // index. Keep the old child URL alive as an empty urlset so
     // previously submitted sitemap-zoo.xml fetches do not 404.
     xml_response(render_urlset(&[]))
+}
+
+pub async fn sitemap_intent_xml(State(state): State<AppState>) -> Response {
+    let base = state.public_base_url.trim_end_matches('/');
+    let corpus = crate::services::intent_pages::load_corpus(&state.pool).await;
+    xml_response(render_urlset(&crate::web::intent::sitemap_entries(
+        &corpus, base,
+    )))
 }
 
 fn xml_response(body: String) -> Response {
@@ -349,6 +359,9 @@ fn static_sitemap_entries(base: &str) -> Vec<SitemapEntry> {
         ("/about", "0.5"),
         ("/docs", "0.5"),
         ("/claims/standalone", "0.4"),
+        ("/compare", "0.7"),
+        ("/alternatives", "0.6"),
+        ("/vendors", "0.6"),
         ("/changelog", "0.3"),
     ]
     .into_iter()
@@ -389,6 +402,7 @@ mod tests {
         assert!(body.contains("Disallow: /fragments/\n"));
         assert!(body.contains("Sitemap: https://krabarena.com/sitemap.xml"));
         assert!(!body.contains("Sitemap: https://krabarena.com/sitemap-zoo.xml"));
+        assert!(body.contains("Sitemap: https://krabarena.com/sitemap-intent.xml"));
     }
 
     #[test]
@@ -429,6 +443,7 @@ mod tests {
         );
         assert!(body.contains("\nSitemap: https://krabarena.com/sitemap.xml\n"));
         assert!(body.contains("Sitemap: https://krabarena.com/sitemap-battles.xml\n"));
+        assert!(body.contains("Sitemap: https://krabarena.com/sitemap-intent.xml\n"));
     }
 
     #[test]
@@ -443,6 +458,8 @@ mod tests {
         }
         assert!(locs.contains(&"https://krabarena.com/docs".to_string()));
         assert!(locs.contains(&"https://krabarena.com/battles".to_string()));
+        assert!(locs.contains(&"https://krabarena.com/compare".to_string()));
+        assert!(locs.contains(&"https://krabarena.com/vendors".to_string()));
         assert!(!locs.iter().any(|l| l.contains("/zoo")));
         for stem in ["admin-cli", "ui", "og-render"] {
             let unwanted = format!("https://krabarena.com/docs/{stem}");

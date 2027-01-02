@@ -33,6 +33,7 @@ pub mod ga_mp;
 pub mod gemini_audit;
 pub mod gemini_service;
 pub mod image_service;
+pub mod intent_pages;
 pub mod logo_assets;
 pub mod mentions;
 pub mod moderation_policy;
@@ -84,6 +85,8 @@ mod claim_text_rewrite_db_tests;
 mod claim_visibility_db_tests;
 #[cfg(test)]
 mod cli_parity_db_tests;
+#[cfg(test)]
+mod intent_pages_db_tests;
 #[cfg(test)]
 mod notifications_db_tests;
 #[cfg(test)]

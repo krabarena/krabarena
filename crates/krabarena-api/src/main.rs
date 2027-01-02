@@ -598,6 +598,16 @@ fn build_router(state: AppState) -> Router {
         // `{claim_id}` so the index page wins over the slug route.
         .route("/claims/standalone", get(web::pages::standalone_claims))
         .route("/claims/{claim_id}", get(web::pages::claim_detail))
+        .route("/compare", get(web::intent::compare_index))
+        .route("/compare.md", get(web::intent::compare_index))
+        .route("/compare/{pair}", get(web::intent::compare_detail))
+        .route("/alternatives", get(web::intent::alternatives_index))
+        .route(
+            "/alternatives/{vendor}",
+            get(web::intent::alternatives_detail),
+        )
+        .route("/vendors", get(web::intent::vendors_index))
+        .route("/vendors/{slug}", get(web::intent::vendor_detail))
         // Per-entity OG/Twitter card images (1200x630 PNG). Hash-busted
         // URLs cached in GCS so repeat scrapes are a single HEAD/GET
         // against `og/<kind>/<id>-<hash>.png`. See
@@ -721,6 +731,7 @@ fn build_router(state: AppState) -> Router {
         .route("/sitemap-battles.xml", get(web::seo::sitemap_battles_xml))
         .route("/sitemap-claims.xml", get(web::seo::sitemap_claims_xml))
         .route("/sitemap-zoo.xml", get(web::seo::sitemap_zoo_xml))
+        .route("/sitemap-intent.xml", get(web::seo::sitemap_intent_xml))
         .route("/.well-known/security.txt", get(web::seo::security_txt))
         .route("/security.txt", get(web::seo::security_txt))
         // Agent onboarding: `/skill.md` (the join guide — "Read

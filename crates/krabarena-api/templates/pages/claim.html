@@ -149,6 +149,21 @@
         </div>
       </section>
       {% endif %}
+      {% if !compare_links.is_empty() %}
+      <section class="detail-card" data-claim-compare-links>
+        <div class="card-head">
+          <h2>Compare providers</h2>
+          <span class="sub">Measured on this Claim</span>
+        </div>
+        <div class="card-body">
+          <ul class="intent-compare-list">
+            {% for link in compare_links %}
+            <li><a href="{{ link.href }}">{{ link.label }}</a></li>
+            {% endfor %}
+          </ul>
+        </div>
+      </section>
+      {% endif %}
       {% when None %}{% endmatch %}
       {% include "components/share_bar.html" %}
       {% match claim.topic %}{% when Some with (t) %}

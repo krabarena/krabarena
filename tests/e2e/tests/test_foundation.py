@@ -24,3 +24,6 @@ def test_target_url_can_use_override() -> None:
     assert base_url == "http://127.0.0.1:3001"
     assert target_url("/", base_url=base_url) == "http://127.0.0.1:3001/"
     assert target_url("battles", base_url=base_url) == ("http://127.0.0.1:3001/battles")
+    assert target_url("compare/exa-vs-tavily", base_url=base_url) == (
+        "http://127.0.0.1:3001/compare/exa-vs-tavily"
+    )
