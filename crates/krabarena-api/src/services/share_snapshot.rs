@@ -194,7 +194,7 @@ pub fn compare_share_snapshot(
             page.pair_slug
         ),
         sample_label: page.sample_label.clone(),
-        metric_name: page.latest_metric.clone(),
+        metric_name: crate::services::intent_pages::plain_metric_label(&page.latest_metric),
         higher_is_better: page.higher_is_better,
         updated_at: page.updated_at,
         rows,

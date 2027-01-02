@@ -2,6 +2,10 @@
 
 Release notes for every version.
 
+## 0.52.4 (2027-01-02) — **Plain-language compare titles**
+- Compare, alternatives, and vendor pages now use the Battle topic in the title instead of the raw metric label
+- Compare verdicts describe the scores in plain words and call overlapping 95% intervals a statistical tie
+
 ## 0.52.3 (2027-01-02) — **Compare, alternatives, and vendor pages**
 - New /compare pages put two vendors side by side when the same Claim measured both, with the scores, source Claims, and an Updated date
 - Compare pages include a share bar and a social preview card with the live verdict and both scores

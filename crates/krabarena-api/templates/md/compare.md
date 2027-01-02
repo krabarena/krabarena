@@ -22,6 +22,10 @@
 {% for row in page.claim_rows %}- [{{ row.title }}]({{ row.href }}) — {{ page.left_name }} {{ row.left_score }} vs {{ page.right_name }} {{ row.right_score }}; leader {{ row.winner }}{% if !row.battle_href.is_empty() %} · [{{ row.battle_title }}]({{ row.battle_href }}){% endif %}
 {% endfor %}
 
+## Methodology
+
+{{ page.methodology }}
+
 ## FAQ
 
 {% for item in page.faq %}### {{ item.question }}
