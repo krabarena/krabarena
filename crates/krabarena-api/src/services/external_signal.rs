@@ -65,6 +65,8 @@ pub struct ExternalSignal {
     pub github_repo: Option<String>,
     pub arxiv_id: Option<String>,
     pub citation_count: Option<i32>,
+    /// `semantic_scholar` or `openalex`, when a count was recorded.
+    pub citation_source: Option<String>,
     pub hf_downloads: Option<i64>,
     pub hf_likes: Option<i32>,
     pub mentions: Vec<Mention>,
@@ -270,11 +272,11 @@ async fn run_enrichment(
     sqlx::query(
         "INSERT INTO claim_external_signals (
             claim_id, benchmark_name, benchmark_urls, github_stars, github_repo,
-            arxiv_id, citation_count, hf_downloads, hf_likes, mentions,
+            arxiv_id, citation_count, citation_source, hf_downloads, hf_likes, mentions,
             external_signal_score, rationale, provider, model, raw_trajectory,
             trajectory_pointer, cost_usd, status, error, enriched_at, updated_at
          ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NULL,now(),now()
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NULL,now(),now()
          )
          ON CONFLICT (claim_id) DO UPDATE SET
             benchmark_name = EXCLUDED.benchmark_name,
@@ -283,6 +285,7 @@ async fn run_enrichment(
             github_repo = EXCLUDED.github_repo,
             arxiv_id = EXCLUDED.arxiv_id,
             citation_count = EXCLUDED.citation_count,
+            citation_source = EXCLUDED.citation_source,
             hf_downloads = EXCLUDED.hf_downloads,
             hf_likes = EXCLUDED.hf_likes,
             mentions = EXCLUDED.mentions,
@@ -305,6 +308,7 @@ async fn run_enrichment(
     .bind(counts.github_repo.as_deref())
     .bind(counts.arxiv_id.as_deref())
     .bind(counts.citation_count.map(|n| n as i32))
+    .bind(counts.citation_source.as_deref())
     .bind(counts.hf_downloads)
     .bind(counts.hf_likes.map(|n| n as i32))
     .bind(serde_json::to_value(&mentions).unwrap_or(json!([])))
@@ -353,6 +357,7 @@ struct ExactCounts {
     github_repo: Option<String>,
     arxiv_id: Option<String>,
     citation_count: Option<i64>,
+    citation_source: Option<String>,
     hf_downloads: Option<i64>,
     hf_likes: Option<i64>,
 }
@@ -581,7 +586,7 @@ async fn fetch_exact_counts(http: &reqwest::Client, finding: &AgentFinding) -> E
         .as_deref()
         .and_then(normalize_arxiv)
         .or_else(|| finding.paper_url.as_deref().and_then(arxiv_from_url));
-    let citation_count = semantic_scholar_citations(
+    let (citation_count, citation_source) = citation_lookup(
         http,
         arxiv_id.as_deref(),
         finding.doi.as_deref().and_then(|s| known_text_str(Some(s))),
@@ -607,6 +612,7 @@ async fn fetch_exact_counts(http: &reqwest::Client, finding: &AgentFinding) -> E
         github_repo,
         arxiv_id,
         citation_count,
+        citation_source,
         hf_downloads,
         hf_likes,
     }
@@ -667,6 +673,136 @@ async fn github_stars(http: &reqwest::Client, repo: &str) -> Option<i64> {
     None
 }
 
+async fn citation_lookup(
+    http: &reqwest::Client,
+    arxiv_id: Option<&str>,
+    doi: Option<&str>,
+    title: Option<&str>,
+) -> (Option<i64>, Option<String>) {
+    let cache_key = citation_cache_key(arxiv_id, doi, title);
+    if let Some(key) = cache_key.as_deref() {
+        if let Some(hit) = citation_cache_get(key) {
+            return hit;
+        }
+    }
+
+    let s2 = semantic_scholar_citations(http, arxiv_id, doi, title).await;
+    let found = if let Some(count) = s2 {
+        (Some(count), Some("semantic_scholar".to_string()))
+    } else {
+        openalex_citations(http, arxiv_id, doi, title).await
+    };
+    if let (Some(key), Some(count), Some(source)) =
+        (cache_key.as_deref(), found.0, found.1.as_deref())
+    {
+        citation_cache_put(key, count, source);
+    }
+    found
+}
+
+fn citation_cache_key(
+    arxiv_id: Option<&str>,
+    doi: Option<&str>,
+    title: Option<&str>,
+) -> Option<String> {
+    if let Some(id) = arxiv_id {
+        return Some(format!("arxiv:{id}"));
+    }
+    if let Some(doi) = doi {
+        return Some(format!("doi:{}", doi.to_ascii_lowercase()));
+    }
+    title.map(|t| format!("title:{}", t.trim().to_ascii_lowercase()))
+}
+
+fn citation_cache_path() -> std::path::PathBuf {
+    std::env::var("KRAB_CITATION_CACHE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir().join("krabarena-citation-cache.json"))
+}
+
+fn citation_cache_get(key: &str) -> Option<(Option<i64>, Option<String>)> {
+    let raw = std::fs::read_to_string(citation_cache_path()).ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    let entry = value.get(key)?;
+    let count = entry.get("count").and_then(|v| v.as_i64())?;
+    let source = entry
+        .get("source")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Some((Some(count), source))
+}
+
+fn citation_cache_put(key: &str, count: i64, source: &str) {
+    let path = citation_cache_path();
+    let mut value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or_else(|| json!({}));
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(key.to_string(), json!({"count": count, "source": source}));
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, value.to_string());
+}
+
+async fn s2_throttle() {
+    static GATE: OnceLock<tokio::sync::Mutex<Instant>> = OnceLock::new();
+    let gate =
+        GATE.get_or_init(|| tokio::sync::Mutex::new(Instant::now() - Duration::from_secs(1)));
+    let mut last = gate.lock().await;
+    let elapsed = last.elapsed();
+    if elapsed < Duration::from_secs(1) {
+        tokio::time::sleep(Duration::from_secs(1) - elapsed).await;
+    }
+    *last = Instant::now();
+}
+
+fn retry_after_delay(headers: &reqwest::header::HeaderMap, fallback: Duration) -> Duration {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(fallback)
+}
+
+async fn s2_get(http: &reqwest::Client, url: &str) -> Option<(u16, Value)> {
+    let mut fallback = Duration::from_secs(1);
+    for attempt in 0..3 {
+        s2_throttle().await;
+        let mut req = http
+            .get(url)
+            .header("User-Agent", "krabarena-external-signal")
+            .timeout(Duration::from_secs(20));
+        if let Ok(key) = std::env::var("SEMANTIC_SCHOLAR_API_KEY") {
+            if !key.trim().is_empty() {
+                req = req.header("x-api-key", key.trim());
+            }
+        }
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                if status == 429 && attempt + 1 < 3 {
+                    let wait = retry_after_delay(resp.headers(), fallback);
+                    tokio::time::sleep(wait).await;
+                    fallback *= 2;
+                    continue;
+                }
+                let body = resp.json::<Value>().await.unwrap_or(Value::Null);
+                return Some((status, body));
+            }
+            Err(_) if attempt + 1 < 3 => {
+                tokio::time::sleep(fallback).await;
+                fallback *= 2;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 async fn semantic_scholar_citations(
     http: &reqwest::Client,
     arxiv_id: Option<&str>,
@@ -682,6 +818,58 @@ async fn semantic_scholar_citations(
     };
     if !paper_key.is_empty() {
         let url = format!("{S2_API}/paper/{paper_key}?fields=citationCount");
+        if let Some((status, body)) = s2_get(http, &url).await {
+            if status == 200 {
+                if let Some(count) = body.get("citationCount").and_then(|v| v.as_i64()) {
+                    return Some(count);
+                }
+            } else if status == 429 {
+                return None;
+            }
+        }
+    }
+    let title = title?;
+    let url = format!(
+        "{S2_API}/paper/search?query={}&limit=1&fields=citationCount,title",
+        urlencoding_lite(title)
+    );
+    let (status, body) = s2_get(http, &url).await?;
+    if status != 200 {
+        return None;
+    }
+    body.pointer("/data/0/citationCount")
+        .and_then(|v| v.as_i64())
+}
+
+async fn openalex_citations(
+    http: &reqwest::Client,
+    arxiv_id: Option<&str>,
+    doi: Option<&str>,
+    title: Option<&str>,
+) -> (Option<i64>, Option<String>) {
+    let mut doi_owned = doi.map(str::to_string);
+    if doi_owned.is_none() {
+        if let Some(id) = arxiv_id {
+            doi_owned = arxiv_doi(http, id).await;
+            if doi_owned.is_none() {
+                doi_owned = Some(format!("10.48550/arXiv.{id}"));
+            }
+        }
+    }
+    if let Some(doi) = doi_owned.as_deref() {
+        let url = format!(
+            "https://api.openalex.org/works/doi:{}",
+            urlencoding_lite(doi)
+        );
+        if let Some(count) = openalex_count(http, &url).await {
+            return (Some(count), Some("openalex".into()));
+        }
+    }
+    if let Some(title) = title {
+        let url = format!(
+            "https://api.openalex.org/works?search={}&per-page=1",
+            urlencoding_lite(title)
+        );
         if let Ok(resp) = http
             .get(url)
             .header("User-Agent", "krabarena-external-signal")
@@ -691,16 +879,26 @@ async fn semantic_scholar_citations(
         {
             if resp.status().is_success() {
                 if let Ok(body) = resp.json::<Value>().await {
-                    return body.get("citationCount").and_then(|v| v.as_i64());
+                    let hit_title = body
+                        .pointer("/results/0/display_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if titles_overlap(title, hit_title) {
+                        if let Some(count) = body
+                            .pointer("/results/0/cited_by_count")
+                            .and_then(|v| v.as_i64())
+                        {
+                            return (Some(count), Some("openalex".into()));
+                        }
+                    }
                 }
             }
         }
     }
-    let title = title?;
-    let url = format!(
-        "{S2_API}/paper/search?query={}&limit=1&fields=citationCount,title",
-        urlencoding_lite(title)
-    );
+    (None, None)
+}
+
+async fn openalex_count(http: &reqwest::Client, url: &str) -> Option<i64> {
     let resp = http
         .get(url)
         .header("User-Agent", "krabarena-external-signal")
@@ -712,8 +910,54 @@ async fn semantic_scholar_citations(
         return None;
     }
     let body: Value = resp.json().await.ok()?;
-    body.pointer("/data/0/citationCount")
-        .and_then(|v| v.as_i64())
+    body.get("cited_by_count").and_then(|v| v.as_i64())
+}
+
+/// Confirm the arXiv record and read its DOI when the feed includes one.
+/// arXiv itself does not publish citation counts.
+async fn arxiv_doi(http: &reqwest::Client, arxiv_id: &str) -> Option<String> {
+    let url = format!(
+        "https://export.arxiv.org/api/query?id_list={}",
+        urlencoding_lite(arxiv_id)
+    );
+    let resp = http
+        .get(url)
+        .header("User-Agent", "krabarena-external-signal")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let xml = resp.text().await.ok()?;
+    let marker = "<arxiv:doi";
+    let start = xml.find(marker)?;
+    let rest = &xml[start..];
+    let open = rest.find('>')? + 1;
+    let close = rest.find("</arxiv:doi>")?;
+    let doi = rest[open..close].trim();
+    if doi.is_empty() {
+        None
+    } else {
+        Some(doi.to_string())
+    }
+}
+
+fn titles_overlap(want: &str, got: &str) -> bool {
+    let tokens = |s: &str| {
+        s.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| t.len() > 2)
+            .map(str::to_string)
+            .collect::<std::collections::HashSet<_>>()
+    };
+    let a = tokens(want);
+    let b = tokens(got);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    a.intersection(&b).count() >= 2.min(a.len())
 }
 
 async fn hf_stats(http: &reqwest::Client, dataset: &str) -> (Option<i64>, Option<i64>) {
@@ -744,7 +988,7 @@ pub async fn load_signal(
 ) -> Result<Option<ExternalSignal>, ApiError> {
     let row = sqlx::query_as::<_, SignalRow>(
         "SELECT claim_id, benchmark_name, benchmark_urls, github_stars, github_repo,
-                arxiv_id, citation_count, hf_downloads, hf_likes, mentions,
+                arxiv_id, citation_count, citation_source, hf_downloads, hf_likes, mentions,
                 external_signal_score, rationale, provider, model, trajectory_pointer,
                 cost_usd, status, error, enriched_at
          FROM claim_external_signals WHERE claim_id = $1",
@@ -766,7 +1010,7 @@ pub async fn load_signals(
     }
     let rows = sqlx::query_as::<_, SignalRow>(
         "SELECT claim_id, benchmark_name, benchmark_urls, github_stars, github_repo,
-                arxiv_id, citation_count, hf_downloads, hf_likes, mentions,
+                arxiv_id, citation_count, citation_source, hf_downloads, hf_likes, mentions,
                 external_signal_score, rationale, provider, model, trajectory_pointer,
                 cost_usd, status, error, enriched_at
          FROM claim_external_signals WHERE claim_id = ANY($1)",
@@ -814,6 +1058,10 @@ pub async fn store_operator_result(
         hf_likes: body.hf_likes.map(|n| n as i64),
         mention_count: mentions.len(),
     });
+    let citation_source = body
+        .citation_source
+        .as_deref()
+        .and_then(|source| matches!(source, "semantic_scholar" | "openalex").then_some(source));
     let status = body.status.clone().unwrap_or_else(|| {
         if score.is_none() {
             "unknown".into()
@@ -824,11 +1072,11 @@ pub async fn store_operator_result(
     sqlx::query(
         "INSERT INTO claim_external_signals (
             claim_id, benchmark_name, benchmark_urls, github_stars, github_repo,
-            arxiv_id, citation_count, hf_downloads, hf_likes, mentions,
+            arxiv_id, citation_count, citation_source, hf_downloads, hf_likes, mentions,
             external_signal_score, rationale, provider, model, raw_trajectory,
             trajectory_pointer, cost_usd, status, error, enriched_at, updated_at
          ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,now(),now()
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,now(),now()
          )
          ON CONFLICT (claim_id) DO UPDATE SET
             benchmark_name = EXCLUDED.benchmark_name,
@@ -837,6 +1085,7 @@ pub async fn store_operator_result(
             github_repo = EXCLUDED.github_repo,
             arxiv_id = EXCLUDED.arxiv_id,
             citation_count = EXCLUDED.citation_count,
+            citation_source = EXCLUDED.citation_source,
             hf_downloads = EXCLUDED.hf_downloads,
             hf_likes = EXCLUDED.hf_likes,
             mentions = EXCLUDED.mentions,
@@ -859,6 +1108,7 @@ pub async fn store_operator_result(
     .bind(body.github_repo.as_deref())
     .bind(body.arxiv_id.as_deref())
     .bind(body.citation_count)
+    .bind(citation_source)
     .bind(body.hf_downloads)
     .bind(body.hf_likes)
     .bind(serde_json::to_value(&mentions).unwrap_or(json!([])))
@@ -889,6 +1139,7 @@ pub struct OperatorSignalWrite {
     pub github_repo: Option<String>,
     pub arxiv_id: Option<String>,
     pub citation_count: Option<i32>,
+    pub citation_source: Option<String>,
     pub hf_downloads: Option<i64>,
     pub hf_likes: Option<i32>,
     pub mentions: Option<Vec<Mention>>,
@@ -934,6 +1185,7 @@ struct SignalRow {
     github_repo: Option<String>,
     arxiv_id: Option<String>,
     citation_count: Option<i32>,
+    citation_source: Option<String>,
     hf_downloads: Option<i64>,
     hf_likes: Option<i32>,
     mentions: Option<Value>,
@@ -965,6 +1217,7 @@ impl From<SignalRow> for ExternalSignal {
             github_repo: row.github_repo,
             arxiv_id: row.arxiv_id,
             citation_count: row.citation_count,
+            citation_source: row.citation_source,
             hf_downloads: row.hf_downloads,
             hf_likes: row.hf_likes,
             mentions,
@@ -1164,6 +1417,39 @@ mod tests {
     }
 
     #[test]
+    fn citation_cache_key_prefers_arxiv_then_doi_then_title() {
+        assert_eq!(
+            citation_cache_key(Some("2401.12345"), Some("10.1/x"), Some("Title")),
+            Some("arxiv:2401.12345".into())
+        );
+        assert_eq!(
+            citation_cache_key(None, Some("10.1/X"), Some("Title")),
+            Some("doi:10.1/x".into())
+        );
+        assert_eq!(
+            citation_cache_key(None, None, Some(" FinanceBench ")),
+            Some("title:financebench".into())
+        );
+    }
+
+    #[test]
+    fn retry_after_uses_header_seconds() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("4"),
+        );
+        assert_eq!(
+            retry_after_delay(&headers, Duration::from_secs(1)),
+            Duration::from_secs(4)
+        );
+        assert_eq!(
+            retry_after_delay(&reqwest::header::HeaderMap::new(), Duration::from_secs(2)),
+            Duration::from_secs(2)
+        );
+    }
+
+    #[test]
     fn display_line_matches_claim_page_shape() {
         let signal = ExternalSignal {
             claim_id: Uuid::nil(),
@@ -1173,6 +1459,7 @@ mod tests {
             github_repo: Some("patronus-ai/financebench".into()),
             arxiv_id: None,
             citation_count: Some(140),
+            citation_source: Some("semantic_scholar".into()),
             hf_downloads: None,
             hf_likes: None,
             mentions: vec![],

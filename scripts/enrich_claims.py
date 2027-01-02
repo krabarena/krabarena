@@ -20,10 +20,12 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -178,32 +180,202 @@ def github_stars(repo: str) -> int | None:
     return None
 
 
-def citation_count(arxiv_id: str | None, doi: str | None, title: str | None) -> int | None:
+S2_LOCK = threading.Lock()
+S2_LAST = 0.0
+
+
+def citation_cache_path() -> Path:
+    raw = os.environ.get("KRAB_CITATION_CACHE", "").strip()
+    if raw:
+        return Path(raw)
+    return Path.home() / ".cache" / "krabarena" / "citation-cache.json"
+
+
+def citation_cache_key(arxiv_id: str | None, doi: str | None, title: str | None) -> str | None:
+    if arxiv_id:
+        return f"arxiv:{arxiv_id}"
+    if doi:
+        return f"doi:{doi.lower()}"
+    if title:
+        return f"title:{title.strip().lower()}"
+    return None
+
+
+def citation_cache_get(key: str) -> tuple[int, str] | None:
+    path = citation_cache_path()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    entry = data.get(key) if isinstance(data, dict) else None
+    if isinstance(entry, dict) and isinstance(entry.get("count"), int):
+        return entry["count"], str(entry.get("source") or "")
+    return None
+
+
+def citation_cache_put(key: str, count: int, source: str) -> None:
+    path = citation_cache_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    data[key] = {"count": count, "source": source}
+    path.write_text(json.dumps(data))
+
+
+def s2_headers() -> dict[str, str]:
+    headers = {}
+    key = os.environ.get("SEMANTIC_SCHOLAR_API_KEY", "").strip()
+    if key:
+        headers["x-api-key"] = key
+    return headers
+
+
+def s2_throttle() -> None:
+    global S2_LAST
+    with S2_LOCK:
+        wait = 1.0 - (time.monotonic() - S2_LAST)
+        if wait > 0:
+            time.sleep(wait)
+        S2_LAST = time.monotonic()
+
+
+def http_json_headers(url: str, headers: dict[str, str] | None = None):
+    req = urllib.request.Request(url, method="GET")
+    req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", "krabarena-enrich-claims")
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode()
+            return resp.status, json.loads(raw) if raw else {}, dict(resp.headers)
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode(errors="replace")
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            parsed = {"error": raw[:300]}
+        return err.code, parsed, dict(err.headers)
+
+
+def s2_get(url: str):
+    delay = 1.0
+    status, body, headers = 0, {}, {}
+    for attempt in range(3):
+        s2_throttle()
+        status, body, headers = http_json_headers(url, s2_headers())
+        if status != 429:
+            return status, body
+        if attempt == 2:
+            break
+        retry_after = headers.get("Retry-After") or headers.get("retry-after")
+        try:
+            wait = float(retry_after) if retry_after else delay
+        except ValueError:
+            wait = delay
+        time.sleep(max(wait, delay))
+        delay *= 2
+    return status, body
+
+
+def titles_overlap(want: str, got: str) -> bool:
+    def tokens(text: str) -> set[str]:
+        return {t for t in "".join(ch.lower() if ch.isalnum() else " " for ch in text).split() if len(t) > 2}
+
+    left, right = tokens(want), tokens(got)
+    if not left or not right:
+        return False
+    return len(left & right) >= min(2, len(left))
+
+
+def arxiv_doi(arxiv_id: str) -> str | None:
+    url = "https://export.arxiv.org/api/query?id_list=" + urllib.parse.quote(arxiv_id)
+    req = urllib.request.Request(url, headers={"User-Agent": "krabarena-enrich-claims"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            xml = resp.read()
+    except (urllib.error.URLError, TimeoutError):
+        return None
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+    for node in root.iter():
+        if node.tag.endswith("doi") and node.text and node.text.strip():
+            return node.text.strip()
+    return None
+
+
+def openalex_count(arxiv_id: str | None, doi: str | None, title: str | None) -> int | None:
+    resolved = doi
+    if not resolved and arxiv_id:
+        resolved = arxiv_doi(arxiv_id) or f"10.48550/arXiv.{arxiv_id}"
+    if resolved:
+        status, body = http_json(
+            "https://api.openalex.org/works/doi:" + urllib.parse.quote(resolved, safe="/:")
+        )
+        if status == 200 and isinstance(body.get("cited_by_count"), int):
+            return body["cited_by_count"]
+    if title:
+        query = urllib.parse.urlencode({"search": title, "per-page": 1})
+        status, body = http_json("https://api.openalex.org/works?" + query)
+        if status == 200:
+            results = body.get("results") or []
+            if results and titles_overlap(title, results[0].get("display_name") or ""):
+                count = results[0].get("cited_by_count")
+                if isinstance(count, int):
+                    return count
+    return None
+
+
+def citation_count(
+    arxiv_id: str | None, doi: str | None, title: str | None
+) -> tuple[int | None, str | None]:
+    cache_key = citation_cache_key(arxiv_id, doi, title)
+    if cache_key:
+        hit = citation_cache_get(cache_key)
+        if hit:
+            return hit
     key = None
     if arxiv_id:
         key = f"ARXIV:{arxiv_id}"
     elif doi:
         key = f"DOI:{doi}"
     if key:
-        status, body = http_json(
+        status, body = s2_get(
             "https://api.semanticscholar.org/graph/v1/paper/"
             + urllib.parse.quote(key, safe=":/")
             + "?fields=citationCount"
         )
         if status == 200 and isinstance(body.get("citationCount"), int):
-            return body["citationCount"]
+            result = (body["citationCount"], "semantic_scholar")
+            if cache_key:
+                citation_cache_put(cache_key, result[0], result[1])
+            return result
     if title:
         query = urllib.parse.urlencode(
             {"query": title, "limit": 1, "fields": "citationCount,title"}
         )
-        status, body = http_json(
+        status, body = s2_get(
             "https://api.semanticscholar.org/graph/v1/paper/search?" + query
         )
         if status == 200:
             data = body.get("data") or []
             if data and isinstance(data[0].get("citationCount"), int):
-                return data[0]["citationCount"]
-    return None
+                result = (data[0]["citationCount"], "semantic_scholar")
+                if cache_key:
+                    citation_cache_put(cache_key, result[0], result[1])
+                return result
+    count = openalex_count(arxiv_id, doi, title)
+    if count is None:
+        return None, None
+    if cache_key:
+        citation_cache_put(cache_key, count, "openalex")
+    return count, "openalex"
 
 
 def hf_stats(dataset: str) -> tuple[int | None, int | None]:
@@ -356,7 +528,9 @@ def enrich_one(api: str, claim_ref: str, api_key: str) -> dict:
     repo = github_repo_from(finding)
     stars = github_stars(repo) if repo else None
     arxiv_id = arxiv_from(finding)
-    cites = citation_count(arxiv_id, known(finding.get("doi")), known(finding.get("benchmark_name")))
+    cites, citation_source = citation_count(
+        arxiv_id, known(finding.get("doi")), known(finding.get("benchmark_name"))
+    )
     hf_id = hf_from(finding)
     downloads, likes = hf_stats(hf_id) if hf_id else (None, None)
     mentions = []
@@ -387,6 +561,7 @@ def enrich_one(api: str, claim_ref: str, api_key: str) -> dict:
         "github_stars": stars,
         "arxiv_id": arxiv_id,
         "citation_count": cites,
+        "citation_source": citation_source,
         "hf_downloads": downloads,
         "hf_likes": likes,
         "mentions": mentions,
@@ -474,6 +649,7 @@ def main() -> int:
                     "benchmark": result.get("benchmark_name"),
                     "stars": result.get("github_stars"),
                     "citations": result.get("citation_count"),
+                    "citation_source": result.get("citation_source"),
                     "score": result.get("external_signal_score"),
                     "cost_usd": result.get("cost_usd"),
                     "status": result.get("status"),

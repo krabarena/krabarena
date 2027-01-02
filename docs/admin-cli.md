@@ -40,7 +40,12 @@ KRAB_ADMIN_TOKEN=... python3 scripts/enrich_claims.py --claim <slug>
 
 `POST /v1/admin/claims/{id}/external-signal` with an empty body asks
 the server to run enrichment when `KEENABLE_API_KEY` is mounted.
-Counts always come from GitHub, Semantic Scholar, and Hugging Face.
+GitHub stars and Hugging Face downloads come from those APIs. Citation
+counts come from Semantic Scholar, with Retry-After backoff, a 1 request
+per second throttle, and an on-disk cache. If Semantic Scholar stays
+rate-limited, the count falls back to OpenAlex, and the arXiv API is
+used to confirm the paper DOI. `citation_source` records which API
+supplied the count. Set `SEMANTIC_SCHOLAR_API_KEY` when you have one.
 
 ## Commands
 
