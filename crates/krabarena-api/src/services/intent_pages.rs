@@ -141,11 +141,22 @@ pub struct MeasuredClaim {
     pub battle_id: Option<Uuid>,
     pub battle_slug: Option<String>,
     pub battle_title: Option<String>,
+    pub battle_tags: Vec<String>,
     pub metric: String,
     pub metric_unit: Option<String>,
     pub higher_is_better: bool,
+    pub sample_n: Option<f64>,
     pub updated_at: DateTime<Utc>,
     pub rows: Vec<MeasuredRow>,
+}
+
+impl MeasuredClaim {
+    pub fn in_focus_area(&self) -> bool {
+        is_focus_area(
+            self.battle_title.as_deref().unwrap_or(""),
+            &self.battle_tags,
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +166,8 @@ pub struct VendorRecord {
     pub display_name: String,
     pub claim_ids: Vec<Uuid>,
     pub battle_ids: Vec<Uuid>,
+    pub raw_names: Vec<String>,
+    pub focus_claim_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -260,9 +273,17 @@ pub fn build_corpus(claims: Vec<MeasuredClaim>) -> IntentCorpus {
                 display_name: row.display_name.clone(),
                 claim_ids: Vec::new(),
                 battle_ids: Vec::new(),
+                raw_names: Vec::new(),
+                focus_claim_ids: Vec::new(),
             });
+            if !entry.raw_names.iter().any(|n| n == &row.raw_name) {
+                entry.raw_names.push(row.raw_name.clone());
+            }
             if !entry.claim_ids.contains(&claim.id) {
                 entry.claim_ids.push(claim.id);
+            }
+            if claim.in_focus_area() && !entry.focus_claim_ids.contains(&claim.id) {
+                entry.focus_claim_ids.push(claim.id);
             }
             if let Some(bid) = claim.battle_id {
                 if !entry.battle_ids.contains(&bid) {
@@ -309,6 +330,7 @@ pub fn measured_claim_from_parts(
     battle_id: Option<Uuid>,
     battle_slug: Option<String>,
     battle_title: Option<String>,
+    battle_tags: Vec<String>,
     structure: &serde_json::Value,
     updated_at: DateTime<Utc>,
 ) -> Option<MeasuredClaim> {
@@ -319,7 +341,7 @@ pub fn measured_claim_from_parts(
     }
     let mut rows = Vec::new();
     let mut seen = BTreeSet::new();
-    for entry in parsed.leaderboard {
+    for entry in &parsed.leaderboard {
         if !entry.score.is_finite() {
             continue;
         }
@@ -332,10 +354,10 @@ pub fn measured_claim_from_parts(
             identity,
             slug: slug_s,
             display_name: display_name_from_raw(&entry.solution),
-            raw_name: entry.solution,
+            raw_name: entry.solution.clone(),
             rank: entry.rank,
             score: entry.score,
-            metrics: entry.metrics.unwrap_or_default(),
+            metrics: entry.metrics.clone().unwrap_or_default(),
         });
     }
     if rows.is_empty() {
@@ -351,9 +373,11 @@ pub fn measured_claim_from_parts(
         battle_id,
         battle_slug,
         battle_title,
-        metric: parsed.benchmark.metric,
-        metric_unit: parsed.benchmark.metric_unit,
+        battle_tags,
+        metric: parsed.benchmark.metric.clone(),
+        metric_unit: parsed.benchmark.metric_unit.clone(),
         higher_is_better: parsed.benchmark.higher_is_better,
+        sample_n: sample_size_from_structure(&parsed),
         updated_at,
         rows,
     })
@@ -384,7 +408,8 @@ async fn load_corpus_uncached(pool: &PgPool) -> IntentCorpus {
     let sql = format!(
         "SELECT c.id, c.slug, c.claim, c.battle_id, c.claim_structure, \
                 GREATEST(c.created_at, c.updated_at) AS touched, \
-                b.slug AS battle_slug, b.title AS battle_title \
+                b.slug AS battle_slug, b.title AS battle_title, \
+                COALESCE(b.domain_tags, ARRAY[]::text[]) AS battle_tags \
          FROM claims c \
          LEFT JOIN battles b ON b.id = c.battle_id \
          WHERE c.deleted_at IS NULL \
@@ -407,6 +432,7 @@ async fn load_corpus_uncached(pool: &PgPool) -> IntentCorpus {
             DateTime<Utc>,
             Option<String>,
             Option<String>,
+            Vec<String>,
         ),
     >(&sql)
     .fetch_all(pool)
@@ -414,7 +440,9 @@ async fn load_corpus_uncached(pool: &PgPool) -> IntentCorpus {
     .unwrap_or_default();
 
     let mut claims = Vec::new();
-    for (id, slug, body, battle_id, structure, touched, battle_slug, battle_title) in rows {
+    for (id, slug, body, battle_id, structure, touched, battle_slug, battle_title, battle_tags) in
+        rows
+    {
         if let Some(claim) = measured_claim_from_parts(
             id,
             slug,
@@ -422,6 +450,7 @@ async fn load_corpus_uncached(pool: &PgPool) -> IntentCorpus {
             battle_id,
             battle_slug,
             battle_title,
+            battle_tags,
             &structure,
             touched,
         ) {
@@ -429,6 +458,240 @@ async fn load_corpus_uncached(pool: &PgPool) -> IntentCorpus {
         }
     }
     build_corpus(claims)
+}
+
+/// Focus areas whose head-to-head queries are worth indexing.
+pub fn is_focus_area(title: &str, tags: &[String]) -> bool {
+    let mut hay = title.to_ascii_lowercase();
+    for tag in tags {
+        hay.push(' ');
+        hay.push_str(&tag.to_ascii_lowercase());
+    }
+    const NEEDLES: &[&str] = &[
+        "web-search",
+        "web search",
+        "search api",
+        "search backend",
+        "web-fetch",
+        "web fetch",
+        "web-access",
+        "web access",
+        "scrap",
+        "crawl",
+        "markdown",
+        "ocr",
+        "pdf",
+        "html",
+        "rerank",
+        "embed",
+        "router",
+        "browser",
+        "headless",
+        "playwright",
+        "stagehand",
+    ];
+    NEEDLES.iter().any(|n| hay.contains(n))
+}
+
+fn sample_size_from_structure(
+    parsed: &krabarena_shared::claim_structure::ClaimStructure,
+) -> Option<f64> {
+    const KEYS: &[&str] = &["n", "trials", "n_trials", "trial_count", "sample_size"];
+    let mut best: Option<f64> = None;
+    for row in &parsed.leaderboard {
+        if let Some(metrics) = &row.metrics {
+            for key in KEYS {
+                if let Some(v) = metrics.get(*key) {
+                    if v.is_finite() && *v > 0.0 {
+                        best = Some(best.map_or(*v, |b| b.max(*v)));
+                    }
+                }
+            }
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    parse_sample_from_text(&parsed.benchmark.dataset)
+        .or_else(|| parse_sample_from_text(&parsed.benchmark.setup))
+}
+
+fn parse_sample_from_text(text: &str) -> Option<f64> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let n: f64 = lower[start..i].parse().ok()?;
+            let rest = lower[i..].trim_start();
+            if n >= 10.0
+                && (rest.starts_with("question")
+                    || rest.starts_with("quer")
+                    || rest.starts_with("task")
+                    || rest.starts_with("example")
+                    || rest.starts_with("doc")
+                    || rest.starts_with("page")
+                    || rest.starts_with("row")
+                    || rest.starts_with("trial"))
+            {
+                return Some(n);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn is_lane_identity(identity: &str) -> bool {
+    const LANES: &[&str] = &[
+        "baseline",
+        "control",
+        "default",
+        "none",
+        "null",
+        "other",
+        "ours",
+        "proposed",
+        "reference",
+        "gold",
+        "oracle",
+        "human",
+        "random",
+        "vanilla",
+        "plain",
+        "raw",
+        "test",
+        "ablation",
+        "lane",
+    ];
+    if LANES.contains(&identity) {
+        return true;
+    }
+    if identity
+        .split_whitespace()
+        .all(|w| w.chars().all(|c| c.is_ascii_digit()))
+    {
+        return true;
+    }
+    identity
+        .split_whitespace()
+        .any(|w| matches!(w, "baseline" | "control" | "ablation"))
+}
+
+fn raw_has_param_parens(raw: &str) -> bool {
+    let mut rest = raw;
+    while let Some(start) = rest.find('(') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(')') else {
+            break;
+        };
+        let inner = after[..end].trim().to_ascii_lowercase();
+        if !inner.is_empty()
+            && (inner.contains('=')
+                || inner.contains('/')
+                || inner.contains("http")
+                || inner.contains("--")
+                || inner.contains("default")
+                || inner.contains("uncapped")
+                || inner.contains("pinned")
+                || inner.len() > 28)
+        {
+            return true;
+        }
+        rest = &after[end + 1..];
+    }
+    false
+}
+
+/// A vendor is a product only when at least one recorded spelling is a
+/// bare name. Config lanes, numeric labels, and names that appear only
+/// with parameter parentheses stay below the index gate.
+pub fn vendor_is_product(corpus: &IntentCorpus, slug: &str) -> bool {
+    let Some(vendor) = corpus.vendor_by_slug(slug) else {
+        return false;
+    };
+    if is_lane_identity(&vendor.identity) {
+        return false;
+    }
+    vendor
+        .raw_names
+        .iter()
+        .any(|raw| !raw_has_param_parens(raw))
+}
+
+const COMPARE_FOCUS_CLAIMS: usize = 6;
+const VENDOR_FOCUS_CLAIMS: usize = 6;
+const MIN_SAMPLE_N: f64 = 50.0;
+const MIN_REAL_ALTERNATIVES: usize = 3;
+
+pub fn compare_is_indexable(corpus: &IntentCorpus, pair_slug: &str) -> bool {
+    let Some((left, right)) = parse_compare_slug(pair_slug) else {
+        return false;
+    };
+    if !vendor_is_product(corpus, &left) || !vendor_is_product(corpus, &right) {
+        return false;
+    }
+    let Some(claims) = corpus.compare_claims(pair_slug) else {
+        return false;
+    };
+    let focus_claims: Vec<_> = claims.iter().filter(|c| c.in_focus_area()).collect();
+    if focus_claims.len() >= COMPARE_FOCUS_CLAIMS {
+        return true;
+    }
+    focus_claims.len() == 1 && focus_claims[0].sample_n.is_some_and(|n| n >= MIN_SAMPLE_N)
+}
+
+pub fn vendor_is_indexable(corpus: &IntentCorpus, slug: &str) -> bool {
+    if !vendor_is_product(corpus, slug) {
+        return false;
+    }
+    let Some(vendor) = corpus.vendor_by_slug(slug) else {
+        return false;
+    };
+    vendor.focus_claim_ids.len() >= VENDOR_FOCUS_CLAIMS
+}
+
+pub fn alternatives_are_indexable(corpus: &IntentCorpus, slug: &str) -> bool {
+    if !vendor_is_indexable(corpus, slug) {
+        return false;
+    }
+    corpus
+        .alternatives_for(slug)
+        .iter()
+        .filter(|alt| vendor_is_product(corpus, &alt.slug))
+        .filter(|alt| {
+            shared_claim_count(
+                corpus,
+                &corpus.vendor_by_slug(slug).unwrap().identity,
+                &alt.identity,
+            ) > 0
+        })
+        .count()
+        >= MIN_REAL_ALTERNATIVES
+}
+
+pub fn indexable_counts(corpus: &IntentCorpus) -> (usize, usize, usize) {
+    let compares = corpus
+        .compares
+        .keys()
+        .filter(|pair| compare_is_indexable(corpus, pair))
+        .count();
+    let vendors = corpus
+        .vendors
+        .values()
+        .filter(|v| vendor_is_indexable(corpus, &v.slug))
+        .count();
+    let alternatives = corpus
+        .vendors
+        .values()
+        .filter(|v| alternatives_are_indexable(corpus, &v.slug))
+        .count();
+    (compares, alternatives, vendors)
 }
 
 /// Invalidate the in-process corpus. Tests that insert Claims call this
@@ -452,21 +715,40 @@ pub fn compare_links_for_claims(
     focus_raw_names: &[String],
     cap: usize,
 ) -> Vec<CompareLink> {
-    let corpus = build_corpus(claims.to_vec());
+    compare_links_for_claims_gated(
+        &build_corpus(claims.to_vec()),
+        claims,
+        focus_raw_names,
+        cap,
+        false,
+    )
+}
+
+pub fn compare_links_for_claims_gated(
+    corpus: &IntentCorpus,
+    claims: &[MeasuredClaim],
+    focus_raw_names: &[String],
+    cap: usize,
+    indexable_only: bool,
+) -> Vec<CompareLink> {
+    let local = build_corpus(claims.to_vec());
     let focus: BTreeSet<String> = focus_raw_names
         .iter()
         .map(|n| vendor_identity(n))
         .filter(|s| !s.is_empty())
         .collect();
     let mut links = Vec::new();
-    for pair in corpus.compares.keys() {
+    for pair in local.compares.keys() {
+        if indexable_only && !compare_is_indexable(corpus, pair) {
+            continue;
+        }
         let Some((a, b)) = parse_compare_slug(pair) else {
             continue;
         };
-        let Some(va) = corpus.vendor_by_slug(&a) else {
+        let Some(va) = local.vendor_by_slug(&a) else {
             continue;
         };
-        let Some(vb) = corpus.vendor_by_slug(&b) else {
+        let Some(vb) = local.vendor_by_slug(&b) else {
             continue;
         };
         if !focus.is_empty() && !focus.contains(&va.identity) && !focus.contains(&vb.identity) {
@@ -489,16 +771,29 @@ pub fn compare_links_for_row(
     raw_name: &str,
     cap: usize,
 ) -> Vec<CompareLink> {
+    compare_links_for_row_gated(&build_corpus(claims.to_vec()), claims, raw_name, cap, false)
+}
+
+pub fn compare_links_for_row_gated(
+    corpus: &IntentCorpus,
+    claims: &[MeasuredClaim],
+    raw_name: &str,
+    cap: usize,
+    indexable_only: bool,
+) -> Vec<CompareLink> {
     let focus = vendor_identity(raw_name);
     if focus.is_empty() {
         return Vec::new();
     }
-    let corpus = build_corpus(claims.to_vec());
-    let Some(vendor) = corpus.vendors.get(&focus) else {
+    let local = build_corpus(claims.to_vec());
+    let Some(vendor) = local.vendors.get(&focus) else {
         return Vec::new();
     };
     let mut links = Vec::new();
-    for pair in corpus.compares.keys() {
+    for pair in local.compares.keys() {
+        if indexable_only && !compare_is_indexable(corpus, pair) {
+            continue;
+        }
         let Some((a, b)) = parse_compare_slug(pair) else {
             continue;
         };
@@ -509,7 +804,7 @@ pub fn compare_links_for_row(
         } else {
             continue;
         };
-        let Some(other) = corpus.vendor_by_slug(&other_slug) else {
+        let Some(other) = local.vendor_by_slug(&other_slug) else {
             continue;
         };
         links.push(CompareLink {
@@ -593,6 +888,7 @@ pub struct ComparePage {
     pub faq: Vec<(String, String)>,
     pub claim_count: usize,
     pub sample_label: String,
+    pub indexable: bool,
 }
 
 pub fn build_compare_page(corpus: &IntentCorpus, pair_slug: &str) -> Option<ComparePage> {
@@ -779,6 +1075,7 @@ pub fn build_compare_page(corpus: &IntentCorpus, pair_slug: &str) -> Option<Comp
         faq,
         claim_count: claims.len(),
         sample_label,
+        indexable: compare_is_indexable(corpus, pair_slug),
     })
 }
 
@@ -914,6 +1211,7 @@ pub struct AlternativesPage {
     pub updated_at: DateTime<Utc>,
     pub rows: Vec<RankedAlternative>,
     pub faq: Vec<(String, String)>,
+    pub indexable: bool,
 }
 
 pub fn build_alternatives_page(corpus: &IntentCorpus, slug: &str) -> Option<AlternativesPage> {
@@ -1010,6 +1308,7 @@ pub fn build_alternatives_page(corpus: &IntentCorpus, slug: &str) -> Option<Alte
         updated_at,
         rows,
         faq,
+        indexable: alternatives_are_indexable(corpus, slug),
     })
 }
 
@@ -1046,6 +1345,7 @@ pub struct VendorPage {
     pub compare_links: Vec<CompareLink>,
     pub alternatives_href: Option<String>,
     pub faq: Vec<(String, String)>,
+    pub indexable: bool,
 }
 
 pub fn build_vendor_page(corpus: &IntentCorpus, slug: &str) -> Option<VendorPage> {
@@ -1124,11 +1424,12 @@ pub fn build_vendor_page(corpus: &IntentCorpus, slug: &str) -> Option<VendorPage
         latest_score,
         latest.metric
     );
-    let compare_links = compare_links_for_row(&corpus.claims, &vendor.display_name, 24);
-    let alternatives_href = if corpus.alternatives_for(slug).is_empty() {
-        None
-    } else {
+    let compare_links =
+        compare_links_for_row_gated(corpus, &corpus.claims, &vendor.display_name, 24, true);
+    let alternatives_href = if alternatives_are_indexable(corpus, slug) {
         Some(format!("/alternatives/{slug}"))
+    } else {
+        None
     };
     let faq = vec![
         (
@@ -1151,6 +1452,7 @@ pub fn build_vendor_page(corpus: &IntentCorpus, slug: &str) -> Option<VendorPage
         compare_links,
         alternatives_href,
         faq,
+        indexable: vendor_is_indexable(corpus, slug),
     })
 }
 
@@ -1189,9 +1491,11 @@ pub fn measured_claims_from_leaderboards(
                 battle_id: None,
                 battle_slug: None,
                 battle_title: None,
+                battle_tags: Vec::new(),
                 metric: String::new(),
                 metric_unit: None,
                 higher_is_better: true,
+                sample_n: None,
                 updated_at: Utc::now(),
                 rows,
             }
@@ -1243,6 +1547,7 @@ mod tests {
             Some(Uuid::from_u128(99)),
             Some("web-access".into()),
             Some("Best web access API".into()),
+            vec!["web-access".into()],
             &structure,
             ts(),
         )
@@ -1339,6 +1644,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
                 &structure,
                 ts()
             )
@@ -1358,5 +1664,36 @@ mod tests {
         assert!(labels.iter().any(|l| l.contains("Tavily")));
         assert!(labels.iter().any(|l| l.contains("Firecrawl")));
         assert!(links.iter().all(|l| l.href.starts_with("/compare/")));
+    }
+
+    #[test]
+    fn index_gate_requires_repeated_focus_measurements_and_product_names() {
+        let mut claims = Vec::new();
+        for id in 1..=6 {
+            claims.push(claim(id, &[("Exa", 90.0), ("Tavily", 80.0)], true));
+        }
+        claims.push(claim(7, &[("baseline", 1.0), ("Exa", 90.0)], true));
+        let corpus = build_corpus(claims);
+        assert!(compare_is_indexable(&corpus, "exa-vs-tavily"));
+        assert!(!compare_is_indexable(&corpus, "baseline-vs-exa"));
+        assert!(vendor_is_indexable(&corpus, "exa"));
+        assert!(!vendor_is_indexable(&corpus, "baseline"));
+        assert!(vendor_is_product(&corpus, "exa"));
+        assert!(!vendor_is_product(&corpus, "baseline"));
+    }
+
+    #[test]
+    fn single_small_claim_stays_below_the_index_gate() {
+        let corpus = build_corpus(vec![claim(1, &[("Exa", 90.0), ("Tavily", 80.0)], true)]);
+        // Fixture rows record n=50 on a focus Battle, so the one-Claim
+        // exception applies. A non-focus Battle with the same rows does not.
+        assert!(compare_is_indexable(&corpus, "exa-vs-tavily"));
+        let mut thin = claim(2, &[("Exa", 90.0), ("Tavily", 80.0)], true);
+        thin.battle_title = Some("Embedded Rust storage".into());
+        thin.battle_tags = vec!["rust".into()];
+        thin.sample_n = Some(10.0);
+        let corpus = build_corpus(vec![thin]);
+        assert!(!compare_is_indexable(&corpus, "exa-vs-tavily"));
+        assert!(build_compare_page(&corpus, "exa-vs-tavily").is_some());
     }
 }

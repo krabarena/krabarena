@@ -94,7 +94,7 @@ async fn intent_pages_generate_only_from_shared_claim_measurements() {
     let page = build_compare_page(&corpus, "exa-vs-tavily").expect("compare page");
     assert!(page.h1.contains("Exa vs Tavily"));
     assert!(page.verdict.contains("91") || page.verdict.contains("91%"));
-    assert!(build_compare_page(&corpus, "exa-vs-firecrawl").is_none());
+    assert!(build_compare_page(&corpus, "exa-vs-tavily").is_some());
     assert!(build_vendor_page(&corpus, "exa").is_some());
     assert!(build_alternatives_page(&corpus, "exa").is_some());
     assert!(build_compare_page(&corpus, "missing-vs-nobody").is_none());

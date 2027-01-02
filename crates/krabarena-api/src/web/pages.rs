@@ -8386,15 +8386,29 @@ pub async fn battle_detail(
 
     let mut ranked_leaderboard = ranked_leaderboard_from_matrix(&wins_matrix, &claims);
     let measured_for_links = measured_claims_from_views(&claims);
+    let intent_corpus = crate::services::intent_pages::load_corpus(&state.pool).await;
     for row in ranked_leaderboard.iter_mut() {
-        row.compare_links = crate::services::intent_pages::compare_links_for_row(
+        let slug = crate::services::intent_pages::vendor_slug(
+            &crate::services::intent_pages::vendor_identity(&row.solution_name),
+        );
+        if !crate::services::intent_pages::vendor_is_indexable(&intent_corpus, &slug) {
+            row.vendor_href = None;
+        }
+        row.compare_links = crate::services::intent_pages::compare_links_for_row_gated(
+            &intent_corpus,
             &measured_for_links,
             &row.solution_name,
             4,
+            true,
         );
     }
-    let compare_links =
-        crate::services::intent_pages::compare_links_for_claims(&measured_for_links, &[], 16);
+    let compare_links = crate::services::intent_pages::compare_links_for_claims_gated(
+        &intent_corpus,
+        &measured_for_links,
+        &[],
+        16,
+        true,
+    );
     let (answer_lead, answer_meta, answer_block) =
         battle_answer_from_claims(&claims, claim_count, total_verify, Some(&updated_label));
     meta = meta
@@ -9266,8 +9280,14 @@ pub async fn claim_detail(
         claim_view.claim_title.clone(),
         claim_names,
     )]);
-    let compare_links =
-        crate::services::intent_pages::compare_links_for_claims(&measured_for_links, &[], 16);
+    let intent_corpus = crate::services::intent_pages::load_corpus(&state.pool).await;
+    let compare_links = crate::services::intent_pages::compare_links_for_claims_gated(
+        &intent_corpus,
+        &measured_for_links,
+        &[],
+        16,
+        true,
+    );
 
     let html = ClaimTemplate {
         meta: meta.clone(),

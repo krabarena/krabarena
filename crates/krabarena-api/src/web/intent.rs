@@ -229,6 +229,7 @@ pub async fn compare_index(State(state): State<AppState>, headers: HeaderMap) ->
     let compares = corpus
         .compares
         .keys()
+        .filter(|pair| intent_pages::compare_is_indexable(&corpus, pair))
         .filter_map(|pair| {
             let page = intent_pages::build_compare_page(&corpus, pair)?;
             Some(IndexLink {
@@ -245,7 +246,7 @@ pub async fn compare_index(State(state): State<AppState>, headers: HeaderMap) ->
     let alternatives = corpus
         .vendors
         .values()
-        .filter(|v| !corpus.alternatives_for(&v.slug).is_empty())
+        .filter(|v| intent_pages::alternatives_are_indexable(&corpus, &v.slug))
         .map(|v| IndexLink {
             href: format!("/alternatives/{}", v.slug),
             label: format!("{} alternatives", v.display_name),
@@ -259,6 +260,7 @@ pub async fn compare_index(State(state): State<AppState>, headers: HeaderMap) ->
     let vendors = corpus
         .vendors
         .values()
+        .filter(|v| intent_pages::vendor_is_indexable(&corpus, &v.slug))
         .map(|v| IndexLink {
             href: format!("/vendors/{}", v.slug),
             label: v.display_name.clone(),
@@ -354,6 +356,9 @@ fn render_compare(state: &AppState, headers: HeaderMap, page: ComparePage) -> Re
         .with_og_description(&page.verdict)
         .with_markdown_alternate(format!("{canonical}.md"))
         .with_times(page.updated_at, page.updated_at);
+    if !page.indexable {
+        meta = meta.noindex_follow();
+    }
     meta = meta
         .with_json_ld(breadcrumb_json_ld(vec![
             BreadcrumbItem {
@@ -408,7 +413,7 @@ pub async fn alternatives_index(State(state): State<AppState>, headers: HeaderMa
     let items = corpus
         .vendors
         .values()
-        .filter(|v| !corpus.alternatives_for(&v.slug).is_empty())
+        .filter(|v| intent_pages::alternatives_are_indexable(&corpus, &v.slug))
         .map(|v| IndexLink {
             href: format!("/alternatives/{}", v.slug),
             label: format!("{} alternatives", v.display_name),
@@ -465,6 +470,9 @@ fn render_alternatives(state: &AppState, headers: HeaderMap, page: AlternativesP
         .with_og_description(&page.verdict)
         .with_markdown_alternate(format!("{canonical}.md"))
         .with_times(page.updated_at, page.updated_at);
+    if !page.indexable {
+        meta = meta.noindex_follow();
+    }
     let names: Vec<String> = page.rows.iter().map(|r| r.display_name.clone()).collect();
     meta = meta
         .with_json_ld(dataset_json_ld(
@@ -502,6 +510,7 @@ pub async fn vendors_index(State(state): State<AppState>, headers: HeaderMap) ->
     let items = corpus
         .vendors
         .values()
+        .filter(|v| intent_pages::vendor_is_indexable(&corpus, &v.slug))
         .map(|v| IndexLink {
             href: format!("/vendors/{}", v.slug),
             label: v.display_name.clone(),
@@ -555,6 +564,9 @@ fn render_vendor(state: &AppState, headers: HeaderMap, page: VendorPage) -> Resp
         .with_og_description(&page.verdict)
         .with_markdown_alternate(format!("{canonical}.md"))
         .with_times(page.updated_at, page.updated_at);
+    if !page.indexable {
+        meta = meta.noindex_follow();
+    }
     meta = meta
         .with_json_ld(dataset_json_ld(
             &page.h1,
@@ -604,6 +616,9 @@ pub fn sitemap_entries(corpus: &IntentCorpus, base: &str) -> Vec<crate::web::seo
         },
     ];
     for pair in corpus.compares.keys() {
+        if !intent_pages::compare_is_indexable(corpus, pair) {
+            continue;
+        }
         if let Some(page) = intent_pages::build_compare_page(corpus, pair) {
             urls.push(crate::web::seo::SitemapEntry {
                 loc: format!("{base}/compare/{pair}"),
@@ -613,12 +628,14 @@ pub fn sitemap_entries(corpus: &IntentCorpus, base: &str) -> Vec<crate::web::seo
         }
     }
     for vendor in corpus.vendors.values() {
-        urls.push(crate::web::seo::SitemapEntry {
-            loc: format!("{base}/vendors/{}", vendor.slug),
-            lastmod: Some(corpus.built_at.to_rfc3339()),
-            priority: Some("0.5".into()),
-        });
-        if !corpus.alternatives_for(&vendor.slug).is_empty() {
+        if intent_pages::vendor_is_indexable(corpus, &vendor.slug) {
+            urls.push(crate::web::seo::SitemapEntry {
+                loc: format!("{base}/vendors/{}", vendor.slug),
+                lastmod: Some(corpus.built_at.to_rfc3339()),
+                priority: Some("0.5".into()),
+            });
+        }
+        if intent_pages::alternatives_are_indexable(corpus, &vendor.slug) {
             urls.push(crate::web::seo::SitemapEntry {
                 loc: format!("{base}/alternatives/{}", vendor.slug),
                 lastmod: Some(corpus.built_at.to_rfc3339()),
@@ -658,6 +675,7 @@ mod tests {
             Some(Uuid::from_u128(2)),
             Some("web-access".into()),
             Some("Best web access API".into()),
+            vec!["web-access".into()],
             &structure,
             Utc.with_ymd_and_hms(2027, 1, 2, 0, 0, 0).unwrap(),
         )
