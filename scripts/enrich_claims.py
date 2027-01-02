@@ -95,17 +95,29 @@ def known(value):
     return text
 
 
+def parsed_https_url(url: str) -> urllib.parse.ParseResult | None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    return parsed
+
+
+def host_is(parsed: urllib.parse.ParseResult, *hosts: str) -> bool:
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return host in hosts
+
+
 def github_repo_from(finding: dict) -> str | None:
     repo = known(finding.get("github_repo"))
     if repo and "/" in repo:
         return repo.strip("/")
     url = known(finding.get("repo_url")) or ""
-    marker = "github.com/"
-    if marker in url:
-        rest = url.split(marker, 1)[1].strip("/")
-        parts = rest.split("/")
-        if len(parts) >= 2:
-            return f"{parts[0]}/{parts[1].removesuffix('.git')}"
+    parsed = parsed_https_url(url)
+    if parsed is None or not host_is(parsed, "github.com", "www.github.com"):
+        return None
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) >= 2:
+        return f"{parts[0]}/{parts[1].removesuffix('.git')}"
     return None
 
 
@@ -114,12 +126,18 @@ def arxiv_from(finding: dict) -> str | None:
     if raw:
         return raw.split("v")[0] if raw[-2:-1] == "v" and raw[-1].isdigit() else raw
     url = known(finding.get("paper_url")) or ""
+    parsed = parsed_https_url(url)
+    if parsed is None or not host_is(
+        parsed, "arxiv.org", "www.arxiv.org", "export.arxiv.org"
+    ):
+        return None
+    path = parsed.path
     for prefix in ("/abs/", "/pdf/"):
-        if "arxiv.org" in url and prefix in url:
-            ident = url.split(prefix, 1)[1].split("?")[0].removesuffix(".pdf")
+        if path.startswith(prefix):
+            ident = path[len(prefix) :].removesuffix(".pdf")
             if "v" in ident and ident.rsplit("v", 1)[-1].isdigit():
                 ident = ident.rsplit("v", 1)[0]
-            return ident
+            return ident or None
     return None
 
 
@@ -128,9 +146,13 @@ def hf_from(finding: dict) -> str | None:
     if ident:
         return ident
     url = known(finding.get("dataset_url")) or ""
-    marker = "huggingface.co/datasets/"
-    if marker in url:
-        return url.split(marker, 1)[1].split("?")[0].strip("/")
+    parsed = parsed_https_url(url)
+    if parsed is None or not host_is(parsed, "huggingface.co", "www.huggingface.co"):
+        return None
+    prefix = "/datasets/"
+    if parsed.path.startswith(prefix):
+        ident = parsed.path[len(prefix) :].strip("/")
+        return ident or None
     return None
 
 
