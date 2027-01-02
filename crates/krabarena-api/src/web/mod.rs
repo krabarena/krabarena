@@ -6,6 +6,7 @@ pub mod comment_threads;
 pub mod cookies;
 pub mod errors;
 pub mod frontier_chart;
+pub mod html_cache;
 pub mod icons;
 pub mod indexnow;
 pub mod login;

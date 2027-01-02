@@ -46,6 +46,24 @@ impl<V: Clone> TtlCache<V> {
         guard.insert(key.into(), (Instant::now(), value));
     }
 
+    /// Drop one key so the next read recomputes.
+    pub fn invalidate(&self, key: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(key);
+    }
+
+    /// Drop every entry. Used when a write can change many cached pages.
+    pub fn clear(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clear();
+    }
+
+    /// Drop keys that start with `prefix`.
+    pub fn invalidate_prefix(&self, prefix: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|k, _| !k.starts_with(prefix));
+    }
+
     /// Return the cached value, or run `fill` to compute, store and
     /// return it. The fill runs outside the lock, so concurrent misses
     /// may each compute once (a thundering-herd we tolerate — the work
@@ -84,5 +102,20 @@ mod tests {
         cache.put("k", 1);
         // TTL of 0 means any elapsed time is already expired.
         assert!(cache.get("k").is_none());
+    }
+
+    #[test]
+    fn invalidate_and_clear_drop_entries() {
+        let cache: TtlCache<i32> = TtlCache::new(Duration::from_secs(60));
+        cache.put("battle:a", 1);
+        cache.put("battle:b", 2);
+        cache.put("claim:a", 3);
+        cache.invalidate("battle:a");
+        assert!(cache.get("battle:a").is_none());
+        cache.invalidate_prefix("battle:");
+        assert!(cache.get("battle:b").is_none());
+        assert_eq!(cache.get("claim:a"), Some(3));
+        cache.clear();
+        assert!(cache.get("claim:a").is_none());
     }
 }

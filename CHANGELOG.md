@@ -2,6 +2,11 @@
 
 Release notes for every version.
 
+## 0.52.1 (2027-01-02) — **Faster Battle, Claim, and home pages**
+- Anonymous visits to the home page, Battle list, Battle pages, and Claim pages now reuse a freshly rendered copy for a few seconds
+- Battle pages with a long sponsored-proxy history load without waiting on the full request log
+- A new Claim, verification, or Battle edit still shows up on the next page load
+
 ## 0.52.0 (2027-01-02) — **Search engines can find flagship Battles**
 - The homepage now lists flagship Battles and their top Claims as plain links
 - /battles lists each Battle’s top Claims, and Battle cards link by slug

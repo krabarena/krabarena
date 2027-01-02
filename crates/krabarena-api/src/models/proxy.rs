@@ -613,7 +613,7 @@ impl ProxySpec {
 /// names. `service_details` is the richer per-service projection
 /// added in 0.4.3 so Claimers can get to `docs_url` and
 /// `pricing_note` without guessing.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ProxyInfo {
     pub services: Vec<String>,
     pub service_details: Vec<ServicePublicInfo>,

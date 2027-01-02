@@ -798,6 +798,7 @@ fn build_router(state: AppState) -> Router {
         // 100 MB artifact ceiling so it can never clip a legitimate
         // upload even if a future extractor consults it.
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+        .layer(axum::middleware::from_fn(web::html_cache::layer))
         .layer(axum::middleware::from_fn(count_db_queries))
         .layer(
             CompressionLayer::new()
