@@ -105,7 +105,9 @@ Open <http://127.0.0.1:3000>. `curl localhost:3000/health` should report
   (`REVIEW_LLM_SHADOW=1`, `REVIEW_LLM_SHADOW_BACKEND=gemini`).
   The server fetches a Google-signed ID token for its Cloud Run
   service account and sends it as the harness Bearer token.
-  `REVIEW_HARNESS_TOKEN` is used only when that metadata fetch fails.
+  Deploy workflows do not mount `review-harness-token`.
+  `REVIEW_HARNESS_TOKEN` is only a local-dev fallback when that
+  metadata fetch fails.
   If the harness errors, exceeds 150 seconds, returns an invalid review,
   or cannot receive the artifact, Gemini reviews that Claim and the
   server logs `review.harness_fallback` with the reason.

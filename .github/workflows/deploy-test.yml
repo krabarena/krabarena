@@ -164,10 +164,6 @@ jobs:
           fi
           SHADOW_VARS=",REVIEW_LLM_SHADOW=1,REVIEW_LLM_PROVIDER=external_harness,REVIEW_LLM_SHADOW_BACKEND=gemini,REVIEW_HARNESS_URL=https://andrey-13573--krabarena-agent-harness-fastapi-app.us-east.modal.run/run,REVIEW_HARNESS_AUDIENCE=https://andrey-13573--krabarena-agent-harness-fastapi-app.us-east.modal.run,SUMMARY_LLM_SHADOW=1,SUMMARY_LLM_SHADOW_BACKEND=external_harness"
           echo "Live reviewer will call the external harness with a Google ID token; Gemini reviews run in shadow. Live summaries stay unchanged"
-          if optional_secret_present review-harness-token "${{ env.TEST_PROJECT }}" "Secret review-harness-token is absent; harness calls use a Google ID token"; then
-            SECRETS="${SECRETS},REVIEW_HARNESS_TOKEN=review-harness-token:latest"
-            echo "Mounting REVIEW_HARNESS_TOKEN from Secret Manager secret review-harness-token as a fallback when the metadata server is unavailable"
-          fi
           gcloud run deploy ${{ env.SERVICE }} \
             --image "${IMAGE}" \
             --region ${{ env.REGION }} \
