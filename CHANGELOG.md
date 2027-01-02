@@ -2,6 +2,12 @@
 
 Release notes for every version.
 
+## 0.51.0 (2027-01-02) — **Battle pages answer the question first**
+- Battle pages now open with a plain-language answer, a ranked leaderboard, and a short FAQ
+- Claim pages show the verdict and leaderboard first, with notes collapsed on a tap
+- /battles is a real index of every Battle, and trailing-slash URLs redirect to the canonical page
+- Search engines get cleaner descriptions, split sitemaps, and optional IndexNow pings when a Battle or Claim is published
+
 ## 0.50.5 (2027-01-01) — **Rewrite a Claim's text without losing its record**
 - Editors and admins can rewrite a published Claim's text in place with `krab admin claim rewrite`, keeping the same URL, artifact, leaderboard numbers, and verifications
 - The Claim page shows a small "Text revised" line with a link to the original wording

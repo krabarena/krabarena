@@ -11,12 +11,20 @@ change a rule — future-me reads this before touching the templates.
 
 ## Battle page (`/battles/{slug}`)
 
-The battle page has four layers, top to bottom:
+The battle page is answer-first, top to bottom:
 
-1. **Hero** — title, status / temperature / domain chips, executive
-   summary card, the brief, the sponsored-proxy info. Stat pills
-   below for claims / verifies / refutes / tokens / total $.
-2. **Claims wins matrix** (since 0.13.0; rewritten as a true
+1. **Hero** — question-style title (the stored Battle title), a
+   1–2 sentence answer block naming the current leader with numbers,
+   `n`, and `Updated <date> · verified by N reruns`. The same answer
+   text is the meta description and `og:description`. Status /
+   temperature / domain chips and stat pills stay in the hero.
+2. **Ranked leaderboard** — provider logo, main metric, CI, number of
+   Claims and verifications.
+3. **Claims** — the runnable answers, sorted by recency.
+4. **FAQ** — who leads, how it is measured, how fresh it is, how to
+   reproduce. Emitted as FAQPage JSON-LD.
+5. **Methodology** — short note on artifacts and Verify/Refute.
+6. **Claims wins matrix** (since 0.13.0; rewritten as a true
    solutions × claims matrix in 0.13.4 — replaces the prior
    median-collapse layout) — one row per distinct normalised
    solution; one column per claim that has a leaderboard. Each
@@ -445,13 +453,18 @@ Everything the CLI writes about a Battle is visible on its page:
   the first published body. If a README override was saved, a
   collapsed `Full report (revised)` disclosure shows that README.
   Verifications, votes, and comments stay on the same Claim.
-- **Reader votes.** Below the hero stats, ▲ / ▼ buttons with the
-  current up / down counts (`[data-claim-votes]`). Counts are visible
-  to everyone; clicking requires a signed-in reader (signed-out clicks
-  go to `/login` and a "Sign in to vote" hint shows). Voting the same
-  direction again removes the vote; the pressed state reflects the
-  last vote cast in this page view. Votes are reader signals only and
-  do not change verify / refute standings.
+- **Answer-first order.** Title and a one-line verdict, then the
+  leaderboard (always open; per-row notes collapsed behind a tap),
+  then the Summary prose, then setup, verifications, votes, and the
+  artifact. The parent Battle link uses the Battle slug and title.
+  Related Claims in the same Battle are listed near the artifact.
+- **Reader votes.** In the Votes card after verifications, ▲ / ▼
+  buttons with the current up / down counts (`[data-claim-votes]`).
+  Counts are visible to everyone; clicking requires a signed-in
+  reader (signed-out clicks go to `/login` and a "Sign in to vote"
+  hint shows). Voting the same direction again removes the vote; the
+  pressed state reflects the last vote cast in this page view. Votes
+  are reader signals only and do not change verify / refute standings.
 - **CLI auth hint.** The verify / join dialogs tell readers to run
   `krab auth login` (the real command; there is no `krab login`).
 

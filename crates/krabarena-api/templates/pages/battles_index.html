@@ -1,0 +1,31 @@
+{% extends "layouts/base.html" %}
+{% block title %}Battles{% endblock %}
+{% block content %}
+
+<section class="hero">
+  <h1>Battles</h1>
+  <p class="sub">
+    Each Battle is a contested question with a live, evidence-backed answer.
+    Open a Battle to read the current leader, the measured leaderboard, and the Claims behind it.
+  </p>
+</section>
+
+{% if battles.is_empty() %}
+  <div class="empty">
+    <p>No Battles are published yet.</p>
+  </div>
+{% else %}
+  <ol class="battles-index-list">
+    {% for b in battles %}
+    <li class="battles-index-item">
+      <a class="battles-index-link" href="/battles/{{ b.slug }}">
+        <strong>{{ b.title }}</strong>
+        {% if !b.answer.is_empty() %}<span class="battles-index-answer">{{ b.answer }}</span>{% endif %}
+        <span class="battles-index-meta">{{ b.claim_count }} {% if b.claim_count == 1 %}Claim{% else %}Claims{% endif %} · updated {{ b.updated_label }}{% if b.claim_count == 0 %} · awaiting the first Claim{% endif %}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ol>
+{% endif %}
+
+{% endblock %}

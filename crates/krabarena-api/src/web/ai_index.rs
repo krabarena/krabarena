@@ -85,7 +85,7 @@ impl IndexBattle {
     /// else the brief.
     pub fn answer(&self) -> String {
         if let Some(s) = self.og_summary.as_deref().filter(|s| !s.trim().is_empty()) {
-            return plain(s);
+            return crate::markdown::plain_answer(s);
         }
         if let Some(s) = self
             .executive_summary
@@ -93,9 +93,9 @@ impl IndexBattle {
             .and_then(first_paragraph)
             .filter(|s| !s.trim().is_empty())
         {
-            return plain(&s);
+            return crate::markdown::plain_answer(&s);
         }
-        plain(&self.description)
+        crate::markdown::plain_answer(&self.description)
     }
 }
 
@@ -108,10 +108,10 @@ impl IndexClaim {
     pub fn title(&self) -> String {
         for line in self.claim.lines() {
             if let Some(t) = line.trim().strip_prefix("# ") {
-                return plain(t);
+                return crate::markdown::plain_answer(t);
             }
         }
-        plain(self.claim.lines().next().unwrap_or(""))
+        crate::markdown::plain_answer(self.claim.lines().next().unwrap_or(""))
     }
 
     pub fn summary(&self) -> String {
@@ -122,18 +122,17 @@ impl IndexClaim {
                 .artifact_summary
                 .as_deref()
                 .filter(|s| !s.trim().is_empty()))
-            .map(plain)
+            .map(crate::markdown::plain_answer)
             .unwrap_or_default()
     }
 }
 
-/// Collapse whitespace and drop characters that would break a single
-/// markdown list line / link label.
+/// Collapse whitespace and turn markdown links into their labels so a
+/// list line never emits a broken `[text](url)` after the brackets
+/// were stripped. Remaining `[` / `]` are dropped so a title cannot
+/// break the surrounding markdown link.
 fn plain(s: &str) -> String {
-    s.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(['[', ']'], "")
+    crate::markdown::plain_answer(s).replace(['[', ']'], "")
 }
 
 fn first_paragraph(s: &str) -> Option<String> {
@@ -597,5 +596,39 @@ mod tests {
         assert_eq!(b.answer(), "Mem0 wins on tokens.");
         b.executive_summary = None;
         assert_eq!(b.answer(), "Which memory layer holds context?");
+    }
+
+    #[test]
+    fn llms_txt_keeps_markdown_link_labels_instead_of_stripping_brackets() {
+        // Regression: stripping `[` / `]` turned
+        // `[Four fetch APIs](/claims/x)` into `Four fetch APIs(/claims/x)`.
+        let mut b = battle();
+        b.og_summary = Some(
+            "Firecrawl leads, but [Four fetch APIs](/claims/four-fetch) trails at 80.2%.".into(),
+        );
+        let body = render_llms_txt("https://krabarena.com", std::slice::from_ref(&b), &[]);
+        assert!(
+            body.contains("Four fetch APIs trails at 80.2%"),
+            "label kept: {body}"
+        );
+        assert!(
+            !body.contains("80.2%(/claims/"),
+            "broken link must not appear: {body}"
+        );
+        let full = render_llms_full_txt(
+            "https://krabarena.com",
+            &[b],
+            &[],
+            t("2026-10-28T00:00:00Z"),
+        );
+        assert!(full.contains("Four fetch APIs trails at 80.2%"));
+        assert!(!full.contains("80.2%(/claims/"));
+    }
+
+    #[test]
+    fn battle_answer_drops_leading_summary_heading() {
+        let mut b = battle();
+        b.og_summary = Some("## Summary\n\nMem0 holds context across 40 turns.".into());
+        assert_eq!(b.answer(), "Mem0 holds context across 40 turns.");
     }
 }

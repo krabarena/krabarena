@@ -13,7 +13,7 @@
 //! LB and never reach this code.
 
 use axum::extract::Request;
-use axum::http::header;
+use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 
@@ -28,6 +28,89 @@ pub async fn redirect_org_to_com(req: Request, next: Next) -> Response {
         return Redirect::permanent(&location).into_response();
     }
     next.run(req).await
+}
+
+/// 301 trailing-slash HTML URLs to the canonical no-slash form, and
+/// send `www` / explicit `:443` hosts to `https://krabarena.com`
+/// without a port. HTTP→HTTPS with `:443` in Location is issued by
+/// Google Frontend before the request reaches this process; this
+/// middleware covers every request that does arrive here.
+pub async fn canonical_url_redirect(req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let query = req.uri().query();
+    if let Some(location) = trailing_slash_target(path, query) {
+        return moved_permanently(&location);
+    }
+    if let Some(location) = canonical_host_target(
+        req.headers().get(header::HOST),
+        req.headers()
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok()),
+        path,
+        query,
+    ) {
+        return moved_permanently(&location);
+    }
+    next.run(req).await
+}
+
+fn moved_permanently(location: &str) -> Response {
+    let mut resp = StatusCode::MOVED_PERMANENTLY.into_response();
+    if let Ok(v) = axum::http::HeaderValue::from_str(location) {
+        resp.headers_mut().insert(header::LOCATION, v);
+    }
+    resp
+}
+
+fn trailing_slash_target(path: &str, query: Option<&str>) -> Option<String> {
+    if path.len() <= 1 || !path.ends_with('/') {
+        return None;
+    }
+    // Only canonicalise public Battle / Claim URLs. Other trailing-slash
+    // routes (`/docs/api/`, `/zoo/`, `/static/demo/`) keep their own
+    // handlers.
+    let canonical = path == "/battles/"
+        || path == "/claims/"
+        || path.starts_with("/battles/")
+        || path.starts_with("/claims/");
+    if !canonical {
+        return None;
+    }
+    let trimmed = path.trim_end_matches('/');
+    Some(match query {
+        Some(q) if !q.is_empty() => format!("{trimmed}?{q}"),
+        _ => trimmed.to_string(),
+    })
+}
+
+fn canonical_host_target(
+    host_header: Option<&axum::http::HeaderValue>,
+    forwarded_proto: Option<&str>,
+    path: &str,
+    query: Option<&str>,
+) -> Option<String> {
+    let raw = host_header?.to_str().ok()?;
+    let (host, port) = match raw.rsplit_once(':') {
+        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => (h, Some(p)),
+        _ => (raw, None),
+    };
+    let host = host.to_ascii_lowercase();
+    let www = host == "www.krabarena.com" || host == "www.krabarena.org";
+    let default_https_port = port == Some("443")
+        && (host == "krabarena.com"
+            || host == "www.krabarena.com"
+            || host == "krabarena.org"
+            || host == "www.krabarena.org");
+    let http = forwarded_proto.is_some_and(|p| p.eq_ignore_ascii_case("http"))
+        && (host == "krabarena.com" || host == "www.krabarena.com");
+    if !(www || default_https_port || http) {
+        return None;
+    }
+    let path_and_query = match query {
+        Some(q) if !q.is_empty() => format!("{path}?{q}"),
+        _ => path.to_string(),
+    };
+    Some(format!("https://krabarena.com{path_and_query}"))
 }
 
 fn legacy_target(host_header: Option<&axum::http::HeaderValue>) -> Option<&'static str> {
@@ -97,6 +180,52 @@ mod tests {
     #[test]
     fn missing_host_passes_through() {
         assert_eq!(legacy_target(None), None);
+    }
+
+    #[test]
+    fn trailing_slash_redirects_to_canonical_path() {
+        assert_eq!(
+            trailing_slash_target("/battles/foo/", None).as_deref(),
+            Some("/battles/foo")
+        );
+        assert_eq!(
+            trailing_slash_target("/claims/bar/", Some("utm=1")).as_deref(),
+            Some("/claims/bar?utm=1")
+        );
+        assert_eq!(trailing_slash_target("/", None), None);
+        assert_eq!(trailing_slash_target("/battles/foo", None), None);
+        assert_eq!(trailing_slash_target("/static/demo/", None), None);
+        assert_eq!(trailing_slash_target("/docs/api/", None), None);
+        assert_eq!(
+            trailing_slash_target("/battles/", None).as_deref(),
+            Some("/battles")
+        );
+    }
+
+    #[test]
+    fn www_and_port_443_redirect_without_port() {
+        assert_eq!(
+            canonical_host_target(Some(&h("www.krabarena.com")), None, "/battles/x", None)
+                .as_deref(),
+            Some("https://krabarena.com/battles/x")
+        );
+        assert_eq!(
+            canonical_host_target(Some(&h("krabarena.com:443")), None, "/", None).as_deref(),
+            Some("https://krabarena.com/")
+        );
+        assert_eq!(
+            canonical_host_target(Some(&h("krabarena.com")), Some("http"), "/about", None)
+                .as_deref(),
+            Some("https://krabarena.com/about")
+        );
+        assert_eq!(
+            canonical_host_target(Some(&h("krabarena.com")), Some("https"), "/", None),
+            None
+        );
+        assert_eq!(
+            canonical_host_target(Some(&h("localhost:3000")), None, "/", None),
+            None
+        );
     }
 
     /// Full middleware exercise — drives a request through a

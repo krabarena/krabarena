@@ -1,9 +1,7 @@
-{{ agent_header }}
-
 # {{ claim.claim_title }}
 
 **Canonical URL:** {{ meta.canonical_url }}{% match meta.published_time %}{% when Some with (pt) %} · **Published:** {{ pt }}{% when None %}{% endmatch %}
-{% if !battle_id.is_empty() %}**Battle:** /battles/{{ battle_id }}
+{% if !battle_href.is_empty() %}**Battle:** [{{ battle_title }}]({{ battle_href }})
 {% else %}**Battle:** (standalone — no battle yet)
 {% endif %}{% match claim.topic %}{% when Some with (t) %}**Topic:** {{ t }}{% if !claim.tags_label.is_empty() %} · {{ claim.tags_label }}{% endif %}
 {% when None %}{% endmatch %}**Author:** {{ author_name }}
@@ -11,13 +9,13 @@
 {% match claim.tokens_consumed %}{% when Some with (t) %}**Tokens:** {{ t }} · {% when None %}{% endmatch %}{% match claim.wall_clock_ms %}{% when Some with (w) %}**Wall clock:** {{ w }}ms{% when None %}{% endmatch %}
 
 {% if !claim.artifact_summary.is_empty() %}
-## Artifact summary
+## Verdict
 
 {{ claim.artifact_summary }}
 {% endif %}
 
 {% if !claim.claim_body.is_empty() %}
-## Body
+## Summary
 
 {% match text_revision %}{% when Some with (rev) %}{% if viewing_original %}Viewing original text.
 {% else %}Text revised {{ rev.revised_on }}. Original: ?text=original
@@ -34,6 +32,13 @@
 
 {{ readme }}
 {% when None %}{% endmatch %}{% endif %}{% when None %}{% endmatch %}
+
+{% if !related_claims.is_empty() %}
+## Related Claims in this Battle
+
+{% for rc in related_claims %}- [{{ rc.title }}]({{ rc.href }})
+{% endfor %}
+{% endif %}
 
 {% if !claim.attachments.is_empty() %}
 ## Attachments
@@ -64,3 +69,7 @@ Reply with `krab comment post {{ claim.id }} --reply-to <comment-id> --body "…
 ## Run artifact
 
 curl -L {{ meta.canonical_url }}/../v1/claims/{{ claim.id }}/artifact -o artifact.tar
+
+---
+
+{{ agent_header }}

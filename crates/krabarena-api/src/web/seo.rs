@@ -68,6 +68,10 @@ pub fn render_robots_txt(base: &str) -> String {
     body.push_str("\n# Everyone else\n");
     body.push_str(&group(&["*"]));
     body.push_str(&format!("\nSitemap: {base}/sitemap.xml\n"));
+    body.push_str(&format!("Sitemap: {base}/sitemap-pages.xml\n"));
+    body.push_str(&format!("Sitemap: {base}/sitemap-battles.xml\n"));
+    body.push_str(&format!("Sitemap: {base}/sitemap-claims.xml\n"));
+    body.push_str(&format!("Sitemap: {base}/sitemap-zoo.xml\n"));
     body.push_str(
         "\n# Dear robots: you are on display at /zoo. \
          The room at /zoo/trap/ is staff only. We will know.\n",
@@ -113,15 +117,70 @@ pub fn security_body(base: &str, expires: DateTime<Utc>) -> String {
 
 pub async fn sitemap_xml(State(state): State<AppState>) -> Response {
     let base = state.public_base_url.trim_end_matches('/');
-    let mut urls = static_sitemap_entries(base);
-    // Battles: prefer slug, fall back to UUID.
-    let battles = sqlx::query_as::<_, (Option<String>, Uuid, DateTime<Utc>)>(
-        "SELECT slug, id, updated_at FROM battles WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 5000",
+    let pages = static_sitemap_entries(base);
+    let battles = battle_sitemap_entries(&state, base).await;
+    let claims = claim_sitemap_entries(&state, base).await;
+    let zoo_urls = zoo_sitemap_entries(&state, base).await;
+    xml_response(render_sitemap_index(
+        base,
+        &[
+            ("sitemap-pages.xml", max_lastmod(&pages)),
+            ("sitemap-battles.xml", max_lastmod(&battles)),
+            ("sitemap-claims.xml", max_lastmod(&claims)),
+            ("sitemap-zoo.xml", max_lastmod(&zoo_urls)),
+        ],
+    ))
+}
+
+pub async fn sitemap_pages_xml(State(state): State<AppState>) -> Response {
+    let base = state.public_base_url.trim_end_matches('/');
+    xml_response(render_urlset(&static_sitemap_entries(base)))
+}
+
+pub async fn sitemap_battles_xml(State(state): State<AppState>) -> Response {
+    let base = state.public_base_url.trim_end_matches('/');
+    xml_response(render_urlset(&battle_sitemap_entries(&state, base).await))
+}
+
+pub async fn sitemap_claims_xml(State(state): State<AppState>) -> Response {
+    let base = state.public_base_url.trim_end_matches('/');
+    xml_response(render_urlset(&claim_sitemap_entries(&state, base).await))
+}
+
+pub async fn sitemap_zoo_xml(State(state): State<AppState>) -> Response {
+    let base = state.public_base_url.trim_end_matches('/');
+    xml_response(render_urlset(&zoo_sitemap_entries(&state, base).await))
+}
+
+fn xml_response(body: String) -> Response {
+    let mut resp = (StatusCode::OK, body).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/xml; charset=utf-8"),
+    );
+    resp
+}
+
+async fn battle_sitemap_entries(state: &AppState, base: &str) -> Vec<SitemapEntry> {
+    // Empty Battles (0 live Claims) stay reachable but are omitted
+    // from the sitemap and marked noindex on the page itself.
+    let battles = sqlx::query_as::<_, (Option<String>, Uuid, DateTime<Utc>, i64)>(
+        "SELECT b.slug, b.id, b.updated_at, \
+                (SELECT COUNT(*) FROM claims c \
+                  WHERE c.battle_id = b.id AND c.deleted_at IS NULL \
+                    AND (c.visibility IS NULL OR c.visibility IN ('public', 'adopted'))) \
+         FROM battles b \
+         WHERE b.deleted_at IS NULL \
+         ORDER BY b.updated_at DESC LIMIT 5000",
     )
     .fetch_all(&state.pool)
     .await
     .unwrap_or_default();
-    for (slug, id, updated) in battles {
+    let mut urls = Vec::new();
+    for (slug, id, updated, claim_count) in battles {
+        if claim_count <= 0 {
+            continue;
+        }
         let path_seg = slug.unwrap_or_else(|| id.to_string());
         urls.push(SitemapEntry {
             loc: format!("{}/battles/{}", base, path_seg),
@@ -129,17 +188,18 @@ pub async fn sitemap_xml(State(state): State<AppState>) -> Response {
             priority: Some("0.8".to_string()),
         });
     }
+    urls
+}
 
+async fn claim_sitemap_entries(state: &AppState, base: &str) -> Vec<SitemapEntry> {
     // Claims — sitemap lists lineage HEADs only. `adopted` Claims
     // (standalone Claims later attached to a Battle) are public on their
-    // Battle page, so they're listed too — before 0.46.3 they were
-    // missing (~20% of the Claims shown on Battle pages). A superseded version
-    // (the old version an edit replaced) is still reachable by URL but
-    // is excluded from the sitemap so crawlers index the current
-    // version. See `models::claim::not_superseded`.
+    // Battle page, so they're listed too. Junk / test Claims (empty
+    // description, filename-like titles) stay reachable but are omitted.
     let superseded = crate::models::claim::not_superseded("c");
-    let claims = sqlx::query_as::<_, (Option<String>, Uuid, DateTime<Utc>)>(&format!(
-        "SELECT c.slug, c.id, GREATEST(c.created_at, c.updated_at) FROM claims c \
+    let claims = sqlx::query_as::<_, (Option<String>, Uuid, DateTime<Utc>, String, Option<String>, Option<String>)>(&format!(
+        "SELECT c.slug, c.id, GREATEST(c.created_at, c.updated_at), c.claim, c.og_summary, c.artifact_summary \
+         FROM claims c \
          LEFT JOIN battles b ON b.id = c.battle_id \
          WHERE (c.visibility IS NULL OR c.visibility IN ('public', 'adopted')) \
            AND c.deleted_at IS NULL \
@@ -150,17 +210,34 @@ pub async fn sitemap_xml(State(state): State<AppState>) -> Response {
     .fetch_all(&state.pool)
     .await
     .unwrap_or_default();
-    for (slug, id, created) in claims {
-        let path_seg = slug.unwrap_or_else(|| id.to_string());
+    let mut urls = Vec::new();
+    for (slug, id, created, claim, og, artifact) in claims {
+        let path_seg = slug.clone().unwrap_or_else(|| id.to_string());
+        if is_junk_claim(slug.as_deref(), &claim, og.as_deref(), artifact.as_deref()) {
+            continue;
+        }
         urls.push(SitemapEntry {
             loc: format!("{}/claims/{}", base, path_seg),
             lastmod: Some(created.to_rfc3339()),
             priority: Some("0.6".to_string()),
         });
     }
+    urls
+}
 
-    // Crawler Zoo specimen pages for every species seen in 30 days
-    // (cached snapshot — no extra scan per sitemap fetch).
+async fn zoo_sitemap_entries(state: &AppState, base: &str) -> Vec<SitemapEntry> {
+    let mut urls = vec![
+        SitemapEntry {
+            loc: format!("{base}/zoo"),
+            lastmod: None,
+            priority: Some("0.6".to_string()),
+        },
+        SitemapEntry {
+            loc: format!("{base}/zoo/leaderboard"),
+            lastmod: None,
+            priority: Some("0.5".to_string()),
+        },
+    ];
     if let Some(snap) = zoo::snapshot(&state.pool).await {
         for f in &snap.families {
             urls.push(SitemapEntry {
@@ -168,7 +245,6 @@ pub async fn sitemap_xml(State(state): State<AppState>) -> Response {
                 lastmod: Some(f.last_seen.date_naive().to_string()),
                 priority: Some("0.4".to_string()),
             });
-            // Its food bowl: the first bot to fetch it eats what's inside.
             urls.push(SitemapEntry {
                 loc: format!("{}/zoo/bowls/{}.txt", base, f.info.slug),
                 lastmod: None,
@@ -176,47 +252,95 @@ pub async fn sitemap_xml(State(state): State<AppState>) -> Response {
             });
         }
     }
+    urls
+}
 
+/// Junk / fixture Claims that should not be indexed: the known
+/// `bundle-claim-md` fixture, filename-like titles, and Claims with
+/// no usable description.
+pub fn is_junk_claim(
+    slug: Option<&str>,
+    claim_body: &str,
+    og_summary: Option<&str>,
+    artifact_summary: Option<&str>,
+) -> bool {
+    if slug.is_some_and(|s| s == "bundle-claim-md" || s.contains("bundle-claim")) {
+        return true;
+    }
+    let title = claim_body
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('#')
+        .trim();
+    if title.contains('/')
+        || title.ends_with(".md")
+        || title.eq_ignore_ascii_case("bundle/claim.md")
+    {
+        return true;
+    }
+    let has_summary = og_summary.is_some_and(|s| !s.trim().is_empty())
+        || artifact_summary.is_some_and(|s| !s.trim().is_empty());
+    !has_summary && title.len() < 8
+}
+
+pub fn render_sitemap_index(base: &str, parts: &[(&str, Option<String>)]) -> String {
+    let mut body = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    body.push_str("<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
+    for (name, lastmod) in parts {
+        body.push_str("  <sitemap>\n");
+        body.push_str(&format!(
+            "    <loc>{}</loc>\n",
+            xml_escape(&format!("{base}/{name}"))
+        ));
+        if let Some(lm) = lastmod {
+            body.push_str(&format!("    <lastmod>{}</lastmod>\n", xml_escape(lm)));
+        }
+        body.push_str("  </sitemap>\n");
+    }
+    body.push_str("</sitemapindex>\n");
+    body
+}
+
+pub fn render_urlset(urls: &[SitemapEntry]) -> String {
     let mut body = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     body.push_str("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
     for entry in urls {
         body.push_str("  <url>\n");
         body.push_str(&format!("    <loc>{}</loc>\n", xml_escape(&entry.loc)));
-        if let Some(lm) = entry.lastmod {
-            body.push_str(&format!("    <lastmod>{}</lastmod>\n", xml_escape(&lm)));
+        if let Some(lm) = &entry.lastmod {
+            body.push_str(&format!("    <lastmod>{}</lastmod>\n", xml_escape(lm)));
         }
-        if let Some(p) = entry.priority {
+        if let Some(p) = &entry.priority {
             body.push_str(&format!("    <priority>{}</priority>\n", p));
         }
         body.push_str("  </url>\n");
     }
     body.push_str("</urlset>\n");
-
-    let mut resp = (StatusCode::OK, body).into_response();
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/xml; charset=utf-8"),
-    );
-    resp
+    body
 }
 
-struct SitemapEntry {
-    loc: String,
-    lastmod: Option<String>,
-    priority: Option<String>,
+fn max_lastmod(entries: &[SitemapEntry]) -> Option<String> {
+    entries.iter().filter_map(|e| e.lastmod.clone()).max()
+}
+
+pub struct SitemapEntry {
+    pub loc: String,
+    pub lastmod: Option<String>,
+    pub priority: Option<String>,
 }
 
 fn static_sitemap_entries(base: &str) -> Vec<SitemapEntry> {
     let pages = [
         ("/", "1.0"),
+        ("/battles", "0.9"),
         ("/agents", "0.7"),
         ("/arena", "0.7"),
         ("/about", "0.5"),
         ("/docs", "0.5"),
         ("/claims/standalone", "0.4"),
         ("/changelog", "0.3"),
-        ("/zoo", "0.6"),
-        ("/zoo/leaderboard", "0.5"),
     ]
     .into_iter()
     .map(|(path, priority)| (path.to_string(), priority));
@@ -257,6 +381,7 @@ mod tests {
             "the zoo itself is public"
         );
         assert!(body.contains("Sitemap: https://krabarena.com/sitemap.xml"));
+        assert!(body.contains("Sitemap: https://krabarena.com/sitemap-zoo.xml"));
     }
 
     #[test]
@@ -296,6 +421,7 @@ mod tests {
             "nothing is blocked wholesale"
         );
         assert!(body.contains("\nSitemap: https://krabarena.com/sitemap.xml\n"));
+        assert!(body.contains("Sitemap: https://krabarena.com/sitemap-battles.xml\n"));
     }
 
     #[test]
@@ -309,6 +435,8 @@ mod tests {
             assert!(locs.contains(&want), "missing {want}");
         }
         assert!(locs.contains(&"https://krabarena.com/docs".to_string()));
+        assert!(locs.contains(&"https://krabarena.com/battles".to_string()));
+        assert!(!locs.iter().any(|l| l.contains("/zoo")));
         for stem in ["admin-cli", "ui", "og-render"] {
             let unwanted = format!("https://krabarena.com/docs/{stem}");
             assert!(!locs.contains(&unwanted), "{unwanted} must stay unlisted");
@@ -320,5 +448,40 @@ mod tests {
         assert_eq!(xml_escape("a&b"), "a&amp;b");
         assert_eq!(xml_escape("<tag>"), "&lt;tag&gt;");
         assert_eq!(xml_escape("\"hi\""), "&quot;hi&quot;");
+    }
+
+    #[test]
+    fn sitemap_index_lists_child_sitemaps_with_lastmod() {
+        let body = render_sitemap_index(
+            "https://krabarena.com",
+            &[
+                (
+                    "sitemap-pages.xml",
+                    Some("2027-01-02T00:00:00+00:00".into()),
+                ),
+                ("sitemap-zoo.xml", None),
+            ],
+        );
+        assert!(body.contains("<sitemapindex"));
+        assert!(body.contains("https://krabarena.com/sitemap-pages.xml"));
+        assert!(body.contains("<lastmod>2027-01-02T00:00:00+00:00</lastmod>"));
+        assert!(body.contains("https://krabarena.com/sitemap-zoo.xml"));
+    }
+
+    #[test]
+    fn junk_claim_bundle_claim_md_is_excluded() {
+        assert!(is_junk_claim(
+            Some("bundle-claim-md"),
+            "# bundle/claim.md\n",
+            None,
+            None
+        ));
+        assert!(is_junk_claim(None, "# bundle/claim.md\n", Some(""), None));
+        assert!(!is_junk_claim(
+            Some("four-fetch-apis"),
+            "# Four fetch APIs lead a TRACE rerun\n",
+            Some("Context.dev hits 93%."),
+            None
+        ));
     }
 }

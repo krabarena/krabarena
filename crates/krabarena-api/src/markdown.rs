@@ -473,6 +473,10 @@ fn is_inside_markdown_link(input: &str, i: usize) -> bool {
 
 /// Strip markdown syntax, returning plain text.
 pub fn strip(input: &str) -> String {
+    strip_markup(&links_to_text(input))
+}
+
+fn strip_markup(input: &str) -> String {
     input
         .replace("**", "")
         .replace("__", "")
@@ -482,6 +486,74 @@ pub fn strip(input: &str) -> String {
         .replace("### ", "")
         .replace("- ", "")
         .replace("* ", "")
+}
+
+/// Turn `[label](url)` and `![alt](url)` into the visible label/alt.
+/// Bare URLs and unmatched brackets are left alone.
+pub fn links_to_text(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        if bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            i += 1;
+        }
+        if bytes[i] == b'['
+            && let Some((label, next)) = parse_md_link(input, i)
+        {
+            out.push_str(&label);
+            i = next;
+            continue;
+        }
+        i = start;
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn parse_md_link(input: &str, open: usize) -> Option<(String, usize)> {
+    let rest = &input[open + 1..];
+    let close = rest.find(']')?;
+    let label = &rest[..close];
+    let after = &rest[close + 1..];
+    if !after.starts_with('(') {
+        return None;
+    }
+    let end = after.find(')')?;
+    Some((label.to_string(), open + 1 + close + 1 + end + 1))
+}
+
+/// Plain-text answer suitable for a meta description, llms.txt line,
+/// or visible summary. Drops a leading `## Summary` heading, converts
+/// markdown links to their labels, strips remaining markup, and
+/// collapses whitespace.
+pub fn plain_answer(input: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    for raw in input.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            if !lines.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        lines.push(line);
+    }
+    let joined = if lines.is_empty() {
+        input.trim().to_string()
+    } else {
+        lines.join(" ")
+    };
+    strip(&joined)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Build a single-line preview of a markdown body suitable for a card
@@ -529,8 +601,13 @@ pub fn excerpt(input: &str, max: usize) -> String {
         if body.is_empty() {
             continue;
         }
-        // Strip inline emphasis + inline-code markers.
-        let cleaned = body.replace("**", "").replace("__", "").replace('`', "");
+        // Strip inline emphasis + inline-code markers, and turn
+        // `[label](url)` into the visible label so snippets never
+        // quote raw markdown link syntax.
+        let cleaned = links_to_text(body)
+            .replace("**", "")
+            .replace("__", "")
+            .replace('`', "");
         prose.push(cleaned);
     }
     let joined = prose.join(" ");
@@ -649,6 +726,38 @@ mod tests {
     fn excerpt_strips_emphasis_and_inline_code() {
         let out = excerpt("This is **bold** and `code` and __also_bold__.", 220);
         assert_eq!(out, "This is bold and code and also_bold.");
+    }
+
+    #[test]
+    fn excerpt_turns_markdown_links_into_labels() {
+        let out = excerpt(
+            "Firecrawl leads, but [Four fetch APIs](/claims/four-fetch) trails at 80.2%.",
+            220,
+        );
+        assert_eq!(out, "Firecrawl leads, but Four fetch APIs trails at 80.2%.");
+        assert!(!out.contains('['));
+        assert!(!out.contains("/claims/"));
+    }
+
+    #[test]
+    fn plain_answer_drops_summary_heading_and_links() {
+        let out = plain_answer(
+            "## Summary\n\nFirecrawl leads with 22 wins, but [Four fetch APIs](/claims/x) trails.",
+        );
+        assert_eq!(
+            out,
+            "Firecrawl leads with 22 wins, but Four fetch APIs trails."
+        );
+        assert!(!out.contains("Summary"));
+    }
+
+    #[test]
+    fn links_to_text_keeps_unmatched_brackets() {
+        assert_eq!(links_to_text("score [n=12] holds"), "score [n=12] holds");
+        assert_eq!(
+            links_to_text("see [the claim](/claims/x) now"),
+            "see the claim now"
+        );
     }
 
     #[test]

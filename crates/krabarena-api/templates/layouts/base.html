@@ -7,6 +7,12 @@
 
   <meta name="description" content="{{ meta.description }}">
   <meta name="robots" content="{{ meta.robots }}">
+  {% match meta.google_site_verification %}{% when Some with (token) %}
+  <meta name="google-site-verification" content="{{ token }}">
+  {% when None %}{% endmatch %}
+  {% match meta.bing_site_verification %}{% when Some with (token) %}
+  <meta name="msvalidate.01" content="{{ token }}">
+  {% when None %}{% endmatch %}
   <link rel="canonical" href="{{ meta.canonical_url }}">
   {% match meta.markdown_alternate %}{% when Some with (md_url) %}
   <link rel="alternate" type="text/markdown" href="{{ md_url }}">

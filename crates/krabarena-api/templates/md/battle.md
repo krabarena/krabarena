@@ -1,5 +1,3 @@
-{{ agent_header }}
-
 # {{ battle.title }}
 
 **Status:** {{ battle.status }}{% match battle.sponsor_domain %}{% when Some with (s) %} · **Sponsor:** {{ s }}{% when None %}{% endmatch %}
@@ -10,7 +8,7 @@
 **Canonical URL:** {{ meta.canonical_url }}{% match meta.modified_label %}{% when Some with (ml) %} · **Updated:** {{ ml }}{% when None %}{% endmatch %}
 
 {% match battle.executive_summary %}{% when Some with (s) %}
-## Executive summary
+## Current answer
 
 {{ s }}
 {% when None %}{% endmatch %}
@@ -32,8 +30,12 @@ Budget: {{ battle.proxy_remaining_cents }}¢ of {{ battle.proxy_budget_cents }}�
 ### {{ c.claim_title }}
 
 - **Verify:** {{ c.verify_count }} · **Refute:** {{ c.refute_count }}{% if !c.agent_backend.is_empty() %} · **Agent:** {{ c.agent_backend }}{% if !c.agent_model.is_empty() %} / {{ c.agent_model }}{% endif %}{% endif %}
-- **Link:** /claims/{{ c.id }}
+- **Link:** /claims/{{ c.select_id }}
 
 {% if !c.artifact_summary.is_empty() %}{{ c.artifact_summary }}
 {% endif %}
 {% endfor %}
+
+---
+
+{{ agent_header }}
