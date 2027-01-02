@@ -87,38 +87,49 @@ jobs:
             MIGRATE_VARS=",SQLX_AUTO_MIGRATE=true"
           fi
           SECRETS="DATABASE_URL=database-url:latest,JWT_SECRET=jwt-secret:latest,MAILGUN_API_KEY=mailgun-api-key:latest,MAILGUN_DOMAIN=mailgun-domain:latest,GEMINI_API_KEY=gemini-api-key:latest,CRON_SHARED_SECRET=cron-shared-secret:latest,GITHUB_CLIENT_ID=github-client-id:latest,GITHUB_CLIENT_SECRET=github-client-secret:latest,GOOGLE_CLIENT_ID=google-client-id:latest,GOOGLE_CLIENT_SECRET=google-client-secret:latest,RECAPTCHA_ENTERPRISE_API_KEY=recaptcha-enterprise-api-key:latest,REDIS_URL=redis-url:latest,DISCORD_MONITOR_BOT_TOKEN=discord-monitor-bot-token:latest,DISCORD_MONITOR_CHANNEL_ID=discord-monitor-channel-id:latest"
-          if gcloud secrets describe keenable-api-key --project "${{ vars.GCP_PROJECT_ID }}" >/dev/null 2>&1; then
+          # Probe optional secrets without treating PERMISSION_DENIED as
+          # "absent". `gcloud secrets describe` prints metadata only —
+          # never the secret payload.
+          optional_secret_present() {
+            local secret="$1"
+            local project="$2"
+            local absent_msg="$3"
+            local err first
+            if err=$(gcloud secrets describe "$secret" --project "$project" 2>&1 >/dev/null); then
+              return 0
+            fi
+            first=$(printf '%s\n' "$err" | sed -n '1p')
+            case "$err" in
+              *NOT_FOUND*)
+                echo "$absent_msg"
+                return 1
+                ;;
+            esac
+            echo "::warning::cannot check secret ${secret}: ${first:-unknown error}; grant roles/secretmanager.viewer to the deployer"
+            return 1
+          }
+          if optional_secret_present keenable-api-key "${{ vars.GCP_PROJECT_ID }}" "Secret keenable-api-key is absent; claim external-signal enrichment stays unset"; then
             SECRETS="${SECRETS},KEENABLE_API_KEY=keenable-api-key:latest"
             echo "Mounting KEENABLE_API_KEY from Secret Manager secret keenable-api-key"
-          else
-            echo "Secret keenable-api-key is absent; claim external-signal enrichment stays unset"
           fi
-          if gcloud secrets describe github-token --project "${{ vars.GCP_PROJECT_ID }}" >/dev/null 2>&1; then
+          if optional_secret_present github-token "${{ vars.GCP_PROJECT_ID }}" "Secret github-token is absent; GitHub star lookups stay unauthenticated"; then
             SECRETS="${SECRETS},GITHUB_TOKEN=github-token:latest"
             echo "Mounting GITHUB_TOKEN from Secret Manager secret github-token"
-          else
-            echo "Secret github-token is absent; GitHub star lookups stay unauthenticated"
           fi
-          if gcloud secrets describe semantic-scholar-api-key --project "${{ vars.GCP_PROJECT_ID }}" >/dev/null 2>&1; then
+          if optional_secret_present semantic-scholar-api-key "${{ vars.GCP_PROJECT_ID }}" "Secret semantic-scholar-api-key is absent; Semantic Scholar lookups stay unauthenticated"; then
             SECRETS="${SECRETS},SEMANTIC_SCHOLAR_API_KEY=semantic-scholar-api-key:latest"
             echo "Mounting SEMANTIC_SCHOLAR_API_KEY from Secret Manager secret semantic-scholar-api-key"
-          else
-            echo "Secret semantic-scholar-api-key is absent; Semantic Scholar lookups stay unauthenticated"
           fi
           SHADOW_VARS=""
-          if gcloud secrets describe openrouter-api-key --project "${{ vars.GCP_PROJECT_ID }}" >/dev/null 2>&1; then
+          if optional_secret_present openrouter-api-key "${{ vars.GCP_PROJECT_ID }}" "Secret openrouter-api-key is absent; Battle/Claim summaries stay on Gemini"; then
             SECRETS="${SECRETS},OPENROUTER_API_KEY=openrouter-api-key:latest"
             echo "Mounting OPENROUTER_API_KEY from Secret Manager secret openrouter-api-key"
             SHADOW_VARS=",REVIEW_LLM_SHADOW=1"
             echo "REVIEW_LLM_SHADOW=1 (OpenRouter secret is mounted; live reviewer stays Gemini)"
-          else
-            echo "Secret openrouter-api-key is absent; Battle/Claim summaries stay on Gemini"
           fi
-          if gcloud secrets describe review-harness-token --project "${{ vars.GCP_PROJECT_ID }}" >/dev/null 2>&1; then
+          if optional_secret_present review-harness-token "${{ vars.GCP_PROJECT_ID }}" "Secret review-harness-token is absent; external harness stays unused"; then
             SECRETS="${SECRETS},REVIEW_HARNESS_TOKEN=review-harness-token:latest"
             echo "Mounting REVIEW_HARNESS_TOKEN from Secret Manager secret review-harness-token"
-          else
-            echo "Secret review-harness-token is absent; external harness stays unused"
           fi
           gcloud run deploy ${{ env.SERVICE }} \
             --image "${IMAGE}" \
