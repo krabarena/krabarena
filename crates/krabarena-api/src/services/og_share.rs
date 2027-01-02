@@ -11,7 +11,8 @@ use tiny_skia::{Color, Paint, PathBuilder, Pixmap, Transform};
 
 use crate::services::og_image::{OG_HEIGHT, OG_WIDTH, blit_rgba, decode_logo_to_rgba};
 use crate::services::share_kit::{
-    ShareSnapshot, chart_axis, honest_verdict, human_metric_label, method_note,
+    ShareSnapshot, axis_ticks, card_rank_label, chart_axis, honest_verdict, human_metric_label,
+    method_note,
 };
 
 const FONT_INTER_BLACK: &[u8] = include_bytes!("../../static/fonts/Inter-Black.ttf");
@@ -112,26 +113,18 @@ pub fn render_share_png_with_logos(
         );
         y += 22.0;
     }
-    let method = method_note(&snapshot.metric_name);
-    if !method.is_empty() {
-        let note = truncate_to_width(font_regular(), 13.0, &method, 1100.0);
-        draw_text(
-            &mut pixmap,
-            font_regular(),
-            13.0,
-            48.0,
-            y + 6.0,
-            MUTED,
-            &note,
-        );
-        y += 18.0;
-    }
-
     let (axis_min, axis_max) = chart_axis(snapshot);
-    let chart_top = (y + 18.0).max(200.0);
-    let row_h = 58.0;
+    let shown = snapshot.rows.len().min(5);
+    let axis_band = 28.0;
+    let chart_floor = 560.0;
+    let chart_top_min = (y + 16.0).max(188.0);
+    let row_h = if shown <= 2 { 84.0 } else { 58.0 };
+    let block_h = shown as f32 * row_h;
+    let free = (chart_floor - axis_band - chart_top_min - block_h).max(0.0);
+    let chart_top = chart_top_min + free / 2.0;
     let bar_x = 390.0;
     let bar_w = 520.0;
+    let ticks = axis_ticks(axis_min, axis_max);
     for (i, row) in snapshot.rows.iter().take(5).enumerate() {
         let row_y = chart_top + i as f32 * row_h;
         let rank_color = if row.rank == 1 || row.tied {
@@ -139,19 +132,19 @@ pub fn render_share_png_with_logos(
         } else {
             MUTED
         };
-        let rank_label = format!("{}", row.rank);
+        let rank_label = card_rank_label(row);
         draw_text(
             &mut pixmap,
             font_bold(),
             18.0,
-            48.0,
-            row_y + 28.0,
+            42.0,
+            row_y + row_h * 0.55,
             rank_color,
             &rank_label,
         );
 
         let logo_x = 78.0;
-        let logo_y = row_y + 10.0;
+        let logo_y = row_y + (row_h - 28.0) / 2.0;
         let drew_logo = logos
             .get(i)
             .and_then(|b| b.as_deref())
@@ -192,23 +185,12 @@ pub fn render_share_png_with_logos(
             font_medium(),
             20.0,
             116.0,
-            row_y + 28.0,
+            row_y + row_h * 0.55,
             INK,
             &name,
         );
-        if row.tied {
-            draw_text(
-                &mut pixmap,
-                font_regular(),
-                12.0,
-                116.0,
-                row_y + 44.0,
-                GOLD,
-                "n.s.",
-            );
-        }
 
-        let bar_y = row_y + 16.0;
+        let bar_y = row_y + (row_h - 20.0) / 2.0;
         fill_round_rect(&mut pixmap, bar_x, bar_y, bar_w, 20.0, BAR_TRACK);
         if let Some(value) = row.metric_value {
             let pct = axis_frac(value, axis_min, axis_max);
@@ -225,10 +207,23 @@ pub fn render_share_png_with_logos(
             font_bold(),
             18.0,
             930.0,
-            row_y + 28.0,
+            row_y + row_h * 0.55,
             INK,
             &row.metric_label,
         );
+    }
+    if shown > 0 {
+        for tick in ticks.iter().skip(1).take(ticks.len().saturating_sub(2)) {
+            let x = bar_x + bar_w * axis_frac(*tick, axis_min, axis_max);
+            fill_round_rect(
+                &mut pixmap,
+                x,
+                chart_top,
+                1.0,
+                block_h.max(8.0),
+                [0x1c, 0x3a, 0x4e],
+            );
+        }
     }
 
     if snapshot.rows.is_empty() {
@@ -247,25 +242,25 @@ pub fn render_share_png_with_logos(
         } else {
             ""
         };
-        let axis = format!(
-            "{}{}                    {}{}",
-            format_axis(axis_min),
-            unit,
-            format_axis(axis_max),
-            unit
-        );
-        draw_text(
-            &mut pixmap,
-            font_regular(),
-            13.0,
-            bar_x,
-            chart_top + 5.0 * row_h + 16.0,
-            MUTED,
-            &axis,
-        );
+        let axis_y = chart_top + block_h + 18.0;
+        fill_round_rect(&mut pixmap, bar_x, axis_y - 12.0, bar_w, 1.0, BAR_TRACK);
+        for tick in &ticks {
+            let label = format!("{}{}", format_axis(*tick), unit);
+            let x = bar_x + bar_w * axis_frac(*tick, axis_min, axis_max);
+            let w = text_width(font_regular(), 13.0, &label);
+            let tx = if (*tick - axis_min).abs() < 1e-9 {
+                x
+            } else if (*tick - axis_max).abs() < 1e-9 {
+                x - w
+            } else {
+                x - w / 2.0
+            };
+            fill_round_rect(&mut pixmap, x, axis_y - 16.0, 1.0, 6.0, MUTED);
+            draw_text(&mut pixmap, font_regular(), 13.0, tx, axis_y, MUTED, &label);
+        }
     }
 
-    let footer_left = if snapshot.sample_label.is_empty() {
+    let mut footer_left = if snapshot.sample_label.is_empty() {
         snapshot.updated_at.format("%Y-%m-%d").to_string()
     } else {
         format!(
@@ -274,10 +269,15 @@ pub fn render_share_png_with_logos(
             snapshot.updated_at.format("%Y-%m-%d")
         )
     };
+    let method = method_note(&snapshot.metric_name);
+    if !method.is_empty() {
+        footer_left = format!("{footer_left}  ·  {method}");
+    }
+    let footer_left = truncate_to_width(font_regular(), 15.0, &footer_left, 920.0);
     draw_text(
         &mut pixmap,
         font_regular(),
-        18.0,
+        15.0,
         48.0,
         598.0,
         MUTED,
@@ -304,8 +304,10 @@ fn axis_frac(value: f64, min: f64, max: f64) -> f32 {
 }
 
 fn format_axis(v: f64) -> String {
-    if v.abs() >= 10.0 {
-        format!("{v:.0}")
+    if (v - v.round()).abs() < 0.05 {
+        format!("{:.0}", v.round())
+    } else if v.abs() >= 10.0 {
+        format!("{v:.1}")
     } else {
         format!("{v:.2}")
     }

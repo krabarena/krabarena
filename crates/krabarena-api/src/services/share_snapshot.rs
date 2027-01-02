@@ -222,7 +222,7 @@ pub async fn compare_snapshot(
         if crate::services::share_kit::sample_n(&claim_snap.sample_label).is_some() {
             snapshot.sample_label = claim_snap.sample_label.clone();
         }
-        if snapshot.metric_name.is_empty() {
+        if !claim_snap.metric_name.is_empty() {
             snapshot.metric_name = claim_snap.metric_name.clone();
         }
         for row in &mut snapshot.rows {
@@ -272,9 +272,14 @@ pub fn compare_share_snapshot(
     let mut snapshot = ShareSnapshot {
         kind: ShareKind::Compare,
         title: page.h1.clone(),
-        question: format!(
-            "{} vs {}: which scores higher?",
-            page.left_name, page.right_name
+        question: crate::services::share_kit::compare_question(
+            &page.left_name,
+            &page.right_name,
+            page.claim_rows
+                .first()
+                .map(|r| r.battle_title.as_str())
+                .unwrap_or(page.h1.as_str()),
+            &page.latest_metric,
         ),
         verdict: page.verdict.clone(),
         canonical_url: format!(
@@ -283,7 +288,7 @@ pub fn compare_share_snapshot(
             page.pair_slug
         ),
         sample_label: page.sample_label.clone(),
-        metric_name: crate::services::intent_pages::plain_metric_label(&page.latest_metric),
+        metric_name: page.latest_metric.clone(),
         higher_is_better: page.higher_is_better,
         updated_at: page.updated_at,
         rows,

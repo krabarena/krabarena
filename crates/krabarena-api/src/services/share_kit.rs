@@ -564,6 +564,59 @@ pub fn badge_rank_label(row: &ShareRow) -> String {
     }
 }
 
+/// Rank mark on a share card. Tied leaders share `1=`.
+pub fn card_rank_label(row: &ShareRow) -> String {
+    if row.tied {
+        "1=".into()
+    } else {
+        format!("{}", row.rank)
+    }
+}
+
+/// Compare-card headline in the same plain wording as the Battle question.
+pub fn compare_question(left: &str, right: &str, battle_title: &str, metric_name: &str) -> String {
+    let battle = plain_question(ShareKind::Battle, battle_title, metric_name);
+    let rest = battle
+        .trim()
+        .trim_end_matches('?')
+        .trim_start_matches("Which ")
+        .trim_start_matches("which ");
+    let rest = rest
+        .replace("opens the most pages", "opens more pages")
+        .replace("is best", "works better");
+    if rest.is_empty() {
+        format!("{left} vs {right}: which scores higher?")
+    } else {
+        format!("{left} vs {right}: which {rest}?")
+    }
+}
+
+/// Tick values for a labeled axis: min, max, and up to two interior marks.
+pub fn axis_ticks(min: f64, max: f64) -> Vec<f64> {
+    if !(min.is_finite() && max.is_finite()) || max <= min {
+        return vec![0.0, 1.0];
+    }
+    let span = max - min;
+    let raw = span / 3.0;
+    let mag = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|m| m * mag)
+        .find(|s| *s >= raw * 0.8)
+        .unwrap_or(mag * 10.0);
+    let mut ticks = vec![min];
+    let mut v = (min / step).ceil() * step;
+    if (v - min).abs() < step * 0.15 {
+        v += step;
+    }
+    while v < max - step * 0.15 && ticks.len() < 3 {
+        ticks.push(v);
+        v += step;
+    }
+    ticks.push(max);
+    ticks
+}
+
 /// Horizontal bar width in 0..=100 for a top-5 chart.
 pub fn bar_percent(value: Option<f64>, values: &[Option<f64>], higher_is_better: bool) -> u32 {
     let nums: Vec<f64> = values
@@ -767,5 +820,31 @@ mod tests {
         let (lo, hi) = chart_axis(&snap);
         assert!(lo > 70.0, "axis started too low: {lo}");
         assert!(hi <= 100.0 && hi > 95.0);
+        let ticks = axis_ticks(lo, hi);
+        assert_eq!(ticks.first().copied(), Some(lo));
+        assert_eq!(ticks.last().copied(), Some(hi));
+        assert!(ticks.len() >= 2 && ticks.len() <= 4);
+    }
+
+    #[test]
+    fn compare_question_uses_the_battle_wording() {
+        assert_eq!(
+            compare_question(
+                "Context.dev",
+                "Keenable",
+                "What is the best Web Fetch API for AI Agents?",
+                "Page access rate (TRACE v6 access rubric, blind LLM judge)"
+            ),
+            "Context.dev vs Keenable: which Web Fetch API for AI Agents opens more pages?"
+        );
+    }
+
+    #[test]
+    fn tied_card_rank_uses_one_equals() {
+        let mut row = ShareRow::new(2, "Keenable", "92%", Some(92.0));
+        row.tied = true;
+        assert_eq!(card_rank_label(&row), "1=");
+        row.tied = false;
+        assert_eq!(card_rank_label(&row), "2");
     }
 }
