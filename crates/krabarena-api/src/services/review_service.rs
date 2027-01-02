@@ -409,8 +409,7 @@ pub async fn run_review(
 
         let review_cfg = crate::services::llm_backend::ReviewLlmConfig::from_env();
         let artifact_files: Vec<String> = files.list_files().into_iter().map(|f| f.path).collect();
-        let mut provenance = crate::services::llm_backend::ReviewProvenance::default();
-        match crate::services::llm_backend::run_live_review_recorded(
+        match crate::services::llm_backend::run_live_review(
             &review_cfg,
             gemini,
             agentic_inputs,
@@ -421,7 +420,6 @@ pub async fn run_review(
             inputs.artifact_url,
             Some(inputs.artifact_bytes),
             &artifact_files,
-            &mut provenance,
         )
         .await
         {
@@ -434,7 +432,6 @@ pub async fn run_review(
                 tracing::warn!("GEMINI_API_KEY not set — issuing synthetic pass review (dev mode)");
                 outcome = synthetic_pass_outcome(inputs.artifact_filename);
                 model_name = "none".into();
-                provenance.backend = "none";
             }
             Err(e) => {
                 // Gemini transport hiccups, parse errors, and "exhausted
@@ -457,15 +454,6 @@ pub async fn run_review(
             review_id: Uuid::nil(),
             live_verdict: String::new(),
             live_model: model_name.clone(),
-            live_backend: provenance.backend,
-            live_fallback_reason: provenance.fallback_reason,
-            gemini: if review_cfg.shadow
-                && review_cfg.shadow_backend == crate::services::llm_backend::ShadowBackend::Gemini
-            {
-                Some(gemini.clone())
-            } else {
-                None
-            },
             claim_id: inputs.claim_id,
             battle_id: inputs.battle_id,
             artifact_url: inputs.artifact_url.map(str::to_string),
@@ -659,9 +647,6 @@ pub async fn run_review(
             snap.live_verdict = verdict.as_str().to_string();
             snap.live_model = model_name;
             crate::services::review_shadow::spawn_shadow(pool.clone(), cfg, snap);
-        } else if cfg.provider == crate::services::llm_backend::ReviewProvider::ExternalHarness {
-            snap.review_id = response.id;
-            crate::services::review_shadow::spawn_live_audit(pool.clone(), snap);
         }
     }
 

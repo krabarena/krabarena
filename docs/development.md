@@ -92,22 +92,12 @@ Open <http://127.0.0.1:3000>. `curl localhost:3000/health` should report
   review returns, stores the result in `review_shadow_runs`, and never
   changes the published verdict. `REVIEW_LLM_SHADOW_BACKEND` is
   `openrouter` (default: the OpenRouter tool loop on
-  `REVIEW_LLM_SHADOW_MODEL`), `gemini` (the current Gemini reviewer), or `external_harness` (POST to
+  `REVIEW_LLM_SHADOW_MODEL`) or `external_harness` (POST to
   `REVIEW_HARNESS_URL` with `REVIEW_HARNESS_TOKEN`, ~150 s timeout).
   Harness requests include `claim_id` when the Claim already exists,
   plus `artifact_url`, the file list, and `bundle_b64` so the harness
   can inspect the bundle before publish. Admins list live vs shadow
   verdicts at `GET /v1/admin/review-shadow?backend=external_harness`.
-  Production and test deployments enable the harness as the live
-  reviewer when the `review-harness-token` secret exists
-  (`REVIEW_LLM_PROVIDER=external_harness`), and run Gemini in shadow
-  (`REVIEW_LLM_SHADOW=1`, `REVIEW_LLM_SHADOW_BACKEND=gemini`).
-  If the harness errors, exceeds 150 seconds, returns an invalid review,
-  or cannot receive the artifact, Gemini reviews that Claim and the
-  server logs `review.harness_fallback` with the reason.
-  `review_shadow_runs.live_backend` records which backend published
-  the verdict. Inline harness bundles are limited to 20 MiB.
-  Without that secret, Gemini remains live. Live summaries are unchanged.
 
 ### 4. Point the CLI at your local server
 

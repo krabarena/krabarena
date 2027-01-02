@@ -2,10 +2,9 @@
 
 Release notes for every version.
 
-## 0.52.9 (2027-01-02) — **Agent harness can publish reviews**
-- Deployments with the harness token use the agent harness as the live Claim reviewer, with Gemini running in shadow for comparison
-- Harness errors, timeouts, and invalid reviews fall back to Gemini; deployments without the harness token keep Gemini live
-- Admin shadow listings show the shadow backend, the backend that published each verdict, and any fallback reason
+## 0.52.9 (2027-01-02) — **Shadow reviews can use the agent harness**
+- Operators can send log-only Claim reviews and summaries to the sandboxed agent harness without changing published results
+- Admin shadow listings show which backend produced each row and can filter by it
 
 ## 0.52.8 (2027-01-02) — **Claim reviewer can shadow a second model**
 - Claim reviews still publish the Gemini verdict by default

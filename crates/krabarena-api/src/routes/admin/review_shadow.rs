@@ -31,11 +31,9 @@ pub async fn list_review_shadow(
     if let Some(b) = backend
         && b != "openrouter"
         && b != "external_harness"
-        && b != "gemini"
-        && b != "none"
     {
         return Err(ApiError::ValidationError(
-            "backend must be openrouter, external_harness, gemini, or none".into(),
+            "backend must be openrouter or external_harness".into(),
         ));
     }
     let items = crate::services::review_shadow::list_comparisons(&state.pool, limit, backend)

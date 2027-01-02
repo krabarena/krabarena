@@ -11,8 +11,3 @@ ALTER TABLE review_shadow_runs
 
 CREATE INDEX IF NOT EXISTS idx_review_shadow_runs_backend_created
     ON review_shadow_runs (backend, created_at DESC);
-
--- Backend that produced the published verdict, and why the harness fell back.
-ALTER TABLE review_shadow_runs
-    ADD COLUMN IF NOT EXISTS live_backend TEXT,
-    ADD COLUMN IF NOT EXISTS live_fallback_reason TEXT;
