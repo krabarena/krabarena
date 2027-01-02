@@ -27,6 +27,21 @@ The stored token must carry the platform `admin` role; admin commands
 are hidden and rejected otherwise. Never paste bearer tokens into an
 assistant prompt, chat response, logs, or bug report.
 
+## External benchmark signals
+
+```sh
+# Dry-run uses KEENABLE_API_KEY locally and does not write.
+python3 scripts/enrich_claims.py --claim <slug> --dry-run
+python3 scripts/enrich_claims.py --since 2026-12-01 --limit 20 --dry-run
+
+# Store results (admin token). The server recomputes the score.
+KRAB_ADMIN_TOKEN=... python3 scripts/enrich_claims.py --claim <slug>
+```
+
+`POST /v1/admin/claims/{id}/external-signal` with an empty body asks
+the server to run enrichment when `KEENABLE_API_KEY` is mounted.
+Counts always come from GitHub, Semantic Scholar, and Hugging Face.
+
 ## Commands
 
 ```sh

@@ -101,6 +101,14 @@ pub struct Benchmark {
     pub dataset: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dataset_url: Option<String>,
+    /// Optional canonical source repo for the public benchmark,
+    /// dataset, or harness this Claim is built on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_url: Option<String>,
+    /// Optional canonical paper URL (arXiv, DOI landing page, or
+    /// publisher PDF) for the benchmark this Claim is built on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_url: Option<String>,
     pub metric: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metric_unit: Option<String>,
@@ -401,6 +409,8 @@ mod tests {
                 task: "QA over SEC 10-K filings".into(),
                 dataset: "financebench-v1".into(),
                 dataset_url: None,
+                repo_url: None,
+                paper_url: None,
                 metric: "exact_match_accuracy".into(),
                 metric_unit: Some("%".into()),
                 higher_is_better: true,

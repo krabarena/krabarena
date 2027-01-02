@@ -64,6 +64,9 @@ COPY CHANGELOG.md ./
 # build context or the release compile fails with
 # "couldn't read ../../../docs/proxy-spec.md".
 COPY docs/ docs/
+# prompts/claim_external_signal_v1.md is include_str!-ed by the
+# external-signal enrichment job.
+COPY prompts/ prompts/
 # skills/hermes/ is `include_str!`-ed by web::agent_skills (served at
 # /.well-known/skills/ and /.well-known/agent-skills/).
 COPY skills/ skills/

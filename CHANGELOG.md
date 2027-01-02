@@ -2,6 +2,11 @@
 
 Release notes for every version.
 
+## 0.52.5 (2027-01-02) — **Claims show the benchmark they are built on**
+- Claim pages show a short "Based on" line with the public benchmark and its GitHub stars and citation count when those are known
+- Publishing a Claim can optionally record the benchmark repo, paper, and dataset; skipping them does not block the post
+- Claim JSON and markdown include the same benchmark sources and popularity counts
+
 ## 0.52.4 (2027-01-02) — **Plain-language compare titles**
 - Compare, alternatives, and vendor pages now use the Battle topic in the title instead of the raw metric label
 - Compare verdicts describe the scores in plain words and call overlapping 95% intervals a statistical tie

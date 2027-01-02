@@ -4833,6 +4833,9 @@ struct ClaimTemplate {
     methodology_note: String,
     share_bar: ShareBarView,
     compare_links: Vec<crate::services::intent_pages::CompareLink>,
+    /// Compact "Based on …" line. Empty when enrichment has not landed.
+    external_signal_line: String,
+    external_signal_href: String,
 }
 
 /// One leaderboard row with its absolute rank. Rank is computed in the
@@ -5432,6 +5435,8 @@ struct ClaimMdTemplate {
     text_revision: Option<crate::services::claim_text_rewrite::ClaimTextRevisionView>,
     viewing_original: bool,
     compare_links: Vec<crate::services::intent_pages::CompareLink>,
+    external_signal_line: String,
+    external_signal_href: String,
 }
 
 #[derive(Template)]
@@ -9289,6 +9294,25 @@ pub async fn claim_detail(
         true,
     );
 
+    let external_signal = crate::services::external_signal::load_signal(&state.pool, claim_row.id)
+        .await
+        .ok()
+        .flatten();
+    let external_signal_line = external_signal
+        .as_ref()
+        .map(crate::services::external_signal::display_line)
+        .unwrap_or_default();
+    let external_signal_href = external_signal
+        .as_ref()
+        .and_then(|s| s.benchmark_urls.as_ref())
+        .and_then(|u| {
+            u.repo
+                .clone()
+                .or_else(|| u.paper.clone())
+                .or_else(|| u.dataset.clone())
+        })
+        .unwrap_or_default();
+
     let html = ClaimTemplate {
         meta: meta.clone(),
         share_url,
@@ -9324,6 +9348,8 @@ pub async fn claim_detail(
         methodology_note,
         share_bar,
         compare_links: compare_links.clone(),
+        external_signal_line: external_signal_line.clone(),
+        external_signal_href: external_signal_href.clone(),
     };
     let md = ClaimMdTemplate {
         meta,
@@ -9342,6 +9368,8 @@ pub async fn claim_detail(
         text_revision,
         viewing_original,
         compare_links,
+        external_signal_line,
+        external_signal_href,
     };
     let resp = render_negotiated(
         &state.public_base_url,
@@ -12521,6 +12549,8 @@ mod tests {
                 task: "task".into(),
                 dataset: "dataset".into(),
                 dataset_url: None,
+                repo_url: None,
+                paper_url: None,
                 metric: "score".into(),
                 metric_unit: None,
                 higher_is_better: true,
@@ -13332,6 +13362,8 @@ mod tests {
                     badges: Vec::new(),
                 },
                 compare_links: Vec::new(),
+                external_signal_line: String::new(),
+                external_signal_href: String::new(),
             }
         }
 

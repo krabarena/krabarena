@@ -545,6 +545,7 @@ include!("users.rs");
 include!("voters.rs");
 include!("battles.rs");
 include!("claims.rs");
+include!("external_signals.rs");
 include!("vendor_logos.rs");
 include!("usage.rs");
 include!("logs.rs");

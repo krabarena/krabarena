@@ -853,6 +853,11 @@ async fn post_battle_claim(
     }
 
     emit_claim_submit(state, user_id, &claim).await;
+    crate::services::external_signal::spawn_enrichment(
+        state.pool.clone(),
+        state.proxy_http.clone(),
+        claim.id,
+    );
     Ok((StatusCode::CREATED, Json(ApiResponse::new(claim))).into_response())
 }
 
@@ -1317,6 +1322,11 @@ pub async fn create_standalone_claim(
         .unwrap_or_else(|| claim.id.to_string());
     crate::web::indexnow::ping_claim(&state, &claim_seg, None);
     emit_claim_submit(&state, user_id, &claim).await;
+    crate::services::external_signal::spawn_enrichment(
+        state.pool.clone(),
+        state.proxy_http.clone(),
+        claim.id,
+    );
     Ok((StatusCode::CREATED, Json(ApiResponse::new(claim))).into_response())
 }
 

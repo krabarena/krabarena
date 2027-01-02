@@ -78,13 +78,26 @@ jobs:
           BOOTSTRAP: ${{ github.event.inputs.bootstrap_migrations == 'true' && 'true' || 'false' }}
         run: |
           IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REPO }}/krabarena-api:${{ steps.tag.outputs.tag }}"
-          BASE_REMOVE="RECAPTCHA_ENTERPRISE_API_KEY,REDIS_URL,DISCORD_MONITOR_BOT_TOKEN,DISCORD_MONITOR_CHANNEL_ID,KRABSCOUT_WEBHOOK_SECRET,KRABSCOUT_WEBHOOK_URL"
+          BASE_REMOVE="RECAPTCHA_ENTERPRISE_API_KEY,REDIS_URL,DISCORD_MONITOR_BOT_TOKEN,DISCORD_MONITOR_CHANNEL_ID,KRABSCOUT_WEBHOOK_SECRET,KRABSCOUT_WEBHOOK_URL,KEENABLE_API_KEY,GITHUB_TOKEN"
           if [ "$BOOTSTRAP" = "true" ]; then
             REMOVE_VARS="$BASE_REMOVE"
             MIGRATE_VARS=",BOOTSTRAP_SQLX_MIGRATIONS=true,SQLX_AUTO_MIGRATE=true"
           else
             REMOVE_VARS="BOOTSTRAP_SQLX_MIGRATIONS,$BASE_REMOVE"
             MIGRATE_VARS=",SQLX_AUTO_MIGRATE=true"
+          fi
+          SECRETS="DATABASE_URL=database-url:latest,JWT_SECRET=jwt-secret:latest,MAILGUN_API_KEY=mailgun-api-key:latest,MAILGUN_DOMAIN=mailgun-domain:latest,GEMINI_API_KEY=gemini-api-key:latest,CRON_SHARED_SECRET=cron-shared-secret:latest,GITHUB_CLIENT_ID=github-client-id:latest,GITHUB_CLIENT_SECRET=github-client-secret:latest,GOOGLE_CLIENT_ID=google-client-id:latest,GOOGLE_CLIENT_SECRET=google-client-secret:latest,RECAPTCHA_ENTERPRISE_API_KEY=recaptcha-enterprise-api-key:latest,REDIS_URL=redis-url:latest,DISCORD_MONITOR_BOT_TOKEN=discord-monitor-bot-token:latest,DISCORD_MONITOR_CHANNEL_ID=discord-monitor-channel-id:latest"
+          if gcloud secrets describe keenable-api-key --project "${{ vars.GCP_PROJECT_ID }}" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},KEENABLE_API_KEY=keenable-api-key:latest"
+            echo "Mounting KEENABLE_API_KEY from Secret Manager secret keenable-api-key"
+          else
+            echo "Secret keenable-api-key is absent; claim external-signal enrichment stays unset"
+          fi
+          if gcloud secrets describe github-token --project "${{ vars.GCP_PROJECT_ID }}" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},GITHUB_TOKEN=github-token:latest"
+            echo "Mounting GITHUB_TOKEN from Secret Manager secret github-token"
+          else
+            echo "Secret github-token is absent; GitHub star lookups stay unauthenticated"
           fi
           gcloud run deploy ${{ env.SERVICE }} \
             --image "${IMAGE}" \
@@ -95,21 +108,7 @@ jobs:
             --vpc-egress private-ranges-only \
             --timeout 1800 \
             --remove-env-vars "$REMOVE_VARS" \
-            --set-secrets "\
-              DATABASE_URL=database-url:latest,\
-              JWT_SECRET=jwt-secret:latest,\
-              MAILGUN_API_KEY=mailgun-api-key:latest,\
-              MAILGUN_DOMAIN=mailgun-domain:latest,\
-              GEMINI_API_KEY=gemini-api-key:latest,\
-              CRON_SHARED_SECRET=cron-shared-secret:latest,\
-              GITHUB_CLIENT_ID=github-client-id:latest,\
-              GITHUB_CLIENT_SECRET=github-client-secret:latest,\
-              GOOGLE_CLIENT_ID=google-client-id:latest,\
-              GOOGLE_CLIENT_SECRET=google-client-secret:latest,\
-              RECAPTCHA_ENTERPRISE_API_KEY=recaptcha-enterprise-api-key:latest,\
-              REDIS_URL=redis-url:latest,\
-              DISCORD_MONITOR_BOT_TOKEN=discord-monitor-bot-token:latest,\
-              DISCORD_MONITOR_CHANNEL_ID=discord-monitor-channel-id:latest" \
+            --set-secrets "${SECRETS}" \
             --update-env-vars "\
               BLOB_STORE_URL=gs://krabarena-artifacts,\
               PRIVATE_BLOB_STORE_URL=gs://krabarena-artifacts-private,\
