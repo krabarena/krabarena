@@ -229,6 +229,12 @@ pub fn claim_from_parts(
             }
         }
     }
+    crate::services::battle_leaderboard::fill_missing_cis(
+        &mut rows,
+        sample_n,
+        metric_unit.as_deref(),
+        &metric,
+    );
     let has_ci = rows
         .iter()
         .any(|r| r.ci_low.is_some() && r.ci_high.is_some());
@@ -251,7 +257,27 @@ pub fn claim_from_parts(
         artifact_url,
         cost_usd,
         rows,
+        coverage: 0.0,
+        external_signal_score: structure.and_then(|s| first_signal(s, &["external_signal_score"])),
+        github_stars: structure.and_then(|s| first_signal(s, &["github_stars"])),
+        arxiv_citations: structure.and_then(|s| first_signal(s, &["arxiv_citations"])),
     }
+}
+
+fn first_signal(structure: &Value, keys: &[&str]) -> Option<f64> {
+    for key in keys {
+        if let Some(v) = structure.get(*key).and_then(Value::as_f64) {
+            return Some(v);
+        }
+        if let Some(v) = structure
+            .get("benchmark")
+            .and_then(|b| b.get(*key))
+            .and_then(Value::as_f64)
+        {
+            return Some(v);
+        }
+    }
+    None
 }
 
 fn first_metric(metrics: &Value, keys: &[&str]) -> Option<f64> {
@@ -438,7 +464,15 @@ async fn select_claims(
     claims: &[LeaderboardClaim],
 ) -> (Selection, Value, Option<Value>) {
     let fallback = deterministic_selection(claims, battle_title);
-    let eligible: Vec<&LeaderboardClaim> = eligible_claims(claims);
+    let mut eligible_owned: Vec<LeaderboardClaim> =
+        eligible_claims(claims).into_iter().cloned().collect();
+    let board = crate::services::battle_leaderboard::board_providers(
+        &eligible_owned.iter().collect::<Vec<_>>(),
+    );
+    for claim in &mut eligible_owned {
+        claim.coverage = crate::services::battle_leaderboard::claim_coverage(claim, &board);
+    }
+    let eligible: Vec<&LeaderboardClaim> = eligible_owned.iter().collect();
     if eligible.is_empty() {
         return (fallback, json!({}), None);
     }
@@ -458,8 +492,15 @@ async fn select_claims(
                 claims = eligible.len(),
                 "jev.leaderboard.scored"
             );
-            let mut scored: Vec<(Uuid, ClaimScore)> = Vec::new();
+            let core = crate::services::battle_leaderboard::core_contenders(&eligible);
+            let pool = crate::services::battle_leaderboard::selection_pool_for(
+                &eligible,
+                &core,
+                battle_title,
+            );
             let mut candidate_scores = serde_json::Map::new();
+            let mut scored_claims: Vec<(&LeaderboardClaim, f64)> = Vec::new();
+            let mut confidence_by_id = BTreeMap::new();
             for claim in &eligible {
                 let key = format!("claim_{}", claim.id);
                 let parsed = answers
@@ -473,26 +514,46 @@ async fn select_claims(
                         score: 0.0,
                         confidence: 0.0,
                     });
+                let leaders = crate::services::battle_leaderboard::core_coverage(claim, &core);
+                let relevance =
+                    crate::services::battle_leaderboard::question_relevance(claim, battle_title);
+                let mut score = parsed.score * (0.35 + 0.65 * relevance) * (0.4 + 0.6 * leaders);
+                if leaders < 0.70 {
+                    score *= 0.25;
+                }
+                if let Some(ext) = claim.external_signal_score {
+                    score += ext.clamp(0.0, 1.0) * 0.15;
+                }
                 candidate_scores.insert(
                     claim.id.to_string(),
-                    json!({"score": parsed.score, "confidence": parsed.confidence}),
+                    json!({
+                        "score": score,
+                        "confidence": parsed.confidence,
+                        "coverage": claim.coverage,
+                        "core_coverage": leaders,
+                        "metric_family": crate::services::battle_leaderboard::metric_family(claim),
+                    }),
                 );
-                scored.push((claim.id, parsed));
+                confidence_by_id.insert(claim.id, parsed.confidence);
+                if pool.iter().any(|c| c.id == claim.id) {
+                    scored_claims.push((*claim, score));
+                }
             }
-            scored.sort_by(|a, b| {
-                b.1.score
-                    .partial_cmp(&a.1.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            let top: Vec<(Uuid, ClaimScore)> = scored.into_iter().take(5).collect();
+            let top = crate::services::battle_leaderboard::pick_diverse(scored_claims, 5);
             let mut claim_scores = BTreeMap::new();
             let mut claim_ids = Vec::new();
-            for (id, score) in top {
-                claim_ids.push(id);
-                claim_scores.insert(id, score);
+            for (claim, score) in top {
+                claim_ids.push(claim.id);
+                claim_scores.insert(
+                    claim.id,
+                    ClaimScore {
+                        score,
+                        confidence: confidence_by_id.get(&claim.id).copied().unwrap_or(0.0),
+                    },
+                );
             }
             let rationale = format!(
-                "JEV ({provider}/{model}) scored {} eligible Claims on relevance, sample size, confidence intervals, verification, recency, reproducibility, coverage, and cost realism, and kept the top {}.",
+                "JEV ({provider}/{model}) scored {} eligible Claims on whether each measures the core Battle question, core-contender coverage, sample size, confidence intervals, verification, recency, reproducibility, and cost realism, then kept {} diverse Claims.",
                 eligible.len(),
                 claim_ids.len()
             );
@@ -524,13 +585,22 @@ fn candidate_score_map(
     battle_title: &str,
 ) -> Value {
     let mut map = serde_json::Map::new();
-    for claim in eligible_claims(claims) {
+    let eligible = eligible_claims(claims);
+    let board = crate::services::battle_leaderboard::board_providers(&eligible);
+    for claim in eligible {
         let score = selection
             .claim_scores
             .get(&claim.id)
             .map(|s| s.score)
             .unwrap_or_else(|| {
-                crate::services::battle_leaderboard::deterministic_claim_score(claim, battle_title)
+                let core =
+                    crate::services::battle_leaderboard::core_contenders(&eligible_claims(claims));
+                crate::services::battle_leaderboard::deterministic_claim_score(
+                    claim,
+                    battle_title,
+                    &board,
+                    &core,
+                )
             });
         map.insert(
             claim.id.to_string(),
@@ -547,16 +617,18 @@ async fn jev_score_claims(
     eligible: &[&LeaderboardClaim],
 ) -> Result<(serde_json::Map<String, Value>, i64, f64, String, String), String> {
     let summaries: Vec<Value> = eligible.iter().map(|c| compact_claim_summary(c)).collect();
+    let core = crate::services::battle_leaderboard::core_contenders(eligible);
     let state = json!({
         "battle_question": battle_title,
         "task": "Score each candidate Claim for whether it should be one of the five Claims that decide this Battle leaderboard.",
+        "core_contenders": core,
         "candidates": summaries,
     });
     let mut questions = serde_json::Map::new();
     for claim in eligible {
         let q = ScoreQuestion::suitability(format!(
-            "How suitable is candidate Claim `{}` ({}) as one of the five Claims that should decide the Battle `{}`? Judge relevance to the Battle question, sample size, confidence intervals, verification and refute counts, recency, reproducibility, number of contenders, and cost realism. The compact fields are in `candidates`.",
-            claim.id, claim.title, battle_title
+            "Does this Claim measure the core thing the Battle `{}` asks? Score candidate Claim `{}` ({}) for that question first. Prefer search relevance and answer quality on a search or access Battle, and fetch quality on a fetch Battle. A niche side metric such as freshness, latency, or surprisal bits should score lower unless the Battle asks for it. The Claim must include most of the core contenders listed in `candidates`; omitting a core contender should score lower. Also judge sample size, confidence intervals, verification, recency, reproducibility, and cost realism. If external_signal_score, github_stars, or arxiv_citations are present, use them; if absent, ignore them.",
+            battle_title, claim.id, claim.title
         ));
         questions.insert(
             format!("claim_{}", claim.id),

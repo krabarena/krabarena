@@ -11,10 +11,23 @@ structured leaderboard with at least two scored contenders.
 
 ## Selecting up to five Claims
 
+The core contenders are the six providers that appear on the most
+eligible Claims. A selected Claim should measure at least 70% of those
+core contenders. Claims that miss a core contender are left out when
+enough covering Claims exist.
+
+Selection also asks whether the Claim measures the core thing the
+Battle asks. On a search or access Battle that means search relevance
+and answer quality first. Freshness, latency, and surprisal bits rank
+lower unless the Battle asks for them. The five Claims stay diverse:
+at most two from the same metric family or dataset.
+
 When a JEV key is configured, TypeSafe JEV scores each eligible Claim
-on relevance to the Battle question, sample size, confidence intervals,
-verification, recency, reproducibility, contender coverage, and cost
-realism. The five highest scores become the selected set.
+on that question, plus sample size, confidence intervals, verification,
+recency, reproducibility, and cost realism. The same coverage and
+diversity rules then keep the final five. If a Claim carries an
+external signal score, GitHub stars, or arXiv citations, selection uses
+them. If those fields are absent, they are ignored.
 
 `JEV_PROVIDER=auto|typesafe|openrouter` (default `auto`):
 
@@ -36,14 +49,18 @@ precision (`p = 0.8`), weighted by the selection score. A provider
 missing from a selected Claim scores 0 for that Claim. The table shows
 how many of the selected Claims each provider appears in.
 
-A bootstrap over the selected Claims produces a confidence interval.
-Providers whose interval overlaps the leader share rank `T1`, and the
+Inside each Claim, providers share a rank when their confidence
+intervals overlap. A missing interval uses a Wilson 95% range when the
+score is a rate and the sample size is known. Providers share overall
+first place only when their RBP is within 10% of the leader, and the
 answer says they are tied for first.
 
-The Battle page shows this as one matrix: top providers as rows, the
-selected Claims as columns, each cell the provider's value and rank
-on that Claim. Social cards and the home feed use the same ranking,
-trimmed to the top 3 providers × top 3 Claims.
+The Battle page shows a top-3 podium, then a heatmap matrix: top
+providers as rows, the selected Claims as columns, each cell colored
+by that provider's rank on that Claim. A phone shows the same ranks
+as a compact row and a 5-square strip; expanding the row reveals the
+values. Social cards and the home feed use the same ranking, trimmed
+to the top 3 providers × top 3 Claims.
 
 Providers that never appear on the selected Claims are listed
 separately. They are not ranked by a raw score from another benchmark.

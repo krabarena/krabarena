@@ -23,7 +23,21 @@ const INK: [u8; 3] = [0xea, 0xff, 0xf1];
 const MUTED: [u8; 3] = [0x9f, 0xd8, 0xb4];
 const GOLD: [u8; 3] = [0xff, 0xd2, 0x3d];
 const TRACK: [u8; 3] = [0x16, 0x32, 0x4a];
-const BEST: [u8; 3] = [0x2a, 0x24, 0x08];
+const BEST: [u8; 3] = [0xff, 0xd2, 0x3d];
+const STRONG: [u8; 3] = [0xc9, 0x84, 0x2a];
+const MID: [u8; 3] = [0x1e, 0x4a, 0x3a];
+const DIM: [u8; 3] = [0x16, 0x32, 0x4a];
+const ABSENT: [u8; 3] = [0x0d, 0x14, 0x20];
+
+fn tone_fill(tone: &str) -> [u8; 3] {
+    match tone {
+        "best" => BEST,
+        "strong" => STRONG,
+        "mid" => MID,
+        "dim" => DIM,
+        _ => ABSENT,
+    }
+}
 
 fn font_black() -> &'static Font {
     static F: OnceLock<Font> = OnceLock::new();
@@ -66,11 +80,24 @@ pub fn render_battle_matrix_png(
         },
     );
 
-    let lines = wrap_text(font_black(), 32.0, title, 1100.0, 2);
-    let mut y = 92.0;
+    let lines = wrap_text(font_black(), 30.0, title, 1100.0, 2);
+    let mut y = 86.0;
     for line in &lines {
-        draw_text(&mut pixmap, font_black(), 32.0, 48.0, y, INK, line);
-        y += 40.0;
+        draw_text(&mut pixmap, font_black(), 30.0, 48.0, y, INK, line);
+        y += 36.0;
+    }
+    if !matrix.takeaway.trim().is_empty() {
+        let takeaway = truncate(font_medium(), 18.0, &matrix.takeaway, 1100.0);
+        draw_text(
+            &mut pixmap,
+            font_medium(),
+            18.0,
+            48.0,
+            y + 4.0,
+            MUTED,
+            &takeaway,
+        );
+        y += 28.0;
     }
 
     let cols: Vec<_> = matrix.columns.iter().take(3).collect();
@@ -86,13 +113,13 @@ pub fn render_battle_matrix_png(
             "No measured leaderboard yet.",
         );
     } else {
-        let table_top = (y + 28.0).max(180.0);
+        let table_top = y + 18.0;
         let name_x = 168.0;
         let col_w = 250.0;
         let first_col = 430.0;
         for (i, col) in cols.iter().enumerate() {
             let x = first_col + i as f32 * col_w;
-            let label = truncate(font_medium(), 16.0, &col.short_name, col_w - 16.0);
+            let label = truncate(font_medium(), 16.0, &col.header, col_w - 16.0);
             draw_text(
                 &mut pixmap,
                 font_medium(),
@@ -104,7 +131,7 @@ pub fn render_battle_matrix_png(
             );
         }
         for (r, row) in rows.iter().enumerate() {
-            let row_y = table_top + 36.0 + r as f32 * 110.0;
+            let row_y = table_top + 16.0 + r as f32 * 108.0;
             fill_rect(&mut pixmap, 40.0, row_y, 1120.0, 96.0, TRACK);
             let rank = if row.tied {
                 "T1"
@@ -139,28 +166,35 @@ pub fn render_battle_matrix_png(
             );
             for (c, cell) in row.cells.iter().take(3).enumerate() {
                 let x = first_col + c as f32 * col_w;
+                let tone = tone_fill(&cell.tone);
+                fill_rect(&mut pixmap, x - 10.0, row_y + 18.0, 168.0, 60.0, tone);
                 if cell.is_best {
-                    fill_rect(&mut pixmap, x - 8.0, row_y + 22.0, 150.0, 52.0, BEST);
+                    fill_rect(&mut pixmap, x - 10.0, row_y + 18.0, 168.0, 3.0, GOLD);
+                    fill_rect(&mut pixmap, x - 10.0, row_y + 75.0, 168.0, 3.0, GOLD);
                 }
                 let raw = if cell.present {
                     cell.value_label.as_str()
                 } else {
                     "—"
                 };
-                let value = truncate(font_bold(), 20.0, raw, col_w - 24.0);
-                draw_text(
-                    &mut pixmap,
-                    font_bold(),
-                    20.0,
-                    x,
-                    row_y + 56.0,
-                    if cell.is_best { GOLD } else { INK },
-                    &value,
-                );
+                let value = truncate(font_bold(), 20.0, raw, col_w - 36.0);
+                let ink = if cell.tone == "best" { BG } else { INK };
+                draw_text(&mut pixmap, font_bold(), 20.0, x, row_y + 56.0, ink, &value);
             }
         }
     }
 
+    if !matrix.footer.trim().is_empty() {
+        draw_text(
+            &mut pixmap,
+            font_regular(),
+            16.0,
+            48.0,
+            598.0,
+            MUTED,
+            &matrix.footer,
+        );
+    }
     draw_text(
         &mut pixmap,
         font_medium(),
@@ -393,6 +427,11 @@ mod tests {
             tooltip: v.into(),
             column_header: String::new(),
             column_href: String::new(),
+            rank: if best { 1 } else { 2 },
+            tone: if best { "best".into() } else { "strong".into() },
+            ci_label: String::new(),
+            sample_label: "n=50".into(),
+            short_name: v.into(),
         };
         LeaderboardMatrixView {
             columns: vec![
@@ -401,6 +440,7 @@ mod tests {
                     title: "Fetch".into(),
                     header: "Fetch success % ↑".into(),
                     short_name: "Fetch %".into(),
+                    metric_label: "Fetch success".into(),
                     sample_label: "n=450".into(),
                     date_label: "Jan 2, 2027".into(),
                     rationale: "score".into(),
@@ -410,6 +450,7 @@ mod tests {
                     title: "Latency".into(),
                     header: "p50 latency ms ↓".into(),
                     short_name: "p50 ms".into(),
+                    metric_label: "p50 latency".into(),
                     sample_label: "n=450".into(),
                     date_label: "Jan 2, 2027".into(),
                     rationale: "score".into(),
@@ -419,6 +460,7 @@ mod tests {
                     title: "F1".into(),
                     header: "F1 ↑".into(),
                     short_name: "F1".into(),
+                    metric_label: "F1".into(),
                     sample_label: "n=50".into(),
                     date_label: "Jan 2, 2027".into(),
                     rationale: "score".into(),
@@ -440,8 +482,11 @@ mod tests {
                 ci_high_pct: 95,
                 ci_label: "[0.1, 0.2]".into(),
                 in_top_label: "5/5".into(),
+                medal: "tie".into(),
                 cells: vec![cell("93%", true), cell("180 ms", false), cell("0.66", true)],
             }],
+            takeaway: "Keenable leads across 5 benchmarks.".into(),
+            footer: "12 Claims · Jan 2, 2027".into(),
         }
     }
 

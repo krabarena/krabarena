@@ -21,7 +21,8 @@ function sortByClaim(table, colIdx) {
   const tbody = table.tBodies[0];
   if (!tbody) return;
   const rows = Array.from(tbody.rows);
-  const dir = table.dataset.sortDir === "asc" && table.dataset.sortCol === String(colIdx) ? "desc" : "asc";
+  const dir =
+    table.dataset.sortDir === "asc" && table.dataset.sortCol === String(colIdx) ? "desc" : "asc";
   rows.sort((a, b) => {
     const ac = a.querySelectorAll(".lb-cell")[colIdx];
     const bc = b.querySelectorAll(".lb-cell")[colIdx];
@@ -71,8 +72,10 @@ function bindCompare(root) {
     const a = form.querySelector("[data-compare-a]")?.value;
     const b = form.querySelector("[data-compare-b]")?.value;
     if (!a || !b || a === b) return;
+    const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+    if (!slug.test(a) || !slug.test(b)) return;
     const [left, right] = a < b ? [a, b] : [b, a];
-    window.location.href = `/compare/${left}-vs-${right}`;
+    window.location.assign(`/compare/${left}-vs-${right}`);
   });
 }
 

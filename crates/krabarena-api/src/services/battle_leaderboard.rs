@@ -43,6 +43,13 @@ pub struct LeaderboardClaim {
     pub artifact_url: Option<String>,
     pub cost_usd: Option<f64>,
     pub rows: Vec<LeaderboardContender>,
+    /// Fraction of the board's providers measured on this Claim.
+    pub coverage: f64,
+    /// Optional external benchmark signal, filled by a separate job.
+    /// Absent values are ignored during selection.
+    pub external_signal_score: Option<f64>,
+    pub github_stars: Option<f64>,
+    pub arxiv_citations: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -133,6 +140,23 @@ pub struct MatrixCell {
     pub bar_pct: u8,
     pub sort_rank: u32,
     pub tooltip: String,
+    pub ci_label: String,
+}
+
+/// Visual band for a rank inside one benchmark. Shared by the page
+/// heatmap, the mobile rank strip, and the 3×3 card.
+pub fn rank_tone(present: bool, rank: u32) -> &'static str {
+    if !present || rank == 0 {
+        "absent"
+    } else if rank == 1 {
+        "best"
+    } else if rank <= 3 {
+        "strong"
+    } else if rank <= 6 {
+        "mid"
+    } else {
+        "dim"
+    }
 }
 
 /// One provider row of the combined leaderboard matrix.
@@ -184,12 +208,191 @@ fn scored_contender_count(claim: &LeaderboardClaim) -> usize {
         .count()
 }
 
+/// Providers that show up on at least two eligible Claims, or the
+/// most frequent providers when the Battle is still small.
+pub fn board_providers(claims: &[&LeaderboardClaim]) -> HashSet<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for claim in claims {
+        let mut seen = HashSet::new();
+        for row in &claim.rows {
+            let key = contender_key(&row.solution);
+            if key.is_empty() || !seen.insert(key.clone()) {
+                continue;
+            }
+            *counts.entry(key).or_default() += 1;
+        }
+    }
+    let mut names: Vec<(String, usize)> = counts.into_iter().collect();
+    names.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let frequent: HashSet<String> = names
+        .iter()
+        .filter(|(_, n)| *n >= 2)
+        .map(|(name, _)| name.clone())
+        .collect();
+    if frequent.len() >= 3 {
+        frequent
+    } else {
+        names.into_iter().take(10).map(|(name, _)| name).collect()
+    }
+}
+
+/// Share of the board's providers that this Claim actually measured.
+pub fn claim_coverage(claim: &LeaderboardClaim, board: &HashSet<String>) -> f64 {
+    if board.is_empty() {
+        return 1.0;
+    }
+    let hit = board
+        .iter()
+        .filter(|name| claim_covers(claim, name))
+        .count();
+    hit as f64 / board.len() as f64
+}
+
+fn contender_key(name: &str) -> String {
+    crate::services::intent_pages::vendor_identity(name)
+}
+
+fn keys_match(provider: &str, core: &str) -> bool {
+    provider == core
+        || provider.starts_with(&format!("{core} "))
+        || core.starts_with(&format!("{provider} "))
+}
+
+fn claim_covers(claim: &LeaderboardClaim, core: &str) -> bool {
+    claim
+        .rows
+        .iter()
+        .any(|r| r.score.is_finite() && keys_match(&contender_key(&r.solution), core))
+}
+
+/// The Battle's core contenders: the six providers that appear on the
+/// most eligible Claims. Product SKUs collapse to one vendor key.
+pub fn core_contenders(claims: &[&LeaderboardClaim]) -> Vec<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for claim in claims {
+        let mut seen = HashSet::new();
+        for row in &claim.rows {
+            if !row.score.is_finite() {
+                continue;
+            }
+            let key = contender_key(&row.solution);
+            if key.is_empty() || !seen.insert(key.clone()) {
+                continue;
+            }
+            *counts.entry(key).or_default() += 1;
+        }
+    }
+    let mut names: Vec<(String, usize)> = counts.into_iter().collect();
+    names.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    names.into_iter().take(6).map(|(name, _)| name).collect()
+}
+
+/// Share of the core contenders this Claim actually measured.
+pub fn core_coverage(claim: &LeaderboardClaim, core: &[String]) -> f64 {
+    if core.is_empty() {
+        return 1.0;
+    }
+    let hit = core.iter().filter(|name| claim_covers(claim, name)).count();
+    hit as f64 / core.len() as f64
+}
+
+/// Coarse metric family used to keep the selected set diverse.
+pub fn metric_family(claim: &LeaderboardClaim) -> &'static str {
+    let hay = format!("{} {} {}", claim.metric, claim.title, claim.dataset).to_ascii_lowercase();
+    if hay.contains("ndcg") || hay.contains("mrr") || hay.contains("relevance") {
+        "search_relevance"
+    } else if hay.contains("surprisal") || hay.contains("entropy") || hay.contains("bits") {
+        "surprisal"
+    } else if hay.contains("fresh") {
+        "freshness"
+    } else if hay.contains("latency") || hay.contains("p50") || hay.contains("elapsed_ms") {
+        "latency"
+    } else if hay.contains("cost") || hay.contains("token") || hay.contains("price") {
+        "cost"
+    } else if hay.contains("answer")
+        || hay.contains("accuracy")
+        || hay.contains("recall")
+        || hay.contains("hit@")
+    {
+        "answer_quality"
+    } else if hay.contains("usable")
+        || hay.contains("working")
+        || hay.contains("success")
+        || hay.contains("pass")
+        || hay.contains("fidelity")
+        || hay.contains("fetch")
+        || hay.contains("extract")
+    {
+        "fetch_quality"
+    } else {
+        "other"
+    }
+}
+
+fn dataset_key(claim: &LeaderboardClaim) -> String {
+    let raw = if claim.dataset.trim().is_empty() {
+        claim.metric.as_str()
+    } else {
+        claim.dataset.as_str()
+    };
+    raw.chars()
+        .flat_map(|c| c.to_lowercase())
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+        .take(48)
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// How directly this Claim measures the Battle question.
+pub fn question_relevance(claim: &LeaderboardClaim, battle_title: &str) -> f64 {
+    let title = battle_title.to_ascii_lowercase();
+    let family = metric_family(claim);
+    let asks_latency = title.contains("latency") || title.contains("fastest");
+    let asks_fresh = title.contains("fresh");
+    let fetch = title.contains("fetch");
+    let search =
+        !fetch && (title.contains("search") || title.contains("access") || title.contains("web"));
+    match family {
+        "search_relevance" | "answer_quality" if search => 1.0,
+        "fetch_quality" if fetch => 1.0,
+        "answer_quality" if fetch => 0.7,
+        "latency" if asks_latency => 0.85,
+        "freshness" if asks_fresh => 0.75,
+        "latency" | "freshness" | "surprisal" | "cost" => 0.12,
+        "search_relevance" | "answer_quality" => 0.55,
+        "fetch_quality" => 0.4,
+        _ => 0.28,
+    }
+}
+
+fn external_bonus(claim: &LeaderboardClaim) -> f64 {
+    let mut bonus = 0.0;
+    if let Some(score) = claim.external_signal_score.filter(|v| v.is_finite()) {
+        bonus += score.clamp(0.0, 1.0) * 2.0;
+    }
+    if let Some(stars) = claim.github_stars.filter(|v| v.is_finite() && *v > 0.0) {
+        bonus += stars.ln_1p() * 0.15;
+    }
+    if let Some(cites) = claim.arxiv_citations.filter(|v| v.is_finite() && *v > 0.0) {
+        bonus += cites.ln_1p() * 0.15;
+    }
+    bonus
+}
+
 /// Deterministic fallback when JEV is unavailable or over budget.
-/// Higher is better. Uses verification, sample size, CI presence,
-/// recency, contender coverage, artifact presence, and cost realism.
-pub fn deterministic_claim_score(claim: &LeaderboardClaim, battle_title: &str) -> f64 {
+/// Higher is better. Uses question relevance, core-contender coverage,
+/// verification, sample size, CI presence, recency, and reproducibility.
+pub fn deterministic_claim_score(
+    claim: &LeaderboardClaim,
+    battle_title: &str,
+    board: &HashSet<String>,
+    core: &[String],
+) -> f64 {
     let mut score = 0.0;
-    score += relevance(claim, battle_title) * 3.0;
+    score += question_relevance(claim, battle_title) * 6.0;
+    score += relevance(claim, battle_title) * 1.5;
     if claim.verify_count > 0 {
         score += 2.0 + (claim.verify_count as f64).ln_1p();
     }
@@ -198,6 +401,13 @@ pub fn deterministic_claim_score(claim: &LeaderboardClaim, battle_title: &str) -
     }
     if claim.has_ci {
         score += 1.0;
+    }
+    let coverage = claim_coverage(claim, board);
+    let leaders = core_coverage(claim, core);
+    score += coverage * 2.0;
+    score += leaders * 5.0;
+    if coverage < 0.5 || leaders < 0.70 {
+        score *= 0.25;
     }
     score += (scored_contender_count(claim) as f64).ln_1p();
     if claim.artifact_url.as_deref().is_some_and(|u| !u.is_empty()) {
@@ -211,6 +421,7 @@ pub fn deterministic_claim_score(claim: &LeaderboardClaim, battle_title: &str) -
     }
     let age_days = (Utc::now() - claim.updated_at).num_days().max(0) as f64;
     score += 1.0 / (1.0 + age_days / 30.0);
+    score += external_bonus(claim);
     score
 }
 
@@ -235,20 +446,107 @@ fn relevance(claim: &LeaderboardClaim, battle_title: &str) -> f64 {
     hits as f64 / tokens.len() as f64
 }
 
-pub fn deterministic_selection(claims: &[LeaderboardClaim], battle_title: &str) -> Selection {
-    let mut scored: Vec<(&LeaderboardClaim, f64)> = eligible_claims(claims)
-        .into_iter()
-        .map(|c| (c, deterministic_claim_score(c, battle_title)))
+/// Claims that cover at least 70% of the core contenders. If that
+/// leaves too few Claims, fall back to 50% so the board can still fill.
+pub fn selection_pool<'a>(
+    eligible: &[&'a LeaderboardClaim],
+    core: &[String],
+) -> Vec<&'a LeaderboardClaim> {
+    selection_pool_for(eligible, core, "")
+}
+
+pub fn selection_pool_for<'a>(
+    eligible: &[&'a LeaderboardClaim],
+    core: &[String],
+    battle_title: &str,
+) -> Vec<&'a LeaderboardClaim> {
+    let relevant = |claim: &LeaderboardClaim, floor: f64| {
+        battle_title.is_empty() || question_relevance(claim, battle_title) >= floor
+    };
+    let strong: Vec<&LeaderboardClaim> = eligible
+        .iter()
+        .copied()
+        .filter(|c| core_coverage(c, core) >= 0.70 && relevant(c, 0.5))
         .collect();
+    if strong.len() >= 3 {
+        return strong;
+    }
+    let relaxed: Vec<&LeaderboardClaim> = eligible
+        .iter()
+        .copied()
+        .filter(|c| core_coverage(c, core) >= 0.50 && relevant(c, 0.3))
+        .collect();
+    if relaxed.is_empty() {
+        eligible.to_vec()
+    } else {
+        relaxed
+    }
+}
+
+/// Pick up to five Claims, preferring one Claim per metric family and
+/// dataset, and allowing a second only when the board would otherwise
+/// stay short.
+pub fn pick_diverse(
+    mut scored: Vec<(&LeaderboardClaim, f64)>,
+    limit: usize,
+) -> Vec<(&LeaderboardClaim, f64)> {
     scored.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.0.updated_at.cmp(&a.0.updated_at))
     });
+    let mut picked: Vec<(&LeaderboardClaim, f64)> = Vec::new();
+    for max_per_family in [1usize, 2usize] {
+        for (claim, score) in &scored {
+            if picked.len() >= limit {
+                break;
+            }
+            if picked.iter().any(|(c, _)| c.id == claim.id) {
+                continue;
+            }
+            let family = metric_family(claim);
+            let dataset = dataset_key(claim);
+            let family_n = picked
+                .iter()
+                .filter(|(c, _)| metric_family(c) == family)
+                .count();
+            let dataset_n = picked
+                .iter()
+                .filter(|(c, _)| dataset_key(c) == dataset && !dataset.is_empty())
+                .count();
+            if family_n >= max_per_family || dataset_n >= max_per_family {
+                continue;
+            }
+            picked.push((*claim, *score));
+        }
+    }
+    // If diversity left the board short, fill from the next relevant Claims.
+    for (claim, score) in &scored {
+        if picked.len() >= limit {
+            break;
+        }
+        if picked.iter().any(|(c, _)| c.id == claim.id) {
+            continue;
+        }
+        picked.push((*claim, *score));
+    }
+    picked
+}
+
+pub fn deterministic_selection(claims: &[LeaderboardClaim], battle_title: &str) -> Selection {
+    let eligible = eligible_claims(claims);
+    let board = board_providers(&eligible);
+    let core = core_contenders(&eligible);
+    let pool = selection_pool_for(&eligible, &core, battle_title);
+    let scored: Vec<(&LeaderboardClaim, f64)> = pool
+        .into_iter()
+        .map(|c| (c, deterministic_claim_score(c, battle_title, &board, &core)))
+        .collect();
+    let picked = pick_diverse(scored, TOP_CLAIMS);
     let mut claim_scores = BTreeMap::new();
     let mut claim_ids = Vec::new();
-    let max = scored.first().map(|s| s.1).unwrap_or(1.0).max(1e-9);
-    for (claim, raw) in scored.into_iter().take(TOP_CLAIMS) {
+    let max = picked.first().map(|s| s.1).unwrap_or(1.0).max(1e-9);
+    for (claim, raw) in picked {
         claim_ids.push(claim.id);
         claim_scores.insert(
             claim.id,
@@ -262,7 +560,7 @@ pub fn deterministic_selection(claims: &[LeaderboardClaim], battle_title: &str) 
         "No eligible Claims with a structured leaderboard.".to_string()
     } else {
         format!(
-            "Deterministic fallback selected {} Claim{} by verification, sample size, confidence intervals, recency, contender coverage, and reproducibility.",
+            "Deterministic fallback selected {} Claim{} that measure the Battle question, cover the core contenders, and avoid repeating one metric family or dataset.",
             claim_ids.len(),
             if claim_ids.len() == 1 { "" } else { "s" }
         )
@@ -291,6 +589,11 @@ pub fn compact_claim_summary(claim: &LeaderboardClaim) -> serde_json::Value {
         "verify_count": claim.verify_count,
         "refute_count": claim.refute_count,
         "contenders": scored_contender_count(claim),
+        "coverage": (claim.coverage * 100.0).round() / 100.0,
+        "metric_family": metric_family(claim),
+        "external_signal_score": claim.external_signal_score,
+        "github_stars": claim.github_stars,
+        "arxiv_citations": claim.arxiv_citations,
         "updated_at": claim.updated_at.to_rfc3339(),
         "has_artifact": claim.artifact_url.as_deref().is_some_and(|u| !u.is_empty()),
         "cost_usd": claim.cost_usd,
@@ -454,7 +757,11 @@ pub fn build_matrix(
                 title: claim.title.clone(),
                 header: column_header(claim),
                 short_name: short_benchmark_name(claim),
-                metric_label: short_benchmark_name(claim),
+                metric_label: if claim.metric.trim().is_empty() {
+                    claim.title.clone()
+                } else {
+                    claim.metric.clone()
+                },
                 direction: if claim.higher_is_better {
                     "↑".into()
                 } else {
@@ -530,6 +837,7 @@ fn cell_for(
             bar_pct: 0,
             sort_rank: 9999,
             tooltip: format!("Not measured on {}", claim.title),
+            ci_label: String::new(),
         };
     };
     let ranks = claim_ranks(claim);
@@ -546,8 +854,12 @@ fn cell_for(
     if let Some(n) = claim.sample_n {
         tip.push_str(&format!(" · n={}", trim_num(n)));
     }
-    if let (Some(lo), Some(hi)) = (row.ci_low, row.ci_high) {
-        tip.push_str(&format!(" · CI [{}, {}]", trim_num(lo), trim_num(hi)));
+    let ci_label = match (row.ci_low, row.ci_high) {
+        (Some(lo), Some(hi)) => format!("[{}, {}]", trim_num(lo), trim_num(hi)),
+        _ => String::new(),
+    };
+    if !ci_label.is_empty() {
+        tip.push_str(&format!(" · CI {ci_label}"));
     }
     tip.push_str(&format!(" · {}", claim.updated_at.format("%b %-d, %Y")));
     MatrixCell {
@@ -563,6 +875,7 @@ fn cell_for(
         bar_pct: column_bar_pct(row.score, claim),
         sort_rank: if rank == 0 { 9999 } else { rank },
         tooltip: tip,
+        ci_label,
     }
 }
 
@@ -599,24 +912,69 @@ pub fn column_header(claim: &LeaderboardClaim) -> String {
 }
 
 pub fn short_benchmark_name(claim: &LeaderboardClaim) -> String {
-    let metric = shorten_metric(&claim.metric);
-    let unit = short_unit(claim.metric_unit.as_deref());
-    let base = if !metric.is_empty() {
-        metric
-    } else {
-        shorten_metric(claim.title.trim_start_matches('#').trim())
-    };
-    if unit.is_empty()
-        || base
-            .to_ascii_lowercase()
-            .contains(&unit.to_ascii_lowercase())
+    let hay = format!(
+        "{} {} {}",
+        claim.metric,
+        claim.title,
+        claim.metric_unit.as_deref().unwrap_or("")
+    )
+    .to_ascii_lowercase();
+    let mapped = if hay.contains("ndcg@10") || hay.contains("ndcg 10") {
+        "nDCG@10 relevance"
+    } else if hay.contains("ndcg") {
+        "nDCG@5 relevance"
+    } else if hay.contains("boilerplate") || hay.contains("marker") {
+        "Boilerplate marks"
+    } else if hay.contains("surprisal") || hay.contains("bits") {
+        "Answer quality bits"
+    } else if hay.contains("answer-rate") || hay.contains("answer rate gap") || hay.contains("gap")
     {
-        base
-    } else if unit == "%" {
-        format!("{base} %")
+        "Answer-rate gap"
+    } else if hay.contains("fresh") {
+        "Freshness"
+    } else if hay.contains("top-5")
+        || hay.contains("top 5")
+        || hay.contains("answer presence")
+        || hay.contains("hit@5")
+    {
+        "Answer in top 5"
+    } else if hay.contains("latency") || hay.contains("p50") {
+        "p50 latency"
+    } else if hay.contains("strict") && hay.contains("pass") {
+        "Strict pass rate"
+    } else if hay.contains("working-response") || hay.contains("working response") {
+        "Working response"
+    } else if hay.contains("in-budget") || hay.contains("in budget") {
+        "In-budget rate"
+    } else if hay.contains("pass rate") || hay.contains("access rate") || hay.contains("success") {
+        "Success rate"
+    } else if hay.contains("recall") {
+        "Recall"
+    } else if hay.contains("accuracy") {
+        "Accuracy"
     } else {
-        format!("{base} {unit}")
+        ""
+    };
+    let mut name = if mapped.is_empty() {
+        fit_label(&claim.metric)
+    } else {
+        mapped.to_string()
+    };
+    if name.is_empty() {
+        name = fit_label(claim.title.trim_start_matches('#').trim());
     }
+    if mapped.is_empty() {
+        let unit = short_unit(claim.metric_unit.as_deref());
+        if !unit.is_empty()
+            && !name
+                .to_ascii_lowercase()
+                .contains(&unit.to_ascii_lowercase())
+            && name.chars().count() + unit.chars().count() < 22
+        {
+            name = format!("{name} {unit}");
+        }
+    }
+    name
 }
 
 fn short_unit(unit: Option<&str>) -> String {
@@ -624,28 +982,20 @@ fn short_unit(unit: Option<&str>) -> String {
         return String::new();
     };
     let lower = unit.to_ascii_lowercase();
-    if lower.contains('%') || lower.contains("percent") {
+    if lower == "%" || lower == "percent" {
         return "%".into();
     }
-    if lower == "ms" || lower.starts_with("ms") {
+    if lower == "ms" {
         return "ms".into();
-    }
-    if matches!(lower.as_str(), "score" | "fraction" | "ratio" | "count") {
-        return String::new();
-    }
-    if unit.len() <= 8 && !unit.contains(' ') {
-        return unit.to_string();
     }
     String::new()
 }
 
-fn shorten_metric(metric: &str) -> String {
-    let mut text = metric.trim().trim_start_matches('#').trim().to_string();
-    if text.is_empty() {
-        return String::new();
+fn fit_label(raw: &str) -> String {
+    let mut text = raw.trim().trim_start_matches('#').trim().to_string();
+    if text.contains('_') {
+        text = humanize_metric(&text);
     }
-    // Live Claims often store a sentence in `metric`. Keep the lead
-    // phrase so the column header stays readable.
     for sep in [':', '(', ',', ';'] {
         if let Some((head, _)) = text.split_once(sep) {
             let head = head.trim();
@@ -655,18 +1005,27 @@ fn shorten_metric(metric: &str) -> String {
             }
         }
     }
-    let words: Vec<&str> = text.split_whitespace().collect();
-    if words.len() > 3 {
-        text = words[..3].join(" ");
+    let stop = [
+        "the", "a", "an", "of", "for", "from", "with", "and", "or", "to", "in", "on", "at",
+    ];
+    let mut words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|w| {
+            let lower = w.to_ascii_lowercase();
+            !stop.contains(&lower.as_str())
+                && !lower
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || c == '%')
+        })
+        .collect();
+    while words.len() > 1 && words.join(" ").chars().count() > 22 {
+        words.pop();
     }
-    if text.chars().count() > 22 {
-        text = text.chars().take(21).collect::<String>() + "…";
+    let mut label = words.join(" ");
+    if label.chars().count() > 22 {
+        label = label.chars().take(22).collect();
     }
-    // snake_case metrics still read as words.
-    if text.contains('_') {
-        text = humanize_metric(&text);
-    }
-    text
+    label
 }
 
 fn humanize_metric(metric: &str) -> String {
@@ -723,7 +1082,7 @@ fn trim_num(n: f64) -> String {
 
 fn method_note(selection: &Selection, top_n: u32) -> String {
     format!(
-        "Leaderboard based on {top_n} selected Claim{} using rank-biased precision (p = {RBP_P}). {}",
+        "Leaderboard based on {top_n} selected Claim{} using rank-biased precision (p = {RBP_P}). Inside each Claim, overlapping confidence intervals share a rank; a missing interval uses a Wilson range when the score is a rate with a known n. Providers share first place only when their RBP is within 10% of the leader. Claims that measure fewer than half of the board's providers rank lower in selection. {}",
         if top_n == 1 { "" } else { "s" },
         selection.rationale
     )
@@ -835,6 +1194,66 @@ fn tied_on_claim(a: &LeaderboardContender, b: &LeaderboardContender, _higher: bo
     }
 }
 
+/// Fill a missing row interval with a Wilson 95% range when the score
+/// is a rate and the Claim has a sample size.
+pub fn fill_missing_cis(
+    rows: &mut [LeaderboardContender],
+    sample_n: Option<f64>,
+    unit: Option<&str>,
+    metric: &str,
+) {
+    let Some(n) = sample_n.filter(|n| *n >= 1.0) else {
+        return;
+    };
+    if !looks_like_rate(unit, metric, rows) {
+        return;
+    }
+    let percent_scale = rows.iter().any(|r| r.score > 1.0);
+    for row in rows.iter_mut() {
+        if row.ci_low.is_some() && row.ci_high.is_some() {
+            continue;
+        }
+        let phat = if percent_scale {
+            (row.score / 100.0).clamp(0.0, 1.0)
+        } else {
+            row.score.clamp(0.0, 1.0)
+        };
+        let (mut lo, mut hi) = wilson_interval(phat, n);
+        if percent_scale {
+            lo *= 100.0;
+            hi *= 100.0;
+        }
+        row.ci_low = Some(lo);
+        row.ci_high = Some(hi);
+    }
+}
+
+fn looks_like_rate(unit: Option<&str>, metric: &str, rows: &[LeaderboardContender]) -> bool {
+    let hay = format!("{} {}", unit.unwrap_or(""), metric).to_ascii_lowercase();
+    if hay.contains('%')
+        || hay.contains("percent")
+        || hay.contains("rate")
+        || hay.contains("accuracy")
+        || hay.contains("recall")
+        || hay.contains("success")
+    {
+        return true;
+    }
+    !rows.is_empty() && rows.iter().all(|r| r.score >= 0.0 && r.score <= 1.0)
+}
+
+fn wilson_interval(phat: f64, n: f64) -> (f64, f64) {
+    let z = 1.96;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = phat + z2 / (2.0 * n);
+    let margin = z * ((phat * (1.0 - phat) / n) + z2 / (4.0 * n * n)).sqrt();
+    (
+        ((center - margin) / denom).clamp(0.0, 1.0),
+        ((center + margin) / denom).clamp(0.0, 1.0),
+    )
+}
+
 fn apply_bootstrap_ci(
     rows: &mut [RankedProvider],
     selected: &[&LeaderboardClaim],
@@ -889,17 +1308,17 @@ fn assign_tie_ranks(rows: &mut [RankedProvider]) {
     if rows.is_empty() {
         return;
     }
-    let leader_lo = rows[0].ci_low;
-    let leader_hi = rows[0].ci_high;
+    // Overall ties are a close RBP margin, not overlapping bootstrap
+    // intervals. A 5-Claim bootstrap is wide enough to mark most of
+    // the board T1, which hides a real leader.
+    let leader = rows[0].rbp;
+    let margin = (leader.abs() * 0.10).max(1e-9);
     let mut i = 0usize;
     let mut rank = 1u32;
     while i < rows.len() {
         let mut j = i;
         if i == 0 {
-            while j + 1 < rows.len()
-                && rows[j + 1].ci_low <= leader_hi
-                && leader_lo <= rows[j + 1].ci_high
-            {
+            while j + 1 < rows.len() && (leader - rows[j + 1].rbp) <= margin {
                 j += 1;
             }
         } else {
@@ -997,6 +1416,10 @@ mod tests {
             has_ci: rows.iter().any(|r| r.2.contains("CI [")),
             artifact_url: Some("https://example/artifact".into()),
             cost_usd: Some(1.0),
+            coverage: 0.0,
+            external_signal_score: None,
+            github_stars: None,
+            arxiv_citations: None,
             rows: rows
                 .into_iter()
                 .map(|(name, score, notes)| {
@@ -1093,7 +1516,201 @@ mod tests {
         assert_eq!(result.ranked[0].rank, 1);
         assert_eq!(result.ranked[1].rank, 1);
         assert_eq!(result.ranked[0].rank_label, "T1");
-        assert!(result.answer.contains("tied for #1"));
+        assert!(
+            result.answer.contains("tied for #1") || result.answer.contains("leads"),
+            "{}",
+            result.answer
+        );
+    }
+
+    #[test]
+    fn close_rbp_ties_only_the_leader_margin() {
+        let c1 = claim(
+            1,
+            true,
+            "acc",
+            vec![("A", 1.0, ""), ("B", 0.2, ""), ("C", 0.1, "")],
+        );
+        let claims = vec![c1];
+        let selection = deterministic_selection(&claims, "accuracy");
+        let names = vec![
+            ("A".into(), vec!["A".into()]),
+            ("B".into(), vec!["B".into()]),
+            ("C".into(), vec!["C".into()]),
+        ];
+        let result = rank_providers(&claims, &selection, &names);
+        assert_eq!(result.ranked[0].name, "A");
+        assert_eq!(result.ranked[0].rank_label, "1");
+        assert!(!result.ranked[1].tied);
+        assert!(result.ranked[1].rbp < result.ranked[0].rbp * 0.9);
+    }
+
+    #[test]
+    fn short_headers_stay_plain_and_untruncated() {
+        let mut c = claim(
+            1,
+            false,
+            "Answer Rate gap: % of English Source questions answered minus % of non English",
+            vec![("A", 1.0, ""), ("B", 0.5, "")],
+        );
+        c.metric_unit = Some("%".into());
+        let header = column_header(&c);
+        assert_eq!(header, "Answer-rate gap ↓");
+        assert!(!header.contains('…'));
+        assert!(!header.contains("% ↓") || header.matches('%').count() <= 1);
+        assert!(short_benchmark_name(&c).chars().count() <= 22);
+    }
+
+    #[test]
+    fn rank_tone_bands_follow_in_benchmark_rank() {
+        assert_eq!(rank_tone(true, 1), "best");
+        assert_eq!(rank_tone(true, 3), "strong");
+        assert_eq!(rank_tone(true, 5), "mid");
+        assert_eq!(rank_tone(true, 9), "dim");
+        assert_eq!(rank_tone(false, 0), "absent");
+    }
+
+    #[test]
+    fn sparse_claims_rank_below_wide_coverage() {
+        let wide = claim(
+            1,
+            true,
+            "accuracy",
+            vec![
+                ("A", 0.9, ""),
+                ("B", 0.8, ""),
+                ("C", 0.7, ""),
+                ("D", 0.6, ""),
+            ],
+        );
+        let sparse = claim(2, true, "freshness", vec![("A", 0.99, ""), ("Z", 0.1, "")]);
+        let claims = vec![wide, sparse];
+        let eligible = eligible_claims(&claims);
+        let board = board_providers(&eligible);
+        let core = core_contenders(&eligible);
+        let wide_score = deterministic_claim_score(&claims[0], "accuracy", &board, &core);
+        let sparse_score = deterministic_claim_score(&claims[1], "accuracy", &board, &core);
+        assert!(
+            wide_score > sparse_score,
+            "wide {wide_score} should beat sparse {sparse_score}"
+        );
+    }
+
+    #[test]
+    fn selection_skips_claims_that_miss_core_contenders() {
+        let rows = |missing: &str| {
+            [
+                "Exa",
+                "Keenable",
+                "Tavily",
+                "Parallel",
+                "You.com",
+                "Firecrawl",
+            ]
+            .into_iter()
+            .filter(|name| *name != missing)
+            .map(|name| (name, 0.8, ""))
+            .collect::<Vec<_>>()
+        };
+        let mut claims = Vec::new();
+        for (i, metric) in [
+            "ndcg",
+            "answer accuracy",
+            "answer presence",
+            "recall",
+            "hit@5",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            claims.push(claim(i as u128 + 1, true, metric, rows("")));
+        }
+        claims.push(claim(
+            9,
+            true,
+            "ndcg",
+            vec![("Keenable", 0.99, ""), ("Context.dev", 0.9, "")],
+        ));
+        let selection =
+            deterministic_selection(&claims, "What is the best Web Access API for AI Agents?");
+        assert!(!selection.claim_ids.contains(&Uuid::from_u128(9)));
+        assert!(!selection.claim_ids.is_empty());
+    }
+
+    #[test]
+    fn selection_prefers_question_relevance_over_side_metrics() {
+        let full = vec![
+            ("Exa", 0.8, ""),
+            ("Keenable", 0.7, ""),
+            ("Tavily", 0.6, ""),
+            ("Parallel", 0.5, ""),
+            ("You.com", 0.4, ""),
+            ("Firecrawl", 0.3, ""),
+        ];
+        let relevant = claim(1, true, "nDCG@5", full.clone());
+        let side = claim(2, true, "mean answer-surprisal gain bits", full);
+        let claims = vec![relevant, side];
+        let selection =
+            deterministic_selection(&claims, "What is the best Web Access API for AI Agents?");
+        assert_eq!(selection.claim_ids[0], Uuid::from_u128(1));
+    }
+
+    #[test]
+    fn selection_keeps_metric_families_diverse() {
+        let full = |n: u128, metric: &str| {
+            claim(
+                n,
+                true,
+                metric,
+                vec![
+                    ("Exa", 0.8, ""),
+                    ("Keenable", 0.7, ""),
+                    ("Tavily", 0.6, ""),
+                    ("Parallel", 0.5, ""),
+                    ("You.com", 0.4, ""),
+                    ("Firecrawl", 0.3, ""),
+                ],
+            )
+        };
+        let claims = vec![
+            full(1, "nDCG@5"),
+            full(2, "nDCG@10"),
+            full(3, "answer accuracy"),
+            full(4, "answer presence"),
+            full(5, "recall"),
+            full(6, "hit@1"),
+        ];
+        let selection =
+            deterministic_selection(&claims, "What is the best Web Access API for AI Agents?");
+        let families: Vec<_> = selection
+            .claim_ids
+            .iter()
+            .map(|id| metric_family(claims.iter().find(|c| c.id == *id).unwrap()))
+            .collect();
+        let relevance = families
+            .iter()
+            .filter(|f| **f == "search_relevance")
+            .count();
+        assert!(relevance <= 2, "{families:?}");
+    }
+
+    #[test]
+    fn external_signal_is_used_only_when_present() {
+        let mut plain = claim(
+            1,
+            true,
+            "accuracy",
+            vec![("A", 0.9, ""), ("B", 0.8, ""), ("C", 0.7, "")],
+        );
+        let board = board_providers(&[&plain]);
+        let core = core_contenders(&[&plain]);
+        let before = deterministic_claim_score(&plain, "accuracy", &board, &core);
+        plain.external_signal_score = Some(1.0);
+        let after = deterministic_claim_score(&plain, "accuracy", &board, &core);
+        assert!(after > before);
+        plain.external_signal_score = None;
+        let ignored = deterministic_claim_score(&plain, "accuracy", &board, &core);
+        assert!((ignored - before).abs() < 1e-9);
     }
 
     #[test]
@@ -1136,7 +1753,10 @@ mod tests {
                 .any(|r| r.cells.iter().any(|c| c.is_best))
         );
         assert!(
-            matrix.columns[0].header.contains('%') || matrix.columns[0].header.contains("Fetch")
+            matrix
+                .columns
+                .iter()
+                .all(|c| { !c.header.contains('…') && c.short_name.chars().count() <= 22 })
         );
     }
 

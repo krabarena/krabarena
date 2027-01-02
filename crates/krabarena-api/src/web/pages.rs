@@ -3904,6 +3904,7 @@ pub struct LeaderboardMatrixColumnView {
     pub title: String,
     pub header: String,
     pub short_name: String,
+    pub metric_label: String,
     pub sample_label: String,
     pub date_label: String,
     pub rationale: String,
@@ -3921,6 +3922,11 @@ pub struct LeaderboardMatrixCellView {
     pub tooltip: String,
     pub column_header: String,
     pub column_href: String,
+    pub rank: u32,
+    pub tone: String,
+    pub ci_label: String,
+    pub sample_label: String,
+    pub short_name: String,
 }
 
 /// One provider row of the combined matrix, with logos.
@@ -3941,6 +3947,7 @@ pub struct LeaderboardMatrixRowView {
     pub ci_high_pct: u8,
     pub ci_label: String,
     pub in_top_label: String,
+    pub medal: String,
     pub cells: Vec<LeaderboardMatrixCellView>,
 }
 
@@ -3949,6 +3956,8 @@ pub struct LeaderboardMatrixRowView {
 pub struct LeaderboardMatrixView {
     pub columns: Vec<LeaderboardMatrixColumnView>,
     pub rows: Vec<LeaderboardMatrixRowView>,
+    pub takeaway: String,
+    pub footer: String,
 }
 
 /// Provider option for the head-to-head compare picker.
@@ -4632,7 +4641,19 @@ pub(crate) fn leaderboard_view_from_claims(
         .iter()
         .map(|p| ranked_row_from_matrix(matrix, p))
         .collect();
-    let matrix_view = matrix_view_from_rbp(matrix, &rbp_matrix, &ranked);
+    let mut matrix_view = matrix_view_from_rbp(matrix, &rbp_matrix, &ranked);
+    matrix_view.takeaway = result.answer.clone();
+    let newest = claims
+        .iter()
+        .map(|c| c.updated_at)
+        .max()
+        .map(|d| d.format("%b %-d, %Y").to_string())
+        .unwrap_or_default();
+    matrix_view.footer = if newest.is_empty() {
+        format!("{} Claims", claims.len())
+    } else {
+        format!("{} Claims · {newest}", claims.len())
+    };
     let mut compare_providers: Vec<CompareProviderOption> = ranked
         .iter()
         .chain(also.iter())
@@ -4658,6 +4679,20 @@ pub(crate) fn leaderboard_view_from_claims(
     }
 }
 
+fn medal_for(rank: u32, tied: bool) -> String {
+    if tied && rank == 1 {
+        "tie".into()
+    } else if rank == 1 {
+        "gold".into()
+    } else if rank == 2 {
+        "silver".into()
+    } else if rank == 3 {
+        "bronze".into()
+    } else {
+        "plain".into()
+    }
+}
+
 fn matrix_view_from_rbp(
     wins: &WinsMatrix,
     rbp: &crate::services::battle_leaderboard::LeaderboardMatrix,
@@ -4671,6 +4706,7 @@ fn matrix_view_from_rbp(
             title: c.title.clone(),
             header: c.header.clone(),
             short_name: c.short_name.clone(),
+            metric_label: c.metric_label.clone(),
             sample_label: c.sample_label.clone(),
             date_label: c.date_label.clone(),
             rationale: c.rationale.clone(),
@@ -4717,6 +4753,7 @@ fn matrix_view_from_rbp(
                 ci_high_pct: row.ci_high_pct,
                 ci_label: row.ci_label.clone(),
                 in_top_label: row.in_top_label.clone(),
+                medal: medal_for(row.rank, row.tied),
                 cells: row
                     .cells
                     .iter()
@@ -4739,12 +4776,31 @@ fn matrix_view_from_rbp(
                             .get(i)
                             .map(|col| col.href.clone())
                             .unwrap_or_default(),
+                        rank: c.rank,
+                        tone: crate::services::battle_leaderboard::rank_tone(c.present, c.rank)
+                            .to_string(),
+                        ci_label: c.ci_label.clone(),
+                        sample_label: rbp
+                            .columns
+                            .get(i)
+                            .map(|col| col.sample_label.clone())
+                            .unwrap_or_default(),
+                        short_name: rbp
+                            .columns
+                            .get(i)
+                            .map(|col| col.short_name.clone())
+                            .unwrap_or_default(),
                     })
                     .collect(),
             }
         })
         .collect();
-    LeaderboardMatrixView { columns, rows }
+    LeaderboardMatrixView {
+        columns,
+        rows,
+        takeaway: String::new(),
+        footer: String::new(),
+    }
 }
 
 /// Top-3 × top-3 card used by the home feed and share previews.

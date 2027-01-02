@@ -128,6 +128,9 @@ def compact(claim: dict[str, Any]) -> dict[str, Any]:
         "contenders": len(rows),
         "updated_at": claim.get("updated_at"),
         "has_artifact": bool(claim.get("artifact_url")),
+        "external_signal_score": bench.get("external_signal_score", structure.get("external_signal_score")),
+        "github_stars": bench.get("github_stars", structure.get("github_stars")),
+        "arxiv_citations": bench.get("arxiv_citations", structure.get("arxiv_citations")),
     }
 
 
@@ -157,8 +160,11 @@ def score_claims(
             "instructions": (
                 f"How suitable is candidate Claim `{claim['id']}` ({claim.get('title')}) "
                 f"as one of the five Claims that should decide the Battle `{battle_title}`? "
-                "Judge relevance, sample size, confidence intervals, verification, recency, "
-                "reproducibility, contender coverage, and cost realism. Compact fields are in `candidates`."
+                "Does this Claim measure the core thing the Battle asks? Prefer search relevance "
+                "and answer quality on a search Battle, and fetch quality on a fetch Battle. "
+                "A Claim that omits a core contender, or that measures a niche side metric, should score lower. "
+                "Also judge sample size, confidence intervals, verification, recency, reproducibility, and cost realism. "
+                "Use external_signal_score, github_stars, or arxiv_citations only when present."
             ),
             "criteria": [
                 "Unsuitable: off-topic, unreproducible, or too thin to rank providers.",

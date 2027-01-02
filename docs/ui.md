@@ -18,15 +18,23 @@ The battle page is answer-first, top to bottom:
    `n`, and `Updated <date> · verified by N reruns`. The same answer
    text is the meta description and `og:description`. Status /
    temperature / domain chips and stat pills stay in the hero.
-2. **Ranked leaderboard** — one combined matrix. Rows are the top 10
+2. **Ranked leaderboard** — a podium of the top 3 favicons and the
+   answer sentence, then one combined matrix. Rows are the top 10
    providers by rank-biased precision (RBP); columns are the up to
-   five selected Claims. Each column header is a short benchmark
-   name, metric, and direction (`Fetch success % ↑`), linked to the
-   Claim. Each cell shows that provider's value and rank in that
-   Claim; the best cell in a column is highlighted; `—` means the
-   provider was not measured there. The row also shows rank (`T1`
-   for a statistical tie), favicon, name, an RBP bar with CI
-   whisker, and `in N/5` coverage. Eligible Claims are prefiltered
+   five selected Claims. Each column header is a short plain name
+   plus one direction arrow, linked to the Claim; the full metric
+   stays in the header tooltip. Desktop cells are a heatmap: the
+   background follows the in-benchmark rank (best bright, ranks 2–3
+   strong, mid ranks muted, bottom ranks dim, absent an empty
+   outline). The value stays in smaller type and the rank is a
+   corner number. The best cell in a column is outlined. The row
+   also shows a gold/silver/bronze rank badge (`T1` for a close
+   first-place tie), favicon, name, an RBP bar with CI whisker, and
+   `in N/5` coverage. On a phone the same data is one 56px row per
+   provider: rank badge, favicon, name, RBP bar, and a 5-square rank
+   strip. A numbered legend maps the squares to the short benchmark
+   names. Expanding a row reveals the exact value, rank, `n`, and CI.
+   The numbers stay in the HTML. Eligible Claims are prefiltered
    (public, not superseded, not net-refuted, structured leaderboard
    with at least two contenders). Up to five Claims are then
    selected by JEV when a provider key is configured, otherwise by
@@ -34,14 +42,12 @@ The battle page is answer-first, top to bottom:
    ranked on that Claim's own metric and direction. Those ranks are
    aggregated with RBP (`p = 0.8`), weighted by the selection score.
    A provider missing from a selected Claim scores 0 for that Claim.
-   Providers whose bootstrap CI overlaps the leader share rank `T1`.
-   Methodology, also-measured providers, and head-to-head compare
-   sit in collapsed `<details>` under the matrix. Compare is a
-   two-provider picker, not a link list under every row. Click a
-   Claim column to sort by that Claim's rank. On a phone the same
-   data is shown as stacked provider cards so each benchmark stays
-   readable. The crab logo and KRABARENA wordmark sit in the Battle
-   header and the leaderboard title.
+   Providers share first place only when their RBP is within 10% of
+   the leader. Methodology, also-measured providers, and head-to-head
+   compare sit in collapsed `<details>` under the matrix. Compare is
+   a two-provider picker, not a link list under every row. Click a
+   Claim column to sort by that Claim's rank. The crab logo and
+   KRABARENA wordmark sit once, in the Battle header.
    Directly under the leaderboard sits a compact share bar
    (`[data-share-bar]`): **Share on X** (verbatim one-line verdict +
    canonical URL), **Copy table as Markdown**, and **Cite this**
