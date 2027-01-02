@@ -53,6 +53,8 @@ pub const DISALLOWED_PREFIXES: &[&str] = &[
     "/internal/",
     "/profile/",
     "/notifications",
+    "/zoo",
+    "/fragments/",
     TRAP_PREFIX,
 ];
 
@@ -1646,8 +1648,9 @@ mod tests {
         assert!(is_disallowed("/zoo/trap/deeper"));
         assert!(is_disallowed("/profile/transactions"));
         assert!(is_disallowed("/notifications"));
-        assert!(!is_disallowed("/zoo"));
-        assert!(!is_disallowed("/zoo/bots/gptbot"));
+        assert!(is_disallowed("/zoo"));
+        assert!(is_disallowed("/zoo/bots/gptbot"));
+        assert!(is_disallowed("/fragments/home/tags"));
         assert!(!is_disallowed("/profile"));
         assert!(!is_disallowed("/battles/x"));
         // LIKE patterns must not contain wildcards besides the trailing %.

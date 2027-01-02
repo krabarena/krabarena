@@ -23,6 +23,13 @@
         {% if !b.answer.is_empty() %}<span class="battles-index-answer">{{ b.answer }}</span>{% endif %}
         <span class="battles-index-meta">{{ b.claim_count }} {% if b.claim_count == 1 %}Claim{% else %}Claims{% endif %} · updated {{ b.updated_label }}{% if b.claim_count == 0 %} · awaiting the first Claim{% endif %}</span>
       </a>
+      {% if !b.claims.is_empty() %}
+      <ul class="battles-index-claims">
+        {% for c in b.claims %}
+        <li><a href="{{ c.href }}">{{ c.title }}</a></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
     </li>
     {% endfor %}
   </ol>

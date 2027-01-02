@@ -49,6 +49,7 @@ fn render_negotiated<H: Template, M: Template>(
             HeaderValue::from_static("text/markdown; charset=utf-8"),
         );
         resp.headers_mut().insert(header::VARY, vary);
+        stamp_markdown_noindex(&mut resp);
         resp
     } else {
         let mut resp =
@@ -56,6 +57,13 @@ fn render_negotiated<H: Template, M: Template>(
         resp.headers_mut().insert(header::VARY, vary);
         resp
     }
+}
+
+fn stamp_markdown_noindex(resp: &mut Response) {
+    resp.headers_mut().insert(
+        axum::http::HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static("noindex, follow"),
+    );
 }
 
 fn canonical_slug_location(prefix: &str, slug: &str, raw_query: Option<&str>) -> String {
@@ -2096,9 +2104,18 @@ pub struct LeaderboardRowView {
     /// avatar; when `None` the existing avatar fallback renders
     /// unchanged.
     pub logo_url: Option<String>,
+    /// Pre-formatted cost-per-1k figure from `leaderboard[i].metrics`
+    /// when the Claim recorded one. Empty when the row has no price.
+    pub cost_label: String,
 }
 
 impl ClaimCardView {
+    /// True when at least one leaderboard row carries a cost-per-1k
+    /// figure. The Claim page then adds a Cost column; missing cells
+    /// stay blank rather than inventing a number.
+    pub fn show_cost_column(&self) -> bool {
+        self.leaderboard.iter().any(|r| !r.cost_label.is_empty())
+    }
     /// Public `/claims/<slug-or-id>` path segment. Prefers the SEO slug
     /// so Battle claim cards do not send crawlers through a UUID redirect.
     pub fn public_path_id(&self) -> &str {
@@ -2376,6 +2393,7 @@ impl ClaimCardView {
                     logo_url: e
                         .logo_url
                         .filter(|u| crate::services::solution_names::is_self_hosted_logo(u)),
+                    cost_label: cost_per_1k_label(e.metrics.as_ref()),
                 }
             })
             .collect();
@@ -3316,6 +3334,213 @@ pub struct SparkPoint {
     pub y: f32,
 }
 
+/// One flagship Battle on the homepage crawl hub, with its top Claims.
+#[derive(Debug, Clone)]
+pub struct HomeHubBattle {
+    pub href: String,
+    pub title: String,
+    pub claim_count: i64,
+    pub claims: Vec<HomeHubClaim>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HomeHubClaim {
+    pub href: String,
+    pub title: String,
+}
+
+/// Topic boost for Battles search engines currently fail to discover.
+fn flagship_topic_boost(title: &str, slug: &str, tags: &[String]) -> i64 {
+    let hay = format!(
+        "{} {} {}",
+        title.to_ascii_lowercase(),
+        slug.to_ascii_lowercase(),
+        tags.join(" ").to_ascii_lowercase()
+    );
+    const KEYS: &[&str] = &[
+        "web search",
+        "web-search",
+        "web fetch",
+        "web-fetch",
+        "web access",
+        "web-access",
+        "ocr",
+        "html pars",
+        "html-pars",
+        "browser agent",
+        "browser-agent",
+        "markdown",
+    ];
+    if KEYS.iter().any(|k| hay.contains(k)) {
+        1_000_000
+    } else {
+        0
+    }
+}
+
+fn claim_title_from_body(claim: &str) -> String {
+    claim
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('#')
+        .trim()
+        .to_string()
+}
+
+/// Cost-per-1k from a Claim leaderboard row's `metrics` map.
+/// Returns empty when no price figure is present — never invents one.
+pub fn cost_per_1k_label(metrics: Option<&std::collections::BTreeMap<String, f64>>) -> String {
+    let Some(metrics) = metrics else {
+        return String::new();
+    };
+    const KEYS: &[&str] = &[
+        "cost_per_1k_usd",
+        "usd_per_1k",
+        "price_per_1k_usd",
+        "cost_usd_per_1k",
+        "usd_per_1k_requests",
+        "cost_per_1k",
+        "price_per_1k",
+        "usd_per_1k_list",
+    ];
+    for key in KEYS {
+        if let Some(v) = metrics.get(*key).copied().filter(|v| v.is_finite()) {
+            return format_cost_metric(key, v);
+        }
+    }
+    for (k, v) in metrics {
+        if !v.is_finite() {
+            continue;
+        }
+        let lk = k.to_ascii_lowercase();
+        let priced = lk.contains("cost") || lk.contains("price") || lk.contains("usd");
+        let per_k = lk.contains("1k") || lk.contains("1_k") || lk.contains("per_k");
+        if priced && per_k {
+            return format_cost_metric(k, *v);
+        }
+    }
+    String::new()
+}
+
+fn format_cost_metric(key: &str, value: f64) -> String {
+    let lk = key.to_ascii_lowercase();
+    if lk.contains("usd") || lk.contains("dollar") || lk.contains("cost") || lk.contains("price") {
+        if value.abs() >= 1.0 {
+            format!("${:.2}", value)
+        } else {
+            format!("${:.4}", value)
+        }
+    } else {
+        format!("{value}")
+    }
+}
+
+async fn load_home_link_hub(pool: &sqlx::PgPool) -> Vec<HomeHubBattle> {
+    let rows = sqlx::query_as::<
+        _,
+        (
+            Option<String>,
+            Uuid,
+            String,
+            Vec<String>,
+            chrono::DateTime<chrono::Utc>,
+            i64,
+        ),
+    >(
+        "SELECT b.slug, b.id, b.title, b.domain_tags, b.updated_at, \
+                (SELECT COUNT(*) FROM claims c \
+                  WHERE c.battle_id = b.id AND c.deleted_at IS NULL \
+                    AND (c.visibility IS NULL OR c.visibility IN ('public', 'adopted'))) \
+         FROM battles b \
+         WHERE b.deleted_at IS NULL \
+         ORDER BY b.updated_at DESC \
+         LIMIT 200",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let mut ranked: Vec<_> = rows
+        .into_iter()
+        .filter(|(_, _, title, _, _, claim_count)| {
+            *claim_count > 0 && !crate::web::seo::is_duplicate_battle_title(title)
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        let sa = flagship_topic_boost(&a.2, a.0.as_deref().unwrap_or(""), &a.3) + a.5;
+        let sb = flagship_topic_boost(&b.2, b.0.as_deref().unwrap_or(""), &b.3) + b.5;
+        sb.cmp(&sa).then_with(|| b.4.cmp(&a.4))
+    });
+    ranked.truncate(10);
+
+    let battle_ids: Vec<Uuid> = ranked.iter().map(|r| r.1).collect();
+    let superseded = crate::models::claim::not_superseded("c");
+    let claim_rows = if battle_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<
+            _,
+            (
+                Uuid,
+                Option<String>,
+                Uuid,
+                String,
+                i32,
+                chrono::DateTime<chrono::Utc>,
+            ),
+        >(&format!(
+            "SELECT c.battle_id, c.slug, c.id, c.claim, c.verify_count, c.updated_at \
+                 FROM claims c \
+                 WHERE c.battle_id = ANY($1) \
+                   AND c.deleted_at IS NULL \
+                   AND (c.visibility IS NULL OR c.visibility IN ('public', 'adopted')) \
+                   {superseded} \
+                 ORDER BY c.verify_count DESC, c.updated_at DESC"
+        ))
+        .bind(&battle_ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+    };
+
+    let mut claims_by_battle: std::collections::HashMap<Uuid, Vec<HomeHubClaim>> =
+        std::collections::HashMap::new();
+    for (battle_id, slug, id, claim, _, _) in claim_rows {
+        let entry = claims_by_battle.entry(battle_id).or_default();
+        if entry.len() >= 3 {
+            continue;
+        }
+        let title = claim_title_from_body(&claim);
+        if title.is_empty() {
+            continue;
+        }
+        let seg = slug
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| id.to_string());
+        entry.push(HomeHubClaim {
+            href: format!("/claims/{seg}"),
+            title,
+        });
+    }
+
+    ranked
+        .into_iter()
+        .map(|(slug, id, title, _, _, claim_count)| {
+            let seg = slug
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| id.to_string());
+            HomeHubBattle {
+                href: format!("/battles/{seg}"),
+                title,
+                claim_count,
+                claims: claims_by_battle.remove(&id).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
 // --- Templates ---
 
 #[derive(Template)]
@@ -3353,6 +3578,9 @@ struct IndexTemplate {
     /// renders it.
     #[allow(dead_code)]
     topic_counts: Vec<TopicCount>,
+    /// Crawlable flagship Battles + top Claims, rendered on the default
+    /// homepage so search engines can reach them in one hop from `/`.
+    link_hub: Vec<HomeHubBattle>,
 }
 
 #[derive(Template)]
@@ -3684,6 +3912,8 @@ pub struct RankedLeaderboardRow {
     pub ci_label: String,
     pub claim_count: u32,
     pub verify_count: i64,
+    /// Cost-per-1k from the newest Claim's matching row, when present.
+    pub cost_label: String,
 }
 
 #[derive(Debug, Clone)]
@@ -3959,6 +4189,7 @@ fn ranked_leaderboard_from_matrix(
                 .cloned()
                 .unwrap_or_else(|| format!("{} pts", row.points));
             let mut ci_label = "—".to_string();
+            let mut cost_label = String::new();
             let mut verify_count = 0i64;
             let mut metric_from_newest = false;
             let mut newest_score = None;
@@ -3971,6 +4202,9 @@ fn ranked_leaderboard_from_matrix(
                 if let Some(ci) = ci_from_notes(&found.notes) {
                     ci_label = ci;
                 }
+                if !found.cost_label.is_empty() {
+                    cost_label = found.cost_label.clone();
+                }
                 metric_from_newest = true;
             }
             for claim in claims {
@@ -3982,7 +4216,12 @@ fn ranked_leaderboard_from_matrix(
                         if let Some(ci) = ci_from_notes(&found.notes) {
                             ci_label = ci;
                         }
+                        if cost_label.is_empty() && !found.cost_label.is_empty() {
+                            cost_label = found.cost_label.clone();
+                        }
                         metric_from_newest = true;
+                    } else if cost_label.is_empty() && !found.cost_label.is_empty() {
+                        cost_label = found.cost_label.clone();
                     }
                     verify_count += claim.verify_count as i64;
                 }
@@ -4000,6 +4239,7 @@ fn ranked_leaderboard_from_matrix(
                     ci_label,
                     claim_count: row.appearances,
                     verify_count,
+                    cost_label,
                 },
             )
         })
@@ -4320,6 +4560,7 @@ struct BattleTemplate {
     answer_lead: String,
     answer_meta: String,
     ranked_leaderboard: Vec<RankedLeaderboardRow>,
+    ranked_has_cost: bool,
     faq: Vec<FaqItem>,
 }
 
@@ -4957,6 +5198,7 @@ struct IndexMdTemplate {
     total_battles: i64,
     total_claims: i64,
     total_verifications_today: i64,
+    link_hub: Vec<HomeHubBattle>,
 }
 
 #[derive(Template)]
@@ -4972,6 +5214,7 @@ struct BattleMdTemplate {
     answer_lead: String,
     answer_meta: String,
     ranked_leaderboard: Vec<RankedLeaderboardRow>,
+    ranked_has_cost: bool,
 }
 
 #[derive(Template)]
@@ -6909,6 +7152,12 @@ pub async fn index(
         (cards, has_more)
     };
 
+    let link_hub = if home_is_indexable_default_state(&query, &tags, &active_q) {
+        load_home_link_hub(&state.pool).await
+    } else {
+        Vec::new()
+    };
+
     let mut meta = PageMeta::new(&state.public_base_url, "/")
         .with_title("Know which tool wins for your job")
         .with_description(
@@ -7040,6 +7289,7 @@ pub async fn index(
         top_agents,
         faq: krabarena_shared::about::FAQ,
         topic_counts,
+        link_hub: link_hub.clone(),
     };
     // CMS header only feeds the markdown variant — the fragment swap is
     // always an HTML fetch, so skip the query in fragment mode.
@@ -7051,6 +7301,7 @@ pub async fn index(
         total_battles,
         total_claims,
         total_verifications_today,
+        link_hub,
     };
     if hx_request {
         if active_page > 1 {
@@ -7755,7 +8006,14 @@ pub async fn battle_detail(
     );
     let base_url = state.public_base_url.trim_end_matches('/');
     let battle_author_name_for_json_ld = battle_author_name.as_deref().map(visible_author_name);
-    let updated_label = battle.updated_at.format("%b %-d, %Y").to_string();
+    let mut last_activity = battle.updated_at;
+    for c in &claims_with_author {
+        last_activity = last_activity.max(c.row.created_at).max(c.row.updated_at);
+    }
+    for row in &verdict_rows {
+        last_activity = last_activity.max(row.0);
+    }
+    let updated_label = last_activity.format("%b %-d, %Y").to_string();
     let mut meta = PageMeta::new(&state.public_base_url, &format!("/battles/{}", path_seg))
         .with_title(battle.title.clone())
         .with_analytics_title("Battle")
@@ -7763,13 +8021,13 @@ pub async fn battle_detail(
         .with_og_image(og_image_url.clone())
         .with_og_image_alt(format!("KrabArena Battle — {}", battle.title))
         .with_markdown_alternate(format!("{share_url}.md"))
-        .with_times(battle.created_at, battle.updated_at)
+        .with_times(battle.created_at, last_activity)
         .with_json_ld(breadcrumb_json_ld(vec![
             BreadcrumbItem::new("KrabArena", format!("{base_url}/")),
             BreadcrumbItem::new("Battles", format!("{base_url}/battles")),
             BreadcrumbItem::new(battle.title.as_str(), share_url.as_str()),
         ]));
-    if claim_count == 0 {
+    if claim_count == 0 || crate::web::seo::is_duplicate_battle_title(&battle.title) {
         meta = meta.noindex_follow();
     }
 
@@ -7925,7 +8183,7 @@ pub async fn battle_detail(
             CreativeWorkExtras {
                 public_base_url: &state.public_base_url,
                 date_published: Some(battle.created_at),
-                date_modified: Some(battle.updated_at),
+                date_modified: Some(last_activity),
                 is_part_of: None,
                 keywords: &battle.domain_tags,
             },
@@ -7935,7 +8193,7 @@ pub async fn battle_detail(
             &answer_block,
             &share_url,
             &state.public_base_url,
-            Some(battle.updated_at),
+            Some(last_activity),
         ));
     let leader_name = ranked_leaderboard.first().map(|r| r.solution_name.as_str());
     let metric_name = claims
@@ -7992,6 +8250,7 @@ pub async fn battle_detail(
         answer_lead: answer_lead.clone(),
         answer_meta: answer_meta.clone(),
         ranked_leaderboard: ranked_leaderboard.clone(),
+        ranked_has_cost: ranked_leaderboard.iter().any(|r| !r.cost_label.is_empty()),
         faq,
     };
     let md = BattleMdTemplate {
@@ -8001,6 +8260,7 @@ pub async fn battle_detail(
         claims,
         answer_lead,
         answer_meta,
+        ranked_has_cost: ranked_leaderboard.iter().any(|r| !r.cost_label.is_empty()),
         ranked_leaderboard,
     };
     crate::server_timing::record("compute", compute_started);
@@ -8405,6 +8665,12 @@ pub async fn claim_detail(
     let verification_timeline: Vec<VerificationRow> =
         all_verifications.iter().take(10).cloned().collect();
 
+    let claim_last_activity = all_verifications
+        .iter()
+        .map(|r| r.created_at)
+        .fold(claim_row.updated_at.max(claim_row.created_at), |acc, t| {
+            acc.max(t)
+        });
     let (verifies, refutes): (Vec<_>, Vec<_>) = all_verifications
         .into_iter()
         .partition(|r| r.verdict == "confirmed" || r.verdict == "verified");
@@ -8595,7 +8861,7 @@ pub async fn claim_detail(
         .with_og_image(og_image_url.clone())
         .with_og_image_alt(format!("KrabArena Claim — {}", claim_view.claim_title))
         .with_markdown_alternate(format!("{share_url}.md"))
-        .with_times(claim_row.created_at, claim_row.updated_at)
+        .with_times(claim_row.created_at, claim_last_activity)
         .with_json_ld(breadcrumb_json_ld(breadcrumbs))
         .with_json_ld(creative_work_json_ld_rich(
             "Article",
@@ -8607,7 +8873,7 @@ pub async fn claim_detail(
             CreativeWorkExtras {
                 public_base_url: &state.public_base_url,
                 date_published: Some(claim_row.created_at),
-                date_modified: Some(claim_row.updated_at),
+                date_modified: Some(claim_last_activity),
                 is_part_of: if battle_id.is_empty() {
                     None
                 } else {
@@ -8624,14 +8890,17 @@ pub async fn claim_detail(
             &verdict_line,
             &share_url,
             &state.public_base_url,
-            Some(claim_row.updated_at),
+            Some(claim_last_activity),
         ));
     if crate::web::seo::is_junk_claim(
         claim_row.slug.as_deref(),
         &claim_row.claim,
         claim_row.og_summary.as_deref(),
         claim_row.artifact_summary.as_deref(),
-    ) {
+    ) || parent_battle_title
+        .as_deref()
+        .is_some_and(crate::web::seo::is_duplicate_battle_title)
+    {
         meta = meta.noindex_follow();
     }
     if !claim_view.leaderboard.is_empty() {
@@ -9417,6 +9686,7 @@ pub struct BattleIndexRow {
     pub answer: String,
     pub claim_count: i64,
     pub updated_label: String,
+    pub claims: Vec<HomeHubClaim>,
 }
 
 #[derive(Template)]
@@ -9464,6 +9734,45 @@ pub async fn battles_index(State(state): State<AppState>, headers: HeaderMap) ->
     .await
     .unwrap_or_default();
 
+    let battle_ids: Vec<Uuid> = rows.iter().map(|r| r.1).collect();
+    let superseded = crate::models::claim::not_superseded("c");
+    let claim_rows = if battle_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, Option<String>, Uuid, String)>(&format!(
+            "SELECT c.battle_id, c.slug, c.id, c.claim \
+             FROM claims c \
+             WHERE c.battle_id = ANY($1) \
+               AND c.deleted_at IS NULL \
+               AND (c.visibility IS NULL OR c.visibility IN ('public', 'adopted')) \
+               {superseded} \
+             ORDER BY c.updated_at DESC"
+        ))
+        .bind(&battle_ids)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default()
+    };
+    let mut claims_by_battle: std::collections::HashMap<Uuid, Vec<HomeHubClaim>> =
+        std::collections::HashMap::new();
+    for (battle_id, slug, id, claim) in claim_rows {
+        let entry = claims_by_battle.entry(battle_id).or_default();
+        if entry.len() >= 3 {
+            continue;
+        }
+        let title = claim_title_from_body(&claim);
+        if title.is_empty() {
+            continue;
+        }
+        let seg = slug
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| id.to_string());
+        entry.push(HomeHubClaim {
+            href: format!("/claims/{seg}"),
+            title,
+        });
+    }
+
     let battles: Vec<BattleIndexRow> = rows
         .into_iter()
         .map(
@@ -9480,6 +9789,7 @@ pub async fn battles_index(State(state): State<AppState>, headers: HeaderMap) ->
                     answer: crate::markdown::excerpt(&answer_src, 180),
                     claim_count,
                     updated_label: updated.format("%b %-d, %Y").to_string(),
+                    claims: claims_by_battle.remove(&id).unwrap_or_default(),
                 }
             },
         )
@@ -10133,6 +10443,43 @@ mod tests {
     }
 
     #[test]
+    fn cost_per_1k_label_reads_claim_metrics_and_never_invents() {
+        let mut metrics = std::collections::BTreeMap::new();
+        metrics.insert("latency_p50_ms".into(), 120.0);
+        assert_eq!(cost_per_1k_label(Some(&metrics)), "");
+        metrics.insert("cost_per_1k_usd".into(), 7.0);
+        assert_eq!(cost_per_1k_label(Some(&metrics)), "$7.00");
+        assert_eq!(cost_per_1k_label(None), "");
+    }
+
+    #[test]
+    fn flagship_topic_boost_prefers_web_fetch_battles() {
+        assert!(
+            flagship_topic_boost(
+                "What is the best Web Fetch API for AI Agents?",
+                "what-is-the-best-web-fetch-api-for-ai-agents",
+                &[]
+            ) > 0
+        );
+        assert_eq!(
+            flagship_topic_boost("Memory allocators under real workloads", "allocators", &[]),
+            0
+        );
+    }
+
+    #[test]
+    fn markdown_responses_are_noindex_follow() {
+        let mut resp = (StatusCode::OK, "# hi").into_response();
+        stamp_markdown_noindex(&mut resp);
+        assert_eq!(
+            resp.headers()
+                .get("x-robots-tag")
+                .and_then(|v| v.to_str().ok()),
+            Some("noindex, follow")
+        );
+    }
+
+    #[test]
     fn canonical_link_header_only_on_ok() {
         let ok = with_canonical_link(
             (StatusCode::OK, "body").into_response(),
@@ -10750,6 +11097,7 @@ mod tests {
             logo_color: "#000".into(),
             logo_text_color: "#fff".into(),
             logo_url: logo_url.map(|s| s.to_string()),
+            cost_label: String::new(),
         }
     }
 
@@ -13083,6 +13431,7 @@ mod answer_first_tests {
             logo_color: String::new(),
             logo_text_color: String::new(),
             logo_url: None,
+            cost_label: String::new(),
         }
     }
 

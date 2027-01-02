@@ -191,6 +191,10 @@ fn markdown_response(status: StatusCode, body: String, negotiated: bool) -> Resp
     if negotiated {
         h.insert(header::VARY, negotiated_vary());
     }
+    h.insert(
+        axum::http::HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static("noindex, follow"),
+    );
     resp
 }
 

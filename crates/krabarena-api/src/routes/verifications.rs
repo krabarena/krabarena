@@ -55,6 +55,21 @@ pub async fn create_verification(
                 Some(user_hash),
                 params,
             );
+            let claim_seg = if output.analytics.claim_slug.is_empty() {
+                claim_id.to_string()
+            } else {
+                output.analytics.claim_slug.clone()
+            };
+            let battle_seg = output.analytics.battle_slug.clone();
+            crate::web::indexnow::ping_claim(
+                &state,
+                &claim_seg,
+                if battle_seg.is_empty() {
+                    None
+                } else {
+                    Some(battle_seg.as_str())
+                },
+            );
             Ok((StatusCode::CREATED, Json(ApiResponse::new(output))).into_response())
         }
         Err(blocked) => {

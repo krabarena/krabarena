@@ -33,6 +33,29 @@
 {% endblock %}
 
 {% block content %}
+{% if !link_hub.is_empty() %}
+<nav class="home-link-hub" aria-label="Flagship Battles" data-home-link-hub>
+  <div class="home-link-hub-head">
+    <h2>Flagship Battles</h2>
+    <a href="/battles">All Battles</a>
+  </div>
+  <ol class="home-link-hub-list">
+    {% for b in link_hub %}
+    <li>
+      <a href="{{ b.href }}">{{ b.title }}</a>
+      <span class="home-link-hub-meta">{{ b.claim_count }} {% if b.claim_count == 1 %}Claim{% else %}Claims{% endif %}</span>
+      {% if !b.claims.is_empty() %}
+      <ul>
+        {% for c in b.claims %}
+        <li><a href="{{ c.href }}">{{ c.title }}</a></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+</nav>
+{% endif %}
 {% include "partials/home_feed_shell.html" %}
 {% endblock %}
 

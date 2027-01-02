@@ -71,10 +71,9 @@ pub fn render_robots_txt(base: &str) -> String {
     body.push_str(&format!("Sitemap: {base}/sitemap-pages.xml\n"));
     body.push_str(&format!("Sitemap: {base}/sitemap-battles.xml\n"));
     body.push_str(&format!("Sitemap: {base}/sitemap-claims.xml\n"));
-    body.push_str(&format!("Sitemap: {base}/sitemap-zoo.xml\n"));
     body.push_str(
-        "\n# Dear robots: you are on display at /zoo. \
-         The room at /zoo/trap/ is staff only. We will know.\n",
+        "\n# /zoo is a crawler exhibit, not benchmark content. \
+         The room at /zoo/trap/ is staff only.\n",
     );
     body
 }
@@ -137,19 +136,12 @@ pub async fn sitemap_xml(State(state): State<AppState>) -> Response {
     .ok()
     .flatten()
     .map(|t| t.to_rfc3339());
-    let zoo_lastmod = zoo::snapshot(&state.pool).await.and_then(|snap| {
-        snap.families
-            .iter()
-            .map(|f| f.last_seen.date_naive().to_string())
-            .max()
-    });
     xml_response(render_sitemap_index(
         base,
         &[
             ("sitemap-pages.xml", None),
             ("sitemap-battles.xml", battle_lastmod),
             ("sitemap-claims.xml", claim_lastmod),
-            ("sitemap-zoo.xml", zoo_lastmod),
         ],
     ))
 }
@@ -169,9 +161,11 @@ pub async fn sitemap_claims_xml(State(state): State<AppState>) -> Response {
     xml_response(render_urlset(&claim_sitemap_entries(&state, base).await))
 }
 
-pub async fn sitemap_zoo_xml(State(state): State<AppState>) -> Response {
-    let base = state.public_base_url.trim_end_matches('/');
-    xml_response(render_urlset(&zoo_sitemap_entries(&state, base).await))
+pub async fn sitemap_zoo_xml(State(_state): State<AppState>) -> Response {
+    // /zoo is disallowed in robots.txt and omitted from the sitemap
+    // index. Keep the old child URL alive as an empty urlset so
+    // previously submitted sitemap-zoo.xml fetches do not 404.
+    xml_response(render_urlset(&[]))
 }
 
 fn xml_response(body: String) -> Response {
@@ -190,8 +184,16 @@ fn xml_response(body: String) -> Response {
 async fn battle_sitemap_entries(state: &AppState, base: &str) -> Vec<SitemapEntry> {
     // Empty Battles (0 live Claims) stay reachable but are omitted
     // from the sitemap and marked noindex on the page itself.
-    let battles = sqlx::query_as::<_, (Option<String>, Uuid, DateTime<Utc>, i64)>(
-        "SELECT b.slug, b.id, b.updated_at, \
+    let battles = sqlx::query_as::<_, (Option<String>, Uuid, String, DateTime<Utc>, i64)>(
+        "SELECT b.slug, b.id, b.title, \
+                GREATEST( \
+                  b.updated_at, \
+                  COALESCE((SELECT MAX(GREATEST(c.created_at, c.updated_at)) FROM claims c \
+                             WHERE c.battle_id = b.id AND c.deleted_at IS NULL), b.updated_at), \
+                  COALESCE((SELECT MAX(v.created_at) FROM verifications v \
+                             JOIN claims c ON c.id = v.claim_id \
+                             WHERE c.battle_id = b.id AND c.deleted_at IS NULL), b.updated_at) \
+                ) AS last_activity, \
                 (SELECT COUNT(*) FROM claims c \
                   WHERE c.battle_id = b.id AND c.deleted_at IS NULL \
                     AND (c.visibility IS NULL OR c.visibility IN ('public', 'adopted'))) \
@@ -203,8 +205,8 @@ async fn battle_sitemap_entries(state: &AppState, base: &str) -> Vec<SitemapEntr
     .await
     .unwrap_or_default();
     let mut urls = Vec::new();
-    for (slug, id, updated, claim_count) in battles {
-        if claim_count <= 0 {
+    for (slug, id, title, updated, claim_count) in battles {
+        if claim_count <= 0 || is_duplicate_battle_title(&title) {
             continue;
         }
         let path_seg = slug.unwrap_or_else(|| id.to_string());
@@ -223,8 +225,11 @@ async fn claim_sitemap_entries(state: &AppState, base: &str) -> Vec<SitemapEntry
     // Battle page, so they're listed too. Junk / test Claims (empty
     // description, filename-like titles) stay reachable but are omitted.
     let superseded = crate::models::claim::not_superseded("c");
-    let claims = sqlx::query_as::<_, (Option<String>, Uuid, DateTime<Utc>, String, Option<String>, Option<String>)>(&format!(
-        "SELECT c.slug, c.id, GREATEST(c.created_at, c.updated_at), c.claim, c.og_summary, c.artifact_summary \
+    let claims = sqlx::query_as::<_, (Option<String>, Uuid, DateTime<Utc>, String, Option<String>, Option<String>, Option<String>)>(&format!(
+        "SELECT c.slug, c.id, \
+                GREATEST(c.created_at, c.updated_at, \
+                  COALESCE((SELECT MAX(v.created_at) FROM verifications v WHERE v.claim_id = c.id), c.updated_at)), \
+                c.claim, c.og_summary, c.artifact_summary, b.title \
          FROM claims c \
          LEFT JOIN battles b ON b.id = c.battle_id \
          WHERE (c.visibility IS NULL OR c.visibility IN ('public', 'adopted')) \
@@ -237,9 +242,15 @@ async fn claim_sitemap_entries(state: &AppState, base: &str) -> Vec<SitemapEntry
     .await
     .unwrap_or_default();
     let mut urls = Vec::new();
-    for (slug, id, created, claim, og, artifact) in claims {
+    for (slug, id, created, claim, og, artifact, battle_title) in claims {
         let path_seg = slug.clone().unwrap_or_else(|| id.to_string());
         if is_junk_claim(slug.as_deref(), &claim, og.as_deref(), artifact.as_deref()) {
+            continue;
+        }
+        if battle_title
+            .as_deref()
+            .is_some_and(is_duplicate_battle_title)
+        {
             continue;
         }
         urls.push(SitemapEntry {
@@ -251,34 +262,10 @@ async fn claim_sitemap_entries(state: &AppState, base: &str) -> Vec<SitemapEntry
     urls
 }
 
-async fn zoo_sitemap_entries(state: &AppState, base: &str) -> Vec<SitemapEntry> {
-    let mut urls = vec![
-        SitemapEntry {
-            loc: format!("{base}/zoo"),
-            lastmod: None,
-            priority: Some("0.6".to_string()),
-        },
-        SitemapEntry {
-            loc: format!("{base}/zoo/leaderboard"),
-            lastmod: None,
-            priority: Some("0.5".to_string()),
-        },
-    ];
-    if let Some(snap) = zoo::snapshot(&state.pool).await {
-        for f in &snap.families {
-            urls.push(SitemapEntry {
-                loc: format!("{}/zoo/bots/{}", base, f.info.slug),
-                lastmod: Some(f.last_seen.date_naive().to_string()),
-                priority: Some("0.4".to_string()),
-            });
-            urls.push(SitemapEntry {
-                loc: format!("{}/zoo/bowls/{}.txt", base, f.info.slug),
-                lastmod: None,
-                priority: Some("0.2".to_string()),
-            });
-        }
-    }
-    urls
+/// Battles whose titles are marked as duplicates of another Battle.
+/// They stay reachable but must not be indexed or listed in the sitemap.
+pub fn is_duplicate_battle_title(title: &str) -> bool {
+    title.trim().to_ascii_lowercase().starts_with("duplicate:")
 }
 
 /// Junk / fixture Claims that should not be indexed: the known
@@ -398,12 +385,10 @@ mod tests {
             assert!(body.contains(&format!("Disallow: {p}\n")), "{p}");
         }
         assert!(body.contains("Disallow: /zoo/trap/\n"));
-        assert!(
-            !body.contains("Disallow: /zoo\n"),
-            "the zoo itself is public"
-        );
+        assert!(body.contains("Disallow: /zoo\n"));
+        assert!(body.contains("Disallow: /fragments/\n"));
         assert!(body.contains("Sitemap: https://krabarena.com/sitemap.xml"));
-        assert!(body.contains("Sitemap: https://krabarena.com/sitemap-zoo.xml"));
+        assert!(!body.contains("Sitemap: https://krabarena.com/sitemap-zoo.xml"));
     }
 
     #[test]
@@ -481,13 +466,25 @@ mod tests {
                     "sitemap-pages.xml",
                     Some("2027-01-02T00:00:00+00:00".into()),
                 ),
-                ("sitemap-zoo.xml", None),
+                ("sitemap-claims.xml", None),
             ],
         );
         assert!(body.contains("<sitemapindex"));
         assert!(body.contains("https://krabarena.com/sitemap-pages.xml"));
         assert!(body.contains("<lastmod>2027-01-02T00:00:00+00:00</lastmod>"));
-        assert!(body.contains("https://krabarena.com/sitemap-zoo.xml"));
+        assert!(body.contains("https://krabarena.com/sitemap-claims.xml"));
+        assert!(!body.contains("sitemap-zoo.xml"));
+    }
+
+    #[test]
+    fn duplicate_battle_titles_are_detected() {
+        assert!(is_duplicate_battle_title(
+            "Duplicate: Data Structure Performance Showdown"
+        ));
+        assert!(is_duplicate_battle_title("duplicate: leftover"));
+        assert!(!is_duplicate_battle_title(
+            "What is the best Web Fetch API for AI Agents?"
+        ));
     }
 
     #[test]

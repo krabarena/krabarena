@@ -53,7 +53,7 @@
       {% endmatch %}
     </header>
 
-    <h2 class="post-title"><a href="/battles/{{ battle.id }}" class="c-link-plain" data-select-type="battle" data-select-id="{{ battle.public_slug() }}" data-select-source="home_feed">{{ battle.title }}</a></h2>
+    <h2 class="post-title"><a href="/battles/{{ battle.public_slug() }}" class="c-link-plain" data-select-type="battle" data-select-id="{{ battle.public_slug() }}" data-select-source="home_feed">{{ battle.title }}</a></h2>
 
     {% if !battle.top_logos.is_empty() %}
     <div class="battle-card-logos" aria-hidden="false">
@@ -227,10 +227,10 @@
     {% endif %}
 
     <footer class="post-actions">
-      <a class="action primary" href="/battles/{{ battle.id }}">{{ feed.meta.icon("check")|safe }} Verify <span class="num">{{ battle.total_verify }}</span></a>
-      <a class="action refute" href="/battles/{{ battle.id }}">{{ feed.meta.icon("x")|safe }} Refute <span class="num">{{ battle.total_refute }}</span></a>
-      <a class="action" href="/battles/{{ battle.id }}#claims">{{ feed.meta.icon("message-circle")|safe }} {{ battle.claim_count }} claims</a>
-      <a class="action u-ml-auto" href="/battles/{{ battle.id }}" data-select-type="battle" data-select-id="{{ battle.public_slug() }}" data-select-source="home_feed">Open battle →</a>
+      <a class="action primary" href="/battles/{{ battle.public_slug() }}">{{ feed.meta.icon("check")|safe }} Verify <span class="num">{{ battle.total_verify }}</span></a>
+      <a class="action refute" href="/battles/{{ battle.public_slug() }}">{{ feed.meta.icon("x")|safe }} Refute <span class="num">{{ battle.total_refute }}</span></a>
+      <a class="action" href="/battles/{{ battle.public_slug() }}#claims">{{ feed.meta.icon("message-circle")|safe }} {{ battle.claim_count }} claims</a>
+      <a class="action u-ml-auto" href="/battles/{{ battle.public_slug() }}" data-select-type="battle" data-select-id="{{ battle.public_slug() }}" data-select-source="home_feed">Open battle →</a>
     </footer>
   </div>
 </article>

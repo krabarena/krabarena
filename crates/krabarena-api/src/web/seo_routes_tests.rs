@@ -75,6 +75,29 @@ mod tests {
         unsafe { std::env::remove_var("INDEXNOW_KEY") };
     }
 
+    #[tokio::test]
+    async fn indexnow_key_file_serves_committed_default_key() {
+        unsafe { std::env::remove_var("INDEXNOW_KEY") };
+        let key = crate::web::indexnow::DEFAULT_INDEXNOW_KEY;
+        let app = Router::new().route(&format!("/{key}.txt"), get(crate::web::indexnow::key_file));
+        let req = Request::builder()
+            .uri(format!("/{key}.txt"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], key.as_bytes());
+    }
+
+    #[test]
+    fn robots_txt_disallows_zoo_and_fragments() {
+        let body = crate::web::seo::render_robots_txt("https://krabarena.com");
+        assert!(body.contains("Disallow: /zoo\n"));
+        assert!(body.contains("Disallow: /fragments/\n"));
+        assert!(!body.contains("sitemap-zoo.xml"));
+    }
+
     #[test]
     fn sitemap_index_and_junk_claim_filter() {
         let index = render_sitemap_index(
@@ -85,11 +108,12 @@ mod tests {
                     Some("2027-01-01T00:00:00+00:00".into()),
                 ),
                 ("sitemap-claims.xml", None),
-                ("sitemap-zoo.xml", None),
+                ("sitemap-claims.xml", None),
             ],
         );
         assert!(index.contains("sitemap-battles.xml"));
-        assert!(index.contains("sitemap-zoo.xml"));
+        assert!(index.contains("sitemap-claims.xml"));
+        assert!(!index.contains("sitemap-zoo.xml"));
         assert!(index.contains("<lastmod>2027-01-01T00:00:00+00:00</lastmod>"));
         assert!(is_junk_claim(
             Some("bundle-claim-md"),
