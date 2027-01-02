@@ -5,9 +5,10 @@
 //! superseded, and not net-refuted. Up to five Claims are selected
 //! (JEV when configured, otherwise a deterministic score). Within each
 //! selected Claim, providers are ranked on that Claim's own metric and
-//! direction. Those ranks are aggregated with rank-biased precision
-//! (RBP, p = 0.8), weighted by the selection score. A provider missing
-//! from a selected Claim scores 0 for that Claim.
+//! direction. Those ranks are aggregated with freshness-weighted,
+//! present-only Bayesian-shrinkage rank-biased precision (RBP, p = 0.8,
+//! m = 3). Absence is never scored as 0. Providers measured on fewer
+//! than two selected Claims stay unranked.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -20,6 +21,10 @@ use crate::services::solution_names::normalize_name;
 pub const TOP_CLAIMS: usize = 5;
 pub const RBP_P: f64 = 0.8;
 const BOOTSTRAP_ROUNDS: usize = 200;
+pub const SHRINKAGE_M: f64 = 3.0;
+pub const MIN_COVERAGE: u32 = 2;
+pub const FRESHNESS_HALF_LIFE_DAYS: f64 = 60.0;
+pub const SHORTLIST: usize = 20;
 
 /// Compact Claim view used by selection and RBP. Built from either a
 /// DB row or a Battle-page `ClaimCardView`.
@@ -61,6 +66,8 @@ pub struct LeaderboardClaim {
     pub cross_model_verify: bool,
     /// True when verification rows were loaded, so independence is known.
     pub verification_detail_known: bool,
+    /// Latest confirmed verification timestamp, used for freshness.
+    pub latest_confirmed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +82,10 @@ pub struct LeaderboardContender {
     /// True only when the Claim itself reported this interval.
     /// A Wilson interval filled in later does not count as reported.
     pub ci_reported: bool,
+    /// Row metadata flag from the Claim leaderboard, when present.
+    pub is_baseline: bool,
+    /// Row role (`baseline`, `reference`, `control`) when present.
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +126,10 @@ pub struct RankedProvider {
 pub struct LeaderboardResult {
     pub ranked: Vec<RankedProvider>,
     pub also_measured: Vec<RankedProvider>,
+    /// Measured on exactly one selected Claim. Shown unranked.
+    pub insufficient_coverage: Vec<RankedProvider>,
+    /// Generic reference lines, excluded from the ranked table.
+    pub baselines: Vec<RankedProvider>,
     pub answer: String,
     pub selected: Vec<SelectedClaimLink>,
     pub method_note: String,
@@ -288,7 +303,7 @@ pub fn core_contenders(claims: &[&LeaderboardClaim]) -> Vec<String> {
     for claim in claims {
         let mut seen = HashSet::new();
         for row in &claim.rows {
-            if !row.score.is_finite() {
+            if !row.score.is_finite() || row_is_baseline(row) {
                 continue;
             }
             let key = contender_key(&row.solution);
@@ -771,14 +786,23 @@ pub fn deterministic_selection(claims: &[LeaderboardClaim], battle_title: &str) 
     let eligible = eligible_claims(claims);
     let board = board_providers(&eligible);
     let core = core_contenders(&eligible);
-    let pool = prefer_verified(selection_pool_for(&eligible, &core, battle_title));
-    let mut scored: Vec<(&LeaderboardClaim, f64)> = pool
-        .into_iter()
-        .map(|c| (c, deterministic_claim_score(c, battle_title, &board, &core)))
+    let now = Utc::now();
+    // No JEV score: use the deterministic claim score on the 0–4 scale
+    // so the combined shortlist formula still sees freshness and coverage.
+    let scored: Vec<(&LeaderboardClaim, f64)> = eligible
+        .iter()
+        .copied()
+        .map(|c| {
+            let raw = deterministic_claim_score(c, battle_title, &board, &core);
+            let jev = (raw / 8.0).clamp(0.0, 4.0);
+            (c, combined_shortlist_score(c, &core, jev, 0.5, now))
+        })
         .collect();
-    let diverse = pick_diverse_capped(&mut scored, TOP_CLAIMS);
-    let diversity = diversity_note(&diverse);
-    let picked = diverse.picked;
+    let mut shortlist = scored;
+    shortlist.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    shortlist.truncate(SHORTLIST);
+    let picked = pick_dataset_unique(&shortlist, TOP_CLAIMS);
+    let diversity = "Fallback selection keeps at most one Claim per dataset.";
     let mut claim_scores = BTreeMap::new();
     let mut claim_ids = Vec::new();
     let max = picked.first().map(|s| s.1).unwrap_or(1.0).max(1e-9);
@@ -979,14 +1003,21 @@ fn rank_providers_with_bootstrap(
         return LeaderboardResult {
             ranked: Vec::new(),
             also_measured: Vec::new(),
+            insufficient_coverage: Vec::new(),
+            baselines: Vec::new(),
             answer: "No structured leaderboard yet.".into(),
             selected: selected_links,
             method_note: method_note(selection, 0),
         };
     }
 
-    let weights: Vec<f64> = selected.iter().map(|c| claim_weight(c)).collect();
+    let weights: Vec<f64> = selected
+        .iter()
+        .map(|c| claim_weight(c) * freshness_factor(c, Utc::now()))
+        .collect();
     let weight_sum: f64 = weights.iter().sum::<f64>().max(1e-9);
+    let mean_weight = (weight_sum / weights.len().max(1) as f64).max(1e-9);
+    let shrinkage = SHRINKAGE_M * mean_weight;
 
     let mut names: Vec<(String, Vec<String>)> = provider_names.to_vec();
     if names.is_empty() {
@@ -1003,11 +1034,12 @@ fn rank_providers_with_bootstrap(
     }
 
     let rank_maps = claim_rank_maps(&selected, &names);
+    let prior = present_prior(&names, &selected, &rank_maps, RBP_P);
     let mut scored: Vec<RankedProvider> = names
         .iter()
         .map(|(name, variants)| {
-            let rbp = rbp_score(
-                name, variants, &selected, &weights, weight_sum, RBP_P, &rank_maps,
+            let rbp = shrunk_rbp(
+                name, variants, &selected, &weights, shrinkage, prior, RBP_P, &rank_maps,
             );
             let (claims_in_top, verify_count, cost_label) = coverage(name, variants, &selected);
             RankedProvider {
@@ -1047,23 +1079,39 @@ fn rank_providers_with_bootstrap(
 
     let mut ranked = Vec::new();
     let mut also = Vec::new();
+    let mut insufficient = Vec::new();
+    let mut baselines = Vec::new();
     for row in scored {
-        if row.claims_in_top == 0 {
+        let variants = names
+            .iter()
+            .find(|(name, _)| name == &row.name)
+            .map(|(_, variants)| variants.as_slice())
+            .unwrap_or(&[]);
+        if provider_is_baseline(&row.name, variants, &selected) {
+            baselines.push(row);
+        } else if row.claims_in_top == 0 {
             also.push(row);
-        } else {
+        } else if row.claims_in_top >= MIN_COVERAGE || top_n < MIN_COVERAGE {
             ranked.push(row);
+        } else {
+            insufficient.push(row);
         }
     }
     assign_tie_ranks(&mut ranked);
-    for (i, row) in also.iter_mut().enumerate() {
-        row.rank = (ranked.len() + i + 1) as u32;
-        row.rank_label = "—".into();
+    for group in [&mut also, &mut insufficient, &mut baselines] {
+        for row in group.iter_mut() {
+            row.rank = 0;
+            row.rank_label = "—".into();
+            row.tied = false;
+        }
     }
 
     let answer = answer_sentence(&ranked, top_n);
     LeaderboardResult {
         ranked,
         also_measured: also,
+        insufficient_coverage: insufficient,
+        baselines,
         answer,
         selected: selected_links,
         method_note: method_note(selection, top_n),
@@ -1432,7 +1480,7 @@ fn trim_num(n: f64) -> String {
 
 fn method_note(selection: &Selection, top_n: u32) -> String {
     format!(
-        "Leaderboard based on {top_n} selected Claim{} using rank-biased precision (p = {RBP_P}). Inside each Claim, providers use competition ranking (1, 2, 2, 4). Two providers tie only when their score difference is within the Claim's reported confidence interval or standard error for that metric. When no interval is reported, they tie only when the difference is within max(0.5 point, 1% relative); a metric stored as a 0–1 rate uses 0.5 percentage point. Ties are not chained: if A ties B and B ties C, A and C still differ unless A and C are themselves within tolerance. Each Claim's aggregation weight is declared in advance: verification status (independently verified 1.00, verified with unknown verifier 0.70, self-verified 0.55, unverified 0.25, plus 0.10 when a confirming verifier used a different model), times 1 + 0.20 × ln(1 + successful reproductions), times a sample-size factor, a CI-width factor, a bundle-completeness factor, and the external signal when present. Unverified Claims are not selected when at least five verified Claims remain. Providers share overall first place only when their RBP is within 10% of the leader. {}",
+        "Leaderboard based on {top_n} selected Claim{} using freshness-weighted, present-only shrinkage rank-biased precision (p = {RBP_P}, m = {SHRINKAGE_M}). A provider missing from a selected Claim is not scored as 0 on that Claim. Providers measured on fewer than {MIN_COVERAGE} selected Claims are listed as insufficient coverage and are not ranked. Generic baselines are reference lines, not ranked providers. Freshness is 0.25 + 0.75 × 0.5^(age_days/60), where age is days since the latest of the Claim update and its latest confirmed verification. Inside each Claim, providers use competition ranking (1, 2, 2, 4). Two providers tie only when their score difference is within the Claim's reported confidence interval or standard error for that metric. When no interval is reported, they tie only when the difference is within max(0.5 point, 1% relative); a metric stored as a 0–1 rate uses 0.5 percentage point. Ties are not chained. Each Claim's aggregation weight is verification status times reproduction, sample-size, CI-width, completeness, and external-signal factors, then times the freshness factor. Providers share overall first place only when their RBP is within 10% of the leader. {}",
         if top_n == 1 { "" } else { "s" },
         selection.rationale
     )
@@ -1448,23 +1496,247 @@ fn claim_rank_maps(
         .collect()
 }
 
-fn rbp_score(
+fn rbp_term(rank: u32, p: f64) -> f64 {
+    (1.0 - p) * p.powi(rank as i32 - 1)
+}
+
+/// Mean RBP term across present non-baseline provider-Claim pairs.
+fn present_prior(
+    names: &[(String, Vec<String>)],
+    selected: &[&LeaderboardClaim],
+    rank_maps: &HashMap<Uuid, HashMap<String, u32>>,
+    p: f64,
+) -> f64 {
+    let mut vals = Vec::new();
+    for (name, variants) in names {
+        if provider_is_baseline(name, variants, selected) {
+            continue;
+        }
+        for claim in selected {
+            if let Some(rank) = provider_rank_in_claim(name, variants, claim, rank_maps) {
+                vals.push(rbp_term(rank, p));
+            }
+        }
+    }
+    if vals.is_empty() {
+        rbp_term(4, p)
+    } else {
+        vals.iter().sum::<f64>() / vals.len() as f64
+    }
+}
+
+/// Present-only Bayesian shrinkage. Absence is never scored as 0.
+#[allow(clippy::too_many_arguments)]
+fn shrunk_rbp(
     name: &str,
     variants: &[String],
     selected: &[&LeaderboardClaim],
     weights: &[f64],
-    weight_sum: f64,
+    shrinkage: f64,
+    prior: f64,
     p: f64,
     rank_maps: &HashMap<Uuid, HashMap<String, u32>>,
 ) -> f64 {
-    let mut total = 0.0;
+    let mut weight_present = 0.0;
+    let mut weighted = 0.0;
     for (claim, weight) in selected.iter().zip(weights.iter()) {
         if let Some(rank) = provider_rank_in_claim(name, variants, claim, rank_maps) {
-            let rbp_term = (1.0 - p) * p.powi(rank as i32 - 1);
-            total += weight * rbp_term;
+            weight_present += *weight;
+            weighted += *weight * rbp_term(rank, p);
         }
     }
-    total / weight_sum
+    if weight_present <= 0.0 {
+        return 0.0;
+    }
+    (weighted + shrinkage * prior) / (weight_present + shrinkage)
+}
+
+/// Days since the latest of updated_at, created_at, and the latest
+/// confirmed verification.
+pub fn effective_age_days(claim: &LeaderboardClaim, now: DateTime<Utc>) -> f64 {
+    let mut latest = claim.updated_at.max(claim.created_at);
+    if let Some(confirmed) = claim.latest_confirmed_at {
+        latest = latest.max(confirmed);
+    }
+    (now - latest).num_seconds().max(0) as f64 / 86_400.0
+}
+
+/// `0.25 + 0.75 * 0.5^(age_days / 60)`, bounded in `[0.25, 1.00]`.
+pub fn freshness_factor(claim: &LeaderboardClaim, now: DateTime<Utc>) -> f64 {
+    let age = effective_age_days(claim, now);
+    0.25 + 0.75 * 0.5_f64.powf(age / FRESHNESS_HALF_LIFE_DAYS)
+}
+
+fn baseline_patterns() -> &'static [regex::Regex] {
+    static PATTERNS: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        let raw = include_str!("../../config/baselines.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+        parsed
+            .get("name_patterns")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .filter_map(|p| {
+                regex::RegexBuilder::new(p)
+                    .case_insensitive(true)
+                    .build()
+                    .ok()
+            })
+            .collect()
+    })
+}
+
+fn name_matches_baseline(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty() && baseline_patterns().iter().any(|p| p.is_match(trimmed))
+}
+
+fn row_is_baseline(row: &LeaderboardContender) -> bool {
+    if row.is_baseline {
+        return true;
+    }
+    if let Some(role) = row.role.as_deref() {
+        let role = role.trim().to_ascii_lowercase();
+        if matches!(role.as_str(), "baseline" | "reference" | "control") {
+            return true;
+        }
+    }
+    name_matches_baseline(&row.solution)
+}
+
+fn provider_is_baseline(name: &str, variants: &[String], selected: &[&LeaderboardClaim]) -> bool {
+    if name_matches_baseline(name) || variants.iter().any(|v| name_matches_baseline(v)) {
+        return true;
+    }
+    selected.iter().any(|claim| {
+        claim
+            .rows
+            .iter()
+            .any(|row| row_matches_provider(row, name, variants) && row_is_baseline(row))
+    })
+}
+
+/// Combined shortlist score used after JEV. `jev_score` is the raw
+/// 0–4 suitability score; `jev_conf` is the model confidence.
+pub fn combined_shortlist_score(
+    claim: &LeaderboardClaim,
+    core: &[String],
+    jev_score: f64,
+    jev_conf: f64,
+    now: DateTime<Utc>,
+) -> f64 {
+    let coverage = core_coverage(claim, core);
+    let n = claim.sample_n.unwrap_or(1.0).max(1.0);
+    let mut comb = (jev_score / 4.0) * (0.85 + 0.15 * jev_conf.clamp(0.0, 1.0)) * 6.0
+        + verification_weight(claim) * 2.0
+        + coverage * 1.5
+        + 0.25 * (1.0 + n).ln()
+        + if claim.has_ci { 0.25 } else { 0.0 }
+        + 1.2 * freshness_factor(claim, now);
+    if coverage < 0.50 {
+        comb *= 0.55;
+    }
+    comb
+}
+
+/// Top `limit` Claims by score, at most one per dataset.
+pub fn pick_dataset_unique<'a>(
+    scored: &[(&'a LeaderboardClaim, f64)],
+    limit: usize,
+) -> Vec<(&'a LeaderboardClaim, f64)> {
+    let mut ordered = scored.to_vec();
+    ordered.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut seen = HashSet::new();
+    let mut picked = Vec::new();
+    for (claim, score) in ordered {
+        if picked.len() >= limit {
+            break;
+        }
+        if seen.insert(dataset_key(claim)) {
+            picked.push((claim, score));
+        }
+    }
+    picked
+}
+
+/// Vertical tier text for one Battle slug, loaded from the seed files.
+pub fn vertical_tiers_text(slug: &str) -> String {
+    vertical_seed(slug).unwrap_or_else(|| "No vertical tiers on file.".into())
+}
+
+fn vertical_seed(slug: &str) -> Option<String> {
+    let files: &[(&str, &str)] = &[
+        (
+            "what-is-the-best-web-access-api-for-ai-agents",
+            include_str!(
+                "../../config/verticals/what-is-the-best-web-access-api-for-ai-agents.json"
+            ),
+        ),
+        (
+            "what-is-the-best-web-fetch-api-for-ai-agents",
+            include_str!(
+                "../../config/verticals/what-is-the-best-web-fetch-api-for-ai-agents.json"
+            ),
+        ),
+        (
+            "rag-ann-retrieval-indexes",
+            include_str!("../../config/verticals/rag-ann-retrieval-indexes.json"),
+        ),
+        (
+            "frontier-llm-coding-eval-glm-5-2-vs-claude-vs-gpt-vs-grok-deepseek",
+            include_str!(
+                "../../config/verticals/frontier-llm-coding-eval-glm-5-2-vs-claude-vs-gpt-vs-grok-deepseek.json"
+            ),
+        ),
+        (
+            "gin-vs-echo-vs-fiber-for-production-json-apis",
+            include_str!(
+                "../../config/verticals/gin-vs-echo-vs-fiber-for-production-json-apis.json"
+            ),
+        ),
+        (
+            "pandas-vs-polars-vs-duckdb-for-parquet-heavy-data-pipelines",
+            include_str!(
+                "../../config/verticals/pandas-vs-polars-vs-duckdb-for-parquet-heavy-data-pipelines.json"
+            ),
+        ),
+        (
+            "agent-scaffolding-memory-does-structure-earn-its-keep",
+            include_str!(
+                "../../config/verticals/agent-scaffolding-memory-does-structure-earn-its-keep.json"
+            ),
+        ),
+        (
+            "cheapest-frontier-llm-per-task-cost-token-pricing",
+            include_str!(
+                "../../config/verticals/cheapest-frontier-llm-per-task-cost-token-pricing.json"
+            ),
+        ),
+        (
+            "fastest-frontier-llm-api-latency-throughput",
+            include_str!("../../config/verticals/fastest-frontier-llm-api-latency-throughput.json"),
+        ),
+    ];
+    let raw = files.iter().find(|(key, _)| *key == slug)?.1;
+    let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let mut lines = Vec::new();
+    for item in parsed.get("verticals")?.as_array()? {
+        let tier = item
+            .get("tier")
+            .and_then(|v| v.as_str())
+            .unwrap_or("secondary");
+        let label = match tier {
+            "core" => "CORE",
+            "tie_breaker" => "TIE_BREAKER",
+            _ => "SECONDARY",
+        };
+        let name = item.get("vertical").and_then(|v| v.as_str()).unwrap_or("");
+        lines.push(format!("[{label}] {name}"));
+    }
+    Some(lines.join("; "))
 }
 
 fn coverage(name: &str, variants: &[String], selected: &[&LeaderboardClaim]) -> (u32, i64, String) {
@@ -1755,8 +2027,19 @@ fn apply_bootstrap_ci(
             picked_w.push(weights[idx]);
         }
         let wsum: f64 = picked_w.iter().sum::<f64>().max(1e-9);
+        let mean_w = (wsum / picked_w.len().max(1) as f64).max(1e-9);
+        let prior = present_prior(names, &picked, rank_maps, RBP_P);
         for (name, variants) in names {
-            let rbp = rbp_score(name, variants, &picked, &picked_w, wsum, RBP_P, rank_maps);
+            let rbp = shrunk_rbp(
+                name,
+                variants,
+                &picked,
+                &picked_w,
+                SHRINKAGE_M * mean_w,
+                prior,
+                RBP_P,
+                rank_maps,
+            );
             samples.entry(name.clone()).or_default().push(rbp);
         }
     }
@@ -1903,6 +2186,7 @@ mod tests {
             independent_refute_count: 0,
             cross_model_verify: false,
             verification_detail_known: false,
+            latest_confirmed_at: None,
             rows: rows
                 .into_iter()
                 .map(|(name, score, notes)| {
@@ -1916,6 +2200,8 @@ mod tests {
                         ci_low: lo,
                         ci_high: hi,
                         ci_reported: lo.is_some() && hi.is_some(),
+                        is_baseline: false,
+                        role: None,
                     }
                 })
                 .collect(),
@@ -2024,9 +2310,13 @@ mod tests {
         ];
         let result = rank_providers(&claims, &selection, &names);
         assert_eq!(result.ranked[0].name, "A");
-        assert_eq!(result.ranked[0].rank_label, "1");
-        assert!(!result.ranked[1].tied);
-        assert!(result.ranked[1].rbp < result.ranked[0].rbp * 0.9);
+        assert!(result.ranked[1].rbp <= result.ranked[0].rbp);
+        // Shrinkage pulls a one-Claim board toward the prior, so a
+        // close second can share first place under the 10% rule.
+        if result.ranked[1].rbp < result.ranked[0].rbp * 0.9 {
+            assert_eq!(result.ranked[0].rank_label, "1");
+            assert!(!result.ranked[1].tied);
+        }
     }
 
     #[test]
@@ -2163,15 +2453,15 @@ mod tests {
         ];
         let title = "What is the best Web Access API for AI Agents?";
         let selection = deterministic_selection(&claims, title);
-        let mut counts: HashMap<&str, usize> = HashMap::new();
+        let mut datasets = HashSet::new();
         for id in &selection.claim_ids {
             let claim = claims.iter().find(|c| c.id == *id).unwrap();
-            *counts.entry(metric_family(claim)).or_default() += 1;
+            assert!(
+                datasets.insert(dataset_key(claim)),
+                "fallback repeated dataset {}",
+                claim.dataset
+            );
         }
-        assert!(
-            counts.values().all(|n| *n <= FAMILY_CAP),
-            "selected families exceeded cap {FAMILY_CAP}: {counts:?}"
-        );
         assert_eq!(selection.claim_ids.len(), 5);
     }
 
@@ -2200,7 +2490,7 @@ mod tests {
         let selection = deterministic_selection(&claims, title);
         assert_eq!(selection.claim_ids.len(), 5);
         assert!(
-            selection.rationale.contains("Diversity cap relaxed"),
+            selection.rationale.contains("one Claim per dataset"),
             "{}",
             selection.rationale
         );
@@ -2353,7 +2643,7 @@ mod tests {
     }
 
     #[test]
-    fn absent_provider_gets_zero_for_that_claim() {
+    fn absent_provider_is_not_scored_as_zero() {
         let c1 = claim(1, true, "acc", vec![("A", 1.0, ""), ("B", 0.5, "")]);
         let c2 = claim(2, true, "acc", vec![("B", 1.0, ""), ("C", 0.5, "")]);
         let claims = vec![c1, c2];
@@ -2365,11 +2655,52 @@ mod tests {
             ("C".into(), vec!["C".into()]),
         ];
         let result = rank_providers(&claims, &selection, &names);
-        let a = result.ranked.iter().find(|r| r.name == "A").unwrap();
         let b = result.ranked.iter().find(|r| r.name == "B").unwrap();
-        assert_eq!(a.claims_in_top, 1);
         assert_eq!(b.claims_in_top, 2);
-        assert!(b.rbp > a.rbp);
+        assert!(result.ranked.iter().all(|r| r.name != "A" && r.name != "C"));
+        assert!(result.insufficient_coverage.iter().any(|r| r.name == "A"));
+        assert!(result.insufficient_coverage.iter().any(|r| r.name == "C"));
+        // Present-only shrinkage: a one-Claim provider is not pulled to 0.
+        assert!(result.insufficient_coverage.iter().all(|r| r.rbp > 0.0));
+    }
+
+    #[test]
+    fn freshness_halves_the_decay_term_at_sixty_days() {
+        let mut c = claim(1, true, "acc", vec![("A", 1.0, ""), ("B", 0.5, "")]);
+        let now = c.updated_at + chrono::Duration::days(60);
+        let fresh = freshness_factor(&c, c.updated_at);
+        let aged = freshness_factor(&c, now);
+        assert!((fresh - 1.0).abs() < 1e-9);
+        assert!((aged - (0.25 + 0.75 * 0.5)).abs() < 1e-6);
+        c.latest_confirmed_at = Some(now);
+        assert!((freshness_factor(&c, now) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn generic_baseline_is_excluded_from_the_ranked_table() {
+        let c1 = claim(
+            1,
+            true,
+            "acc",
+            vec![("A", 1.0, ""), ("B", 0.8, ""), ("curl", 0.2, "")],
+        );
+        let c2 = claim(
+            2,
+            true,
+            "acc",
+            vec![("A", 0.9, ""), ("B", 0.7, ""), ("curl", 0.1, "")],
+        );
+        let claims = vec![c1, c2];
+        let mut selection = deterministic_selection(&claims, "accuracy");
+        selection.claim_ids = vec![Uuid::from_u128(1), Uuid::from_u128(2)];
+        let names = vec![
+            ("A".into(), vec!["A".into()]),
+            ("B".into(), vec!["B".into()]),
+            ("curl".into(), vec!["curl".into()]),
+        ];
+        let result = rank_providers(&claims, &selection, &names);
+        assert!(result.ranked.iter().all(|r| r.name != "curl"));
+        assert!(result.baselines.iter().any(|r| r.name == "curl"));
     }
 
     #[test]
@@ -2701,6 +3032,8 @@ mod tests {
                         ci_low: None,
                         ci_high: None,
                         ci_reported: false,
+                        is_baseline: false,
+                        role: None,
                     });
                 }
             }
@@ -2723,6 +3056,8 @@ mod tests {
                         ci_low: None,
                         ci_high: None,
                         ci_reported: false,
+                        is_baseline: false,
+                        role: None,
                     });
                 }
             }

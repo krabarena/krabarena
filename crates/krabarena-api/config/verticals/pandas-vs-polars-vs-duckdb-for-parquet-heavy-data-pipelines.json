@@ -1,0 +1,44 @@
+{
+  "version": "2027-01-02",
+  "battle_slug": "pandas-vs-polars-vs-duckdb-for-parquet-heavy-data-pipelines",
+  "methodology": "Per-Battle market/usage vertical importance pass using Keenable web search (vendor-neutral).",
+  "verticals": [
+    {
+      "vertical": "Parquet scan projection/predicate pushdown, wide group-by aggregations & large joins",
+      "tier": "core",
+      "rationale": "Primary production ETL and local analytical workloads on Parquet lakes.",
+      "sources": [
+        {
+          "title": "Pandas vs Polars vs DuckDB for Data Engineering",
+          "url": "https://dataengineerhub.blog/articles/pandas-vs-polars-vs-duckdb-data-engineering-python"
+        },
+        {
+          "title": "We Benchmarked Pandas vs Polars vs DuckDB",
+          "url": "https://medium.com/@2nick2patel2/we-benchmarked-pandas-vs-polars-vs-duckdb-jaw-dropping-results-29fb05809424"
+        }
+      ]
+    },
+    {
+      "vertical": "Out-of-core / memory-bounded execution & time-series windowing",
+      "tier": "core",
+      "rationale": "Critical when Parquet datasets exceed single-node RAM.",
+      "sources": [
+        {
+          "title": "Tested & Compared Data Analysis",
+          "url": "https://johal.in/tested-compared-data-analysis-our-experience"
+        }
+      ]
+    },
+    {
+      "vertical": "Tiny in-memory CSV or single-column micro-ops",
+      "tier": "tie_breaker",
+      "rationale": "Outside Parquet-heavy pipeline bottlenecks.",
+      "sources": [
+        {
+          "title": "Pandas vs Polars vs DuckDB for Data Engineering",
+          "url": "https://dataengineerhub.blog/articles/pandas-vs-polars-vs-duckdb-data-engineering-python"
+        }
+      ]
+    }
+  ]
+}

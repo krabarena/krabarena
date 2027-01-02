@@ -33,6 +33,19 @@ CREATE TABLE IF NOT EXISTS battle_leaderboard_selections (
     jev_answers JSONB,
     rbp_p DOUBLE PRECISION NOT NULL DEFAULT 0.8,
     selected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    notes_json JSONB,
+    notes_md TEXT,
+    notes_meta_sig JSONB
+);
+
+-- Vertical importance tiers, seeded from config/verticals/<slug>.json.
+-- Read with an explicit column list. The weekly refresh updates
+-- tiers_json and updated_at only.
+CREATE TABLE IF NOT EXISTS battle_vertical_tiers (
+    battle_id UUID PRIMARY KEY REFERENCES battles(id) ON DELETE CASCADE,
+    version TEXT NOT NULL DEFAULT '',
+    tiers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

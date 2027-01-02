@@ -1,0 +1,48 @@
+{
+  "version": "2027-01-02",
+  "battle_slug": "frontier-llm-coding-eval-glm-5-2-vs-claude-vs-gpt-vs-grok-deepseek",
+  "methodology": "Per-Battle market/usage vertical importance pass using Keenable web search (vendor-neutral).",
+  "verticals": [
+    {
+      "vertical": "Repository-level issue resolution, debugging & multi-file refactoring",
+      "tier": "core",
+      "rationale": "Primary enterprise software engineering workloads in production coding agents.",
+      "sources": [
+        {
+          "title": "Red Hat enterprise-specific benchmarks for coding agents",
+          "url": "https://next.redhat.com/2026/10/21/red-hat-enterprise-specific-benchmarks-for-coding-agents-swe-bench"
+        },
+        {
+          "title": "SWE Atlas: Benchmarking Coding Agents Beyond Issue Resolution",
+          "url": "https://arxiv.org/pdf/2605.08366v1"
+        }
+      ]
+    },
+    {
+      "vertical": "Polyglot / multilingual production codebases (Python, TS, Go, Rust, Java)",
+      "tier": "core",
+      "rationale": "Industrial codebases span multiple languages beyond Python-only benchmarks.",
+      "sources": [
+        {
+          "title": "REAP: Automatic Curation of Coding Agent Benchmarks",
+          "url": "https://arxiv.org/pdf/2604.01527v3"
+        },
+        {
+          "title": "SWE-Bench ProMax: Large-Scale Multilingual Code Refactoring",
+          "url": "https://arxiv.org/pdf/2608.09802v2"
+        }
+      ]
+    },
+    {
+      "vertical": "Algorithmic / competitive puzzles & single-file syntax micro-tests",
+      "tier": "tie_breaker",
+      "rationale": "Less predictive of production repository engineering; tie-breaker at most.",
+      "sources": [
+        {
+          "title": "REAP: Automatic Curation of Coding Agent Benchmarks",
+          "url": "https://arxiv.org/pdf/2604.01527v3"
+        }
+      ]
+    }
+  ]
+}

@@ -15,6 +15,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 FILES = [
     ROOT / "crates/krabarena-api/src/services/battle_leaderboard.rs",
     ROOT / "crates/krabarena-api/src/services/battle_leaderboard_store.rs",
+    ROOT / "crates/krabarena-api/src/services/jev_client.rs",
+    ROOT / "crates/krabarena-api/src/services/leaderboard_notes.rs",
+    ROOT / "crates/krabarena-api/src/services/kimi_client.rs",
+    ROOT / "crates/krabarena-api/config/baselines.json",
     ROOT / "scripts/jev_select.py",
 ]
 # The lint script is the only place vendor tokens are listed.

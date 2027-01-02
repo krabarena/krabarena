@@ -21,6 +21,26 @@
 
 {{ leaderboard_method_note }}
 
+{% if !leaderboard_notes.is_empty() %}
+## Behind the cut
+
+{{ leaderboard_notes }}
+{% endif %}
+
+{% if !insufficient_coverage.is_empty() %}
+### Insufficient coverage
+
+{% for row in insufficient_coverage %}- {{ row.solution_name }} · {{ row.in_top_label }}
+{% endfor %}
+{% endif %}
+
+{% if !leaderboard_baselines.is_empty() %}
+### Reference lines
+
+{% for row in leaderboard_baselines %}- {{ row.solution_name }} · {{ row.in_top_label }} · RBP {{ row.metric_label }}
+{% endfor %}
+{% endif %}
+
 {% if !also_measured.is_empty() %}
 ### Also measured (not on the selected Claims)
 

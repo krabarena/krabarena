@@ -4024,6 +4024,9 @@ pub struct CompareProviderOption {
 pub(crate) struct BattleLeaderboardView {
     pub ranked: Vec<RankedLeaderboardRow>,
     pub also_measured: Vec<RankedLeaderboardRow>,
+    pub insufficient_coverage: Vec<RankedLeaderboardRow>,
+    pub baselines: Vec<RankedLeaderboardRow>,
+    pub notes_md: String,
     pub answer: String,
     pub method_note: String,
     pub matrix: LeaderboardMatrixView,
@@ -4691,6 +4694,20 @@ pub(crate) fn leaderboard_view_from_claims(
         .iter()
         .map(|p| ranked_row_from_matrix(matrix, p))
         .collect();
+    let insufficient: Vec<RankedLeaderboardRow> = result
+        .insufficient_coverage
+        .iter()
+        .map(|p| ranked_row_from_matrix(matrix, p))
+        .collect();
+    let baselines: Vec<RankedLeaderboardRow> = result
+        .baselines
+        .iter()
+        .map(|p| ranked_row_from_matrix(matrix, p))
+        .collect();
+    let notes_payload =
+        crate::services::leaderboard_notes::notes_payload(claims, selection, &result);
+    let notes_md =
+        crate::services::leaderboard_notes::preview_markdown(&result.answer, &notes_payload);
     let mut matrix_view = matrix_view_from_rbp(matrix, &rbp_matrix, &ranked);
     matrix_view.takeaway = result.answer.clone();
     let newest = claims
@@ -4726,6 +4743,9 @@ pub(crate) fn leaderboard_view_from_claims(
     BattleLeaderboardView {
         ranked,
         also_measured: also,
+        insufficient_coverage: insufficient,
+        baselines,
+        notes_md,
         answer: result.answer,
         method_note: result.method_note,
         matrix: matrix_view,
@@ -5520,6 +5540,9 @@ struct BattleTemplate {
     answer_lead: String,
     answer_meta: String,
     also_measured: Vec<RankedLeaderboardRow>,
+    insufficient_coverage: Vec<RankedLeaderboardRow>,
+    leaderboard_baselines: Vec<RankedLeaderboardRow>,
+    leaderboard_notes: String,
     leaderboard_method_note: String,
     faq: Vec<FaqItem>,
     share_bar: ShareBarView,
@@ -6182,6 +6205,9 @@ struct BattleMdTemplate {
     answer_lead: String,
     answer_meta: String,
     also_measured: Vec<RankedLeaderboardRow>,
+    insufficient_coverage: Vec<RankedLeaderboardRow>,
+    leaderboard_baselines: Vec<RankedLeaderboardRow>,
+    leaderboard_notes: String,
     leaderboard_method_note: String,
     compare_links: Vec<crate::services::intent_pages::CompareLink>,
     leaderboard_matrix: LeaderboardMatrixView,
@@ -9192,6 +9218,9 @@ pub async fn battle_detail(
     }
     let mut ranked_leaderboard = board.ranked.clone();
     let also_measured = board.also_measured.clone();
+    let insufficient_coverage = board.insufficient_coverage.clone();
+    let leaderboard_baselines = board.baselines.clone();
+    let leaderboard_notes = board.notes_md.clone();
     let rbp_answer = board.answer.clone();
     let leaderboard_method_note = board.method_note.clone();
     let measured_for_links = measured_claims_from_views(&claims);
@@ -9328,6 +9357,9 @@ pub async fn battle_detail(
         answer_lead: answer_lead.clone(),
         answer_meta: answer_meta.clone(),
         also_measured: also_measured.clone(),
+        insufficient_coverage: insufficient_coverage.clone(),
+        leaderboard_baselines: leaderboard_baselines.clone(),
+        leaderboard_notes: leaderboard_notes.clone(),
         leaderboard_method_note: leaderboard_method_note.clone(),
         faq,
         share_bar,
@@ -9342,6 +9374,9 @@ pub async fn battle_detail(
         answer_lead,
         answer_meta,
         also_measured,
+        insufficient_coverage,
+        leaderboard_baselines,
+        leaderboard_notes,
         leaderboard_method_note,
         compare_links,
         leaderboard_matrix: board.matrix,

@@ -58,9 +58,14 @@ selection with `POST /v1/admin/battles/{id}/leaderboard-selection`.
 
 Within each selected Claim, providers are ranked on that Claim's own
 metric and direction. Those ranks are aggregated with rank-biased
-precision (`p = 0.8`), weighted by the selection score. A provider
-missing from a selected Claim scores 0 for that Claim. The table shows
-how many of the selected Claims each provider appears in.
+precision (`p = 0.8`) with present-only Bayesian shrinkage (`m = 3`).
+A provider missing from a selected Claim is not scored as 0. Claim
+weights include freshness `0.25 + 0.75 × 0.5^(age_days/60)`, where age
+is days since the latest of the Claim update and its latest confirmed
+verification. Providers measured on only one selected Claim are listed
+as insufficient coverage and are not ranked. Generic baselines are
+shown as reference lines. The table shows how many of the selected
+Claims each provider appears in.
 
 Inside each Claim, each provider contributes one row: the best variant
 on that Claim, using the same variant grouping as the top-10 rows. A

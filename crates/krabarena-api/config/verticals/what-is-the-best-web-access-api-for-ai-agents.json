@@ -1,0 +1,100 @@
+{
+  "version": "2027-01-02",
+  "battle_slug": "what-is-the-best-web-access-api-for-ai-agents",
+  "methodology": "Per-Battle market/usage vertical importance pass using Keenable web search over enterprise AI agent docs, guides, and market use-case surveys (vendor-neutral).",
+  "verticals": [
+    {
+      "vertical": "General deep research & cross-source verification",
+      "tier": "core",
+      "rationale": "Primary enterprise AI agent search workload: synthesizing multi-source answers across general web strata.",
+      "sources": [
+        {
+          "title": "How to Choose a Web Search API for Enterprise AI Agents",
+          "url": "https://anysearch.com/blog/28.md"
+        },
+        {
+          "title": "What are the main use cases of AI search APIs?",
+          "url": "https://firecrawl.dev/glossary/web-search-apis/ai-search-apis-use-cases"
+        }
+      ]
+    },
+    {
+      "vertical": "Developer & technical documentation / code search",
+      "tier": "core",
+      "rationale": "One of the highest-volume agent search workloads (docs, repos, issues, APIs).",
+      "sources": [
+        {
+          "title": "How to Choose a Web Search API for Enterprise AI Agents",
+          "url": "https://anysearch.com/blog/28.md"
+        }
+      ]
+    },
+    {
+      "vertical": "Financial / investment research & corporate due diligence",
+      "tier": "core",
+      "rationale": "High-value enterprise vertical frequently cited as a primary paid AI search deployment.",
+      "sources": [
+        {
+          "title": "How to build an AI agent that can research, monitor, and extract data",
+          "url": "https://parallel.ai/articles/how-to-build-an-ai-agent-that-can-research-monitor-and-extract-data-from-the-web.md"
+        },
+        {
+          "title": "How to Choose a Web Search API for Enterprise AI Agents",
+          "url": "https://anysearch.com/blog/28.md"
+        }
+      ]
+    },
+    {
+      "vertical": "Sales / GTM lead enrichment & competitive intelligence (pricing/launches)",
+      "tier": "core",
+      "rationale": "Major commercial workflow: CRM enrichment, vendor pricing discovery, and product-launch tracking.",
+      "sources": [
+        {
+          "title": "Web Search and Deep Research for AI Agents",
+          "url": "https://firecrawl.dev/blog/deep-research-for-ai-agents"
+        },
+        {
+          "title": "What are the main use cases of AI search APIs?",
+          "url": "https://firecrawl.dev/glossary/web-search-apis/ai-search-apis-use-cases"
+        }
+      ]
+    },
+    {
+      "vertical": "Legal & regulatory compliance",
+      "tier": "core",
+      "rationale": "Business-critical enterprise vertical requiring authoritative, graded legal/regulatory retrieval.",
+      "sources": [
+        {
+          "title": "How to build an AI agent that can research, monitor, and extract data",
+          "url": "https://parallel.ai/articles/how-to-build-an-ai-agent-that-can-research-monitor-and-extract-data-from-the-web.md"
+        },
+        {
+          "title": "How to Choose a Web Search API for Enterprise AI Agents",
+          "url": "https://anysearch.com/blog/28.md"
+        }
+      ]
+    },
+    {
+      "vertical": "Real-time news freshness & multilingual / international sources",
+      "tier": "secondary",
+      "rationale": "Important supporting dimensions for global and media workflows, secondary to primary search quality.",
+      "sources": [
+        {
+          "title": "How to build an AI agent that can research, monitor, and extract data",
+          "url": "https://parallel.ai/articles/how-to-build-an-ai-agent-that-can-research-monitor-and-extract-data-from-the-web.md"
+        }
+      ]
+    },
+    {
+      "vertical": "Regional entertainment/sports trivia & synthetic methodological critiques",
+      "tier": "tie_breaker",
+      "rationale": "Narrow non-business verticals or isolated methodology quirks; tie-breaker at most.",
+      "sources": [
+        {
+          "title": "How to Choose a Web Search API for Enterprise AI Agents",
+          "url": "https://anysearch.com/blog/28.md"
+        }
+      ]
+    }
+  ]
+}

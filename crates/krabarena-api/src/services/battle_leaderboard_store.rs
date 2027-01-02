@@ -32,6 +32,7 @@ struct VerificationEvidence {
     verdict: String,
     author_response: bool,
     model: Option<String>,
+    created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -167,8 +168,8 @@ pub async fn attach_claim_evidence(pool: &PgPool, claims: &mut [LeaderboardClaim
     for (id, author_id, model, name) in authors {
         author_by_claim.insert(id, (author_id, model, name));
     }
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, bool, Option<String>)>(
-        "SELECT claim_id, author_id, verdict, is_author_response, agent_model \
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, bool, Option<String>, DateTime<Utc>)>(
+        "SELECT claim_id, author_id, verdict, is_author_response, agent_model, created_at \
          FROM verifications WHERE claim_id = ANY($1)",
     )
     .bind(&ids)
@@ -177,7 +178,7 @@ pub async fn attach_claim_evidence(pool: &PgPool, claims: &mut [LeaderboardClaim
     .unwrap_or_default();
     let mut by_claim: std::collections::HashMap<Uuid, Vec<VerificationEvidence>> =
         std::collections::HashMap::new();
-    for (claim_id, author_id, verdict, author_response, model) in rows {
+    for (claim_id, author_id, verdict, author_response, model, created_at) in rows {
         by_claim
             .entry(claim_id)
             .or_default()
@@ -186,6 +187,7 @@ pub async fn attach_claim_evidence(pool: &PgPool, claims: &mut [LeaderboardClaim
                 verdict,
                 author_response,
                 model,
+                created_at,
             });
     }
     for claim in claims.iter_mut() {
@@ -197,6 +199,12 @@ pub async fn attach_claim_evidence(pool: &PgPool, claims: &mut [LeaderboardClaim
                 for evidence in verifs {
                     let independent = evidence.author_id != *author_id && !evidence.author_response;
                     if evidence.verdict == "confirmed" {
+                        claim.latest_confirmed_at = Some(
+                            claim
+                                .latest_confirmed_at
+                                .map(|prev| prev.max(evidence.created_at))
+                                .unwrap_or(evidence.created_at),
+                        );
                         if independent {
                             claim.independent_verify_count += 1;
                             if let (Some(claim_model), Some(ver_model)) =
@@ -294,6 +302,11 @@ pub fn claim_from_parts(
                     lo = first_metric(metrics, &["ci95_lo", "ci_low", "f1_ci95_lo"]);
                     hi = first_metric(metrics, &["ci95_hi", "ci_high", "f1_ci95_hi"]);
                 }
+                let role = row
+                    .get("role")
+                    .or_else(|| row.get("kind"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 rows.push(LeaderboardContender {
                     solution: row
                         .get("solution")
@@ -307,6 +320,8 @@ pub fn claim_from_parts(
                     ci_reported: lo.is_some() && hi.is_some(),
                     ci_low: lo,
                     ci_high: hi,
+                    is_baseline: row.get("is_baseline").and_then(Value::as_bool) == Some(true),
+                    role,
                 });
             }
         }
@@ -350,6 +365,7 @@ pub fn claim_from_parts(
         independent_refute_count: 0,
         cross_model_verify: false,
         verification_detail_known: false,
+        latest_confirmed_at: None,
     }
 }
 
@@ -529,10 +545,11 @@ pub async fn rebuild_battle(
     battle_id: Uuid,
 ) -> Result<Selection, String> {
     let title = battle_title(pool, battle_id).await;
+    let slug = battle_slug(pool, battle_id).await;
     let claims = load_battle_claims(pool, battle_id).await;
     let config = JevConfig::from_env();
     let (selection, candidate_scores, answers) =
-        select_claims(pool, http, &config, &title, &claims).await;
+        select_claims(pool, http, &config, &title, &slug, &claims).await;
     persist_selection(
         pool,
         battle_id,
@@ -542,7 +559,19 @@ pub async fn rebuild_battle(
     )
     .await
     .map_err(|e| e.to_string())?;
+    persist_notes(pool, http, battle_id, &claims, &selection).await;
     Ok(selection)
+}
+
+async fn battle_slug(pool: &PgPool, battle_id: Uuid) -> String {
+    sqlx::query_scalar::<_, Option<String>>("SELECT slug FROM battles WHERE id = $1")
+        .bind(battle_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .unwrap_or_default()
 }
 
 async fn select_claims(
@@ -550,6 +579,7 @@ async fn select_claims(
     http: &reqwest::Client,
     config: &JevConfig,
     battle_title: &str,
+    battle_slug: &str,
     claims: &[LeaderboardClaim],
 ) -> (Selection, Value, Option<Value>) {
     let fallback = deterministic_selection(claims, battle_title);
@@ -570,7 +600,7 @@ async fn select_claims(
         return (fallback, scores, None);
     }
 
-    match jev_score_claims(http, config, battle_title, &eligible).await {
+    match jev_score_claims(http, config, battle_title, battle_slug, &eligible).await {
         Ok((answers, usage_tokens, usage_cost, provider, model)) => {
             record_budget(pool, usage_tokens, usage_cost).await;
             tracing::info!(
@@ -582,58 +612,50 @@ async fn select_claims(
                 "jev.leaderboard.scored"
             );
             let core = crate::services::battle_leaderboard::core_contenders(&eligible);
-            let pool = crate::services::battle_leaderboard::prefer_verified(
-                crate::services::battle_leaderboard::selection_pool_for(
-                    &eligible,
-                    &core,
-                    battle_title,
-                ),
-            );
+            let now = Utc::now();
             let mut candidate_scores = serde_json::Map::new();
             let mut scored_claims: Vec<(&LeaderboardClaim, f64)> = Vec::new();
             let mut confidence_by_id = BTreeMap::new();
             for claim in &eligible {
                 let key = format!("claim_{}", claim.id);
-                let parsed = answers
-                    .get(&key)
-                    .and_then(parse_score_answer)
-                    .map(|a| ClaimScore {
-                        score: normalize_suitability(a.score),
-                        confidence: a.confidence,
-                    })
-                    .unwrap_or(ClaimScore {
+                let parsed = answers.get(&key).and_then(parse_score_answer).unwrap_or(
+                    crate::services::jev_client::ScoreAnswer {
                         score: 0.0,
                         confidence: 0.0,
-                    });
+                    },
+                );
+                // JEV scores are present: do not hard-drop on the regex relevance floor.
+                let score = crate::services::battle_leaderboard::combined_shortlist_score(
+                    claim,
+                    &core,
+                    parsed.score,
+                    parsed.confidence,
+                    now,
+                );
                 let leaders = crate::services::battle_leaderboard::core_coverage(claim, &core);
-                let relevance =
-                    crate::services::battle_leaderboard::question_relevance(claim, battle_title);
-                let mut score = parsed.score * (0.35 + 0.65 * relevance) * (0.4 + 0.6 * leaders);
-                if leaders < 0.70 {
-                    score *= 0.25;
-                }
-                if let Some(ext) = claim.external_signal_score {
-                    score += ext.clamp(0.0, 1.0) * 0.15;
-                }
                 candidate_scores.insert(
                     claim.id.to_string(),
                     json!({
                         "score": score,
+                        "jev_score": parsed.score,
                         "confidence": parsed.confidence,
                         "coverage": claim.coverage,
                         "core_coverage": leaders,
+                        "age_days": crate::services::battle_leaderboard::effective_age_days(claim, now).round() as i64,
                         "metric_family": crate::services::battle_leaderboard::metric_family(claim),
                     }),
                 );
                 confidence_by_id.insert(claim.id, parsed.confidence);
-                if pool.iter().any(|c| c.id == claim.id) {
-                    scored_claims.push((*claim, score));
-                }
+                scored_claims.push((*claim, score));
             }
-            let diverse =
-                crate::services::battle_leaderboard::pick_diverse_capped(&mut scored_claims, 5);
-            let diversity = crate::services::battle_leaderboard::diversity_note(&diverse);
-            let top = diverse.picked;
+            scored_claims
+                .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let shortlist: Vec<(&LeaderboardClaim, f64)> = scored_claims
+                .iter()
+                .copied()
+                .take(crate::services::battle_leaderboard::SHORTLIST)
+                .collect();
+            let top = hybrid_top5(http, battle_title, battle_slug, &shortlist, &eligible).await;
             let mut claim_scores = BTreeMap::new();
             let mut claim_ids = Vec::new();
             for (claim, score) in top {
@@ -647,15 +669,16 @@ async fn select_claims(
                 );
             }
             let rationale = format!(
-                "JEV ({provider}/{model}) scored {} eligible Claims on whether each measures the core Battle question, core-contender coverage, sample size, confidence intervals, verification, recency, reproducibility, and cost realism, then kept {} diverse Claims. {diversity}",
+                "hybrid_jev_kimi_v4: JEV ({provider}/{model}) scored {} eligible Claims, kept a top-{} shortlist, then an anonymized relevance gate and listwise selection chose {} Claims. Freshness and age_days were included. When the listwise model is unavailable, the shortlist is reduced to one Claim per dataset.",
                 eligible.len(),
+                crate::services::battle_leaderboard::SHORTLIST,
                 claim_ids.len()
             );
             (
                 Selection {
                     claim_ids,
                     claim_scores,
-                    method: "jev".into(),
+                    method: "hybrid_jev_kimi_v4".into(),
                     provider: Some(provider),
                     model: Some(model),
                     rationale,
@@ -671,6 +694,168 @@ async fn select_claims(
             (fallback, scores, None)
         }
     }
+}
+
+async fn hybrid_top5<'a>(
+    http: &reqwest::Client,
+    battle_title: &str,
+    battle_slug: &str,
+    shortlist: &[(&'a LeaderboardClaim, f64)],
+    eligible: &[&LeaderboardClaim],
+) -> Vec<(&'a LeaderboardClaim, f64)> {
+    let fallback = || crate::services::battle_leaderboard::pick_dataset_unique(shortlist, 5);
+    if crate::services::kimi_client::openrouter_key().is_none() || shortlist.is_empty() {
+        return fallback();
+    }
+    let labels = crate::services::battle_leaderboard::provider_label_map(eligible);
+    let mut lines = vec![
+        format!("Battle Question: {battle_title}"),
+        "Candidates:".into(),
+    ];
+    for (i, (claim, _)) in shortlist.iter().enumerate() {
+        let summary = crate::services::battle_leaderboard::anonymized_claim_summary(claim, &labels);
+        let title = summary.get("title").and_then(Value::as_str).unwrap_or("");
+        let age = crate::services::battle_leaderboard::effective_age_days(claim, Utc::now()).round()
+            as i64;
+        lines.push(format!(
+            "[{}] title: {} | metric: {} | dataset: {} | age_days: {} | verification: {}",
+            i + 1,
+            title,
+            claim.metric,
+            claim.dataset.chars().take(120).collect::<String>(),
+            age,
+            crate::services::battle_leaderboard::verification_status(claim),
+        ));
+    }
+    let gate = crate::services::kimi_client::chat_json(
+        http,
+        crate::services::kimi_client::KIMI_MODEL,
+        crate::services::leaderboard_notes::RELEVANCE_GATE_PROMPT,
+        &lines.join("\n"),
+        2500,
+    )
+    .await;
+    let mut passing: Vec<(&LeaderboardClaim, f64)> = shortlist.to_vec();
+    if let Ok(parsed) = gate {
+        let mut rejected = std::collections::HashSet::new();
+        if let Some(checks) = parsed.get("checks").and_then(Value::as_array) {
+            for check in checks {
+                let idx = check.get("idx").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let relevant = check
+                    .get("relevant")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if !relevant && idx >= 1 && idx <= shortlist.len() {
+                    rejected.insert(shortlist[idx - 1].0.id);
+                }
+            }
+        }
+        let kept: Vec<_> = shortlist
+            .iter()
+            .copied()
+            .filter(|(claim, _)| !rejected.contains(&claim.id))
+            .collect();
+        if kept.len() >= 5 {
+            passing = kept;
+        }
+    }
+    let tiers = crate::services::battle_leaderboard::vertical_tiers_text(battle_slug);
+    let mut list_lines = vec![
+        format!("Battle: {battle_title}"),
+        format!("Vertical Importance Tiers: {tiers}"),
+        format!("Relevant Shortlist Candidates ({}):", passing.len()),
+    ];
+    for (i, (claim, _)) in passing.iter().enumerate() {
+        let summary = crate::services::battle_leaderboard::anonymized_claim_summary(claim, &labels);
+        let title = summary.get("title").and_then(Value::as_str).unwrap_or("");
+        let age = crate::services::battle_leaderboard::effective_age_days(claim, Utc::now()).round()
+            as i64;
+        list_lines.push(format!(
+            "[{}] {} | age={}d | n={:?} | CI={} | title: {} | metric: {} | dataset: {}",
+            i + 1,
+            crate::services::battle_leaderboard::verification_status(claim),
+            age,
+            claim.sample_n,
+            if claim.has_ci { "yes" } else { "no" },
+            title,
+            claim.metric,
+            claim.dataset,
+        ));
+    }
+    let picked = crate::services::kimi_client::chat_json(
+        http,
+        crate::services::kimi_client::KIMI_MODEL,
+        crate::services::leaderboard_notes::LISTWISE_PROMPT,
+        &list_lines.join("\n"),
+        5000,
+    )
+    .await;
+    let mut chosen = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Ok(parsed) = picked
+        && let Some(items) = parsed.get("selected").and_then(Value::as_array)
+    {
+        for item in items {
+            let idx = item.get("idx").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if idx >= 1 && idx <= passing.len() && seen.insert(passing[idx - 1].0.id) {
+                chosen.push(passing[idx - 1]);
+            }
+        }
+    }
+    for item in &passing {
+        if chosen.len() >= 5 {
+            break;
+        }
+        if seen.insert(item.0.id) {
+            chosen.push(*item);
+        }
+    }
+    if chosen.len() < 5 {
+        return fallback();
+    }
+    chosen.truncate(5);
+    chosen
+}
+
+async fn persist_notes(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    battle_id: Uuid,
+    claims: &[LeaderboardClaim],
+    selection: &Selection,
+) {
+    let names = Vec::new();
+    let result = crate::services::battle_leaderboard::rank_providers(claims, selection, &names);
+    let payload = crate::services::leaderboard_notes::notes_payload(claims, selection, &result);
+    let sig = crate::services::leaderboard_notes::current_meta_sig(claims, selection);
+    let previous = sqlx::query_as::<_, (Option<Value>, Option<Value>)>(
+        "SELECT notes_json, notes_meta_sig FROM battle_leaderboard_selections WHERE battle_id = $1",
+    )
+    .bind(battle_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (prev_notes, prev_sig) = previous.unwrap_or((None, None));
+    let bundle = crate::services::leaderboard_notes::generate_notes(
+        http,
+        &payload,
+        prev_notes.as_ref(),
+        prev_sig.as_ref(),
+        &sig,
+    )
+    .await;
+    let _ = sqlx::query(
+        "UPDATE battle_leaderboard_selections \
+         SET notes_json = $2, notes_md = $3, notes_meta_sig = $4, updated_at = now() \
+         WHERE battle_id = $1",
+    )
+    .bind(battle_id)
+    .bind(&bundle.notes_json)
+    .bind(&bundle.notes_md)
+    .bind(&bundle.notes_meta_sig)
+    .execute(pool)
+    .await;
 }
 
 fn candidate_score_map(
@@ -708,6 +893,7 @@ async fn jev_score_claims(
     http: &reqwest::Client,
     config: &JevConfig,
     battle_title: &str,
+    battle_slug: &str,
     eligible: &[&LeaderboardClaim],
 ) -> Result<(serde_json::Map<String, Value>, i64, f64, String, String), String> {
     let labels = crate::services::battle_leaderboard::provider_label_map(eligible);
@@ -724,6 +910,10 @@ async fn jev_score_claims(
         "task": "Score each candidate Claim for whether it should be one of the five Claims that decide this Battle leaderboard.",
         "core_contenders": core,
         "candidates": summaries,
+        "age_days_by_claim": eligible.iter().map(|c| json!({
+            "id": c.id,
+            "age_days": crate::services::battle_leaderboard::effective_age_days(c, Utc::now()).round() as i64,
+        })).collect::<Vec<_>>(),
     });
     let mut questions = serde_json::Map::new();
     for claim in eligible {
@@ -732,9 +922,15 @@ async fn jev_score_claims(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let age_days = crate::services::battle_leaderboard::effective_age_days(claim, Utc::now())
+            .round() as i64;
         let q = ScoreQuestion::suitability(format!(
-            "Does this Claim measure the core thing the Battle `{}` asks? Score candidate Claim `{}` ({}) for that question first. Prefer search relevance and answer quality on a search or access Battle, and fetch quality on a fetch Battle. A niche side metric such as freshness, latency, or surprisal bits should score lower unless the Battle asks for it. The Claim must include most of the core contenders listed in `candidates`; omitting a core contender should score lower. Prefer independently verified Claims over self-verified Claims, and self-verified Claims over unverified single runs. Count successful reproductions, and give more credit when the verifier is not the author or used a different model. Also judge sample size, confidence-interval width, bundle completeness, recency, and cost realism. If external_signal_score, github_stars, or arxiv_citations are present, use them; if absent, ignore them. Provider labels are anonymous.",
-            battle_title, claim.id, title
+            "Score candidate Claim `{}` ({}) for the Battle `{}`. Reject off-category Claims. Give equal weight to agent-outcome metrics and classic ranking or retrieval metrics. Treat general-purpose and [CORE] verticals as core, and penalize [TIE_BREAKER] niches. Prefer fresher Claims (this Claim is age_days={}), higher sample size, a reported confidence interval, independent verification, and at least 67% core-contender coverage. Provider labels are anonymous. Vertical tiers: {}.",
+            claim.id,
+            title,
+            battle_title,
+            age_days,
+            crate::services::battle_leaderboard::vertical_tiers_text(battle_slug)
         ));
         questions.insert(
             format!("claim_{}", claim.id),
@@ -808,7 +1004,8 @@ pub async fn incremental_update(
         return Ok(true);
     }
 
-    match jev_score_claims(http, &config, &title, &slate).await {
+    let slug = battle_slug(pool, battle_id).await;
+    match jev_score_claims(http, &config, &title, &slug, &slate).await {
         Ok((answers, tokens, cost, provider, model)) => {
             record_budget(pool, tokens, cost).await;
             tracing::info!(
@@ -1059,11 +1256,13 @@ pub async fn selection_for_render(
     if let Some(stored) = load_selection(pool, battle_id).await {
         let eligible: Vec<Uuid> = eligible_claims(claims).iter().map(|c| c.id).collect();
         let still_ok = stored.claim_ids.iter().all(|id| eligible.contains(id));
-        let respects_cap = crate::services::battle_leaderboard::stored_selection_respects_diversity(
-            claims,
-            &stored,
-            battle_title,
-        );
+        let respects_cap = stored.method == "hybrid_jev_kimi_v4"
+            || stored.method == "deterministic"
+            || crate::services::battle_leaderboard::stored_selection_respects_diversity(
+                claims,
+                &stored,
+                battle_title,
+            );
         if still_ok && respects_cap && !stored.claim_ids.is_empty() {
             return stored;
         }

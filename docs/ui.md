@@ -34,7 +34,10 @@ The battle page is answer-first, top to bottom:
    provider: rank badge, favicon, name, RBP bar, and a 5-square rank
    strip. A numbered legend maps the squares to the short benchmark
    names. Expanding a row reveals the exact value, rank, `n`, and CI.
-   The numbers stay in the HTML. Eligible Claims are prefiltered
+   The numbers stay in the HTML. Providers measured on only one
+   selected Claim appear below the table as insufficient coverage and
+   are not ranked. Generic baselines appear as reference lines.
+   Eligible Claims are prefiltered
    (public, not superseded, not net-refuted, structured leaderboard
    with at least two contenders). Up to five Claims are then
    selected by JEV when a provider key is configured, otherwise by

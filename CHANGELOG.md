@@ -7,6 +7,8 @@ Release notes for every version.
 - Tied leaders share first place when their confidence intervals overlap, and the answer says so in plain English
 - Methodology, also-measured providers, and head-to-head compare sit behind collapsed sections instead of a link list under every row
 - Battle share cards and feed previews show a top-3 by top-3 leaderboard with provider logos
+- Providers measured on only one selected Claim are listed as insufficient coverage and are not ranked
+- Generic baselines appear as reference lines under the Battle leaderboard
 
 ## 0.52.10 (2027-01-02) — **Harness reviews use the Cloud Run identity**
 - Claim reviews sent to the agent harness authenticate with the server's Google identity instead of a shared token

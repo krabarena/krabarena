@@ -1,0 +1,70 @@
+{
+  "version": "2027-01-02",
+  "battle_slug": "what-is-the-best-web-fetch-api-for-ai-agents",
+  "methodology": "Per-Battle market/usage vertical importance pass using Keenable web search (vendor-neutral).",
+  "verticals": [
+    {
+      "vertical": "General web-to-Markdown content & structure fidelity (docs, tables, code)",
+      "tier": "core",
+      "rationale": "Core capability of AI web fetch APIs: returning clean, complete, token-efficient Markdown.",
+      "sources": [
+        {
+          "title": "Web Fetch · Apify",
+          "url": "https://apify.com/apify/web-fetch"
+        },
+        {
+          "title": "Best Web Scraping APIs & Web Data Platforms in 2027",
+          "url": "https://dev.to/pandorlabs/best-web-scraping-apis-web-data-platforms-in-2027-bright-data-vs-apify-vs-firecrawl-vs-1a87"
+        }
+      ]
+    },
+    {
+      "vertical": "Anti-bot protected & JS-rendered commercial pages (Cloudflare, Akamai, SPAs)",
+      "tier": "core",
+      "rationale": "High-value production bottleneck: bypassing bot protection and rendering dynamic pages reliably.",
+      "sources": [
+        {
+          "title": "The 10 Best Tools to Fetch Web Pages as LLM-Ready Markdown",
+          "url": "https://brightdata.com/blog/ai/best-llm-ready-markdown-fetch-tools"
+        },
+        {
+          "title": "Web Scraping API · Apify",
+          "url": "https://apify.com/epctex/web-fetch-api"
+        }
+      ]
+    },
+    {
+      "vertical": "Enterprise PDF & technical documentation extraction",
+      "tier": "core",
+      "rationale": "Business-critical document ingestion for RAG and agent research pipelines.",
+      "sources": [
+        {
+          "title": "Web Fetch · Apify",
+          "url": "https://apify.com/apify/web-fetch"
+        }
+      ]
+    },
+    {
+      "vertical": "Interactive low-latency / voice-turn fetch & live cache freshness",
+      "tier": "secondary",
+      "rationale": "Important for real-time agents, secondary to general fetch access and extraction fidelity.",
+      "sources": [
+        {
+          "title": "The 10 Best Tools to Fetch Web Pages as LLM-Ready Markdown",
+          "url": "https://brightdata.com/blog/ai/best-llm-ready-markdown-fetch-tools"
+        }
+      ]
+    },
+    {
+      "vertical": "Dead-URL error codes, redirect micro-tests, boilerplate-marker counts",
+      "tier": "tie_breaker",
+      "rationale": "Edge-case hygiene metrics; useful tie-breakers only.",
+      "sources": [
+        {
+          "title": "Best Web Scraping APIs & Web Data Platforms in 2027",
+          "url": "https://dev.to/pandorlabs/best-web-scraping-apis-web-data-platforms-in-2027-bright-data-vs-apify-vs-firecrawl-vs-1a87"
+        }
+      ]
+    }
+  ]
+}

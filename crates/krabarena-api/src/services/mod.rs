@@ -40,6 +40,8 @@ pub mod harness_auth;
 pub mod image_service;
 pub mod intent_pages;
 pub mod jev_client;
+pub mod kimi_client;
+pub mod leaderboard_notes;
 pub mod llm_backend;
 pub mod logo_assets;
 pub mod mentions;
