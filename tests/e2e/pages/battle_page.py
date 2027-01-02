@@ -54,6 +54,11 @@ class BattlePage(LoadableComponent):
         return self.page.locator("[data-ranked-leaderboard]")
 
     @property
+    def share_bar(self):
+        """Share / cite / badge bar under the Battle leaderboard."""
+        return self.page.locator("[data-share-bar]")
+
+    @property
     def stats(self):
         return self.page.locator(".hero-stats")
 
@@ -111,6 +116,9 @@ class BattlePage(LoadableComponent):
             expect(self.answer_block).to_be_visible()
         if self.ranked_leaderboard.count() > 0:
             expect(self.ranked_leaderboard).to_be_visible()
+        if self.share_bar.count() > 0:
+            expect(self.share_bar).to_be_visible()
+            expect(self.share_bar.get_by_text("Share on X")).to_be_visible()
 
         title_text = self.title.inner_text().strip()
         assert title_text, "expected Battle page title to be non-empty"

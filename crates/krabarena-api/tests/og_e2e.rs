@@ -61,7 +61,7 @@ async fn battle_page_emits_per_entity_og_meta() {
     // match the UUID-form because that's what the handler emits
     // (slug-form would also be valid; lock in the current
     // implementation).
-    let expected_og_img = format!("/og/battles/{}", TEST_BATTLE_UUID);
+    let expected_og_img = format!("/og/battle/{}.png", TEST_BATTLE_SLUG);
     assert!(
         html.contains(&expected_og_img),
         "expected og:image URL containing {expected_og_img}; got: {}",
@@ -79,7 +79,7 @@ async fn battle_page_emits_per_entity_og_meta() {
 #[tokio::test]
 #[ignore]
 async fn battle_og_card_returns_png_image() {
-    let url = format!("{}/og/battles/{}", base_url(), TEST_BATTLE_UUID);
+    let url = format!("{}/og/battle/{}.png", base_url(), TEST_BATTLE_SLUG);
     let resp = http().get(&url).send().await.expect("GET og battle PNG");
     assert_eq!(resp.status(), StatusCode::OK);
     let ct = resp
@@ -194,6 +194,45 @@ async fn claim_og_html_404s_for_unknown_claim() {
         StatusCode::NOT_FOUND,
         "og-html for an unknown claim should 404"
     );
+}
+
+/// Live vendor badge for the known Web Access Battle. Rank and metric
+/// come from the current leaderboard, so we only assert the SVG
+/// contract and cache headers.
+#[tokio::test]
+#[ignore]
+async fn battle_vendor_badge_returns_svg() {
+    let url = format!("{}/badge/battle/{}/exa.svg", base_url(), TEST_BATTLE_SLUG);
+    let resp = http().get(&url).send().await.expect("GET battle badge");
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "known vendor badge should 200"
+    );
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        ct.starts_with("image/svg+xml"),
+        "badge Content-Type should be SVG, got {ct}"
+    );
+    let cache = resp
+        .headers()
+        .get(reqwest::header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        cache.contains("max-age=180"),
+        "badge should cache for a few minutes, got {cache}"
+    );
+    let body = resp.text().await.expect("read badge");
+    assert!(body.contains("<svg "), "badge body should be SVG");
+    assert!(body.contains("KrabArena"), "badge should name KrabArena");
+    assert!(body.contains('#'), "badge should include a rank");
 }
 
 /// Grab a short window around `needle` so an assertion failure has

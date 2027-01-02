@@ -810,7 +810,7 @@ fn fill_circle(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color) {
 /// Encode the pixmap to PNG bytes via the `png` crate. `tiny-skia`
 /// has its own `encode_png` but it's behind the optional `png-format`
 /// feature; we go direct to keep the dep tree slim.
-fn encode_png(pixmap: &Pixmap) -> Result<Vec<u8>, String> {
+pub(crate) fn encode_png(pixmap: &Pixmap) -> Result<Vec<u8>, String> {
     let mut buf: Vec<u8> = Vec::with_capacity((pixmap.width() * pixmap.height() * 4) as usize);
     {
         let mut encoder = png::Encoder::new(Cursor::new(&mut buf), pixmap.width(), pixmap.height());

@@ -1,0 +1,79 @@
+/* Compact share / cite / badge bar under Battle and Claim leaderboards. */
+
+.share-bar {
+  margin: 12px 0 8px;
+  padding: 10px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.share-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.share-bar .share-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  text-decoration: none;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.share-bar .share-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.share-bar-source[hidden],
+.cite-panel[hidden] {
+  display: none;
+}
+
+.cite-panel,
+.badge-embed {
+  margin-top: 10px;
+}
+
+.cite-label {
+  margin: 8px 0 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.cite-block {
+  margin: 0 0 6px;
+  padding: 8px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.cite-url {
+  margin: 0;
+  word-break: break-all;
+}
+
+.badge-embed-lead,
+.badge-embed-vendor {
+  margin: 8px 0 4px;
+}
+
+.badge-embed-row {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.badge-embed-preview {
+  display: block;
+  margin: 4px 0 8px;
+  max-width: 100%;
+  height: auto;
+}

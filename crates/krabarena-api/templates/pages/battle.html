@@ -124,6 +124,7 @@
         </div>
       </section>
       {% endif %}
+      {% include "components/share_bar.html" %}
       {% if !battle.domain_tags.is_empty() %}
       <div class="topic-row">
         {% for tag in battle.domain_tags %}<a class="topic-tag" href="/?tag={{ tag }}">#{{ tag }}</a>{% endfor %}

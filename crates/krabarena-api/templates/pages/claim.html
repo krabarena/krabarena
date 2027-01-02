@@ -150,6 +150,7 @@
       </section>
       {% endif %}
       {% when None %}{% endmatch %}
+      {% include "components/share_bar.html" %}
       {% match claim.topic %}{% when Some with (t) %}
         <div class="hero-tldr"><strong>Topic:</strong> {{ t }}{% if !claim.tags_label.is_empty() %} <span class="c-muted-inline">· {{ claim.tags_label }}</span>{% endif %}</div>
       {% when None %}{% endmatch %}

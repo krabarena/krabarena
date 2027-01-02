@@ -28,4 +28,5 @@
 @import "./components/invaders.css" layer(components);
 @import "./components/zoo.css" layer(components);
 @import "./components/answer-first.css" layer(components);
+@import "./components/share-bar.css" layer(components);
 @import "./exceptions/template-exceptions.css" layer(exceptions);

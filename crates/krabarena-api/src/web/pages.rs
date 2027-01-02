@@ -2151,7 +2151,7 @@ impl ClaimCardView {
         if s.is_empty() { "?".to_string() } else { s }
     }
 
-    fn from_row_with_author(
+    pub(crate) fn from_row_with_author(
         row: &ClaimRow,
         author_name: Option<&str>,
         author_avatar: Option<String>,
@@ -3916,6 +3916,165 @@ pub struct RankedLeaderboardRow {
     pub cost_label: String,
 }
 
+/// Compact share / cite / badge payload rendered under the leaderboard.
+#[derive(Debug, Clone)]
+pub struct ShareBarView {
+    pub x_url: String,
+    pub markdown: String,
+    pub cite_markdown: String,
+    pub cite_bibtex: String,
+    pub cite_url: String,
+    pub badges: Vec<BadgeEmbedView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BadgeEmbedView {
+    pub vendor: String,
+    pub preview_url: String,
+    pub markdown: String,
+    pub html: String,
+}
+
+fn share_bar_from_snapshot(
+    snapshot: &crate::services::share_kit::ShareSnapshot,
+    public_base_url: &str,
+    battle_slug: Option<&str>,
+) -> ShareBarView {
+    use crate::services::share_kit::{
+        badge_html, badge_markdown, cite_bibtex, cite_markdown, markdown_table, vendor_slug,
+        x_intent_url,
+    };
+    let badges = if snapshot.kind == crate::services::share_kit::ShareKind::Battle {
+        let slug = battle_slug.unwrap_or("");
+        snapshot
+            .rows
+            .iter()
+            .take(8)
+            .map(|row| {
+                let vslug = vendor_slug(&row.name);
+                let preview_url = format!("/badge/battle/{slug}/{vslug}.svg");
+                let abs_badge = format!(
+                    "{}/badge/battle/{slug}/{vslug}.svg",
+                    public_base_url.trim_end_matches('/')
+                );
+                let alt = format!(
+                    "KrabArena {} #{} {}",
+                    snapshot.title, row.rank, row.metric_label
+                );
+                BadgeEmbedView {
+                    vendor: row.name.clone(),
+                    preview_url,
+                    markdown: badge_markdown(&abs_badge, &snapshot.canonical_url, &alt),
+                    html: badge_html(&abs_badge, &snapshot.canonical_url, &alt),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    ShareBarView {
+        x_url: x_intent_url(&snapshot.verdict, &snapshot.canonical_url),
+        markdown: markdown_table(snapshot),
+        cite_markdown: cite_markdown(&snapshot.title, &snapshot.canonical_url),
+        cite_bibtex: cite_bibtex(snapshot),
+        cite_url: snapshot.canonical_url.clone(),
+        badges,
+    }
+}
+
+fn battle_share_snapshot(
+    battle_title: &str,
+    answer_lead: &str,
+    share_url: &str,
+    ranked: &[RankedLeaderboardRow],
+    claims: &[ClaimCardView],
+    claim_count: i64,
+    updated_at: chrono::DateTime<chrono::Utc>,
+) -> crate::services::share_kit::ShareSnapshot {
+    use crate::services::share_kit::{ShareKind, ShareRow, ShareSnapshot, parse_metric_value};
+    let newest = newest_measured_claim(claims);
+    let sample_label = newest
+        .and_then(sample_phrase)
+        .map(|s| format!("n = {s}"))
+        .unwrap_or_else(|| {
+            if claim_count <= 0 {
+                String::new()
+            } else if claim_count == 1 {
+                "n = 1 Claim".into()
+            } else {
+                format!("n = {claim_count} Claims")
+            }
+        });
+    ShareSnapshot {
+        kind: ShareKind::Battle,
+        title: battle_title.to_string(),
+        verdict: answer_lead.to_string(),
+        canonical_url: share_url.to_string(),
+        sample_label,
+        metric_name: newest
+            .and_then(|c| c.benchmark.as_ref())
+            .map(|b| b.metric.clone())
+            .unwrap_or_default(),
+        higher_is_better: newest
+            .and_then(|c| c.benchmark.as_ref())
+            .map(|b| b.higher_is_better)
+            .unwrap_or(true),
+        updated_at,
+        rows: ranked
+            .iter()
+            .map(|r| ShareRow {
+                rank: r.rank,
+                name: r.solution_name.clone(),
+                metric_label: r.metric_label.clone(),
+                metric_value: parse_metric_value(&r.metric_label),
+            })
+            .collect(),
+    }
+}
+
+fn claim_share_snapshot(
+    claim: &ClaimCardView,
+    verdict: &str,
+    share_url: &str,
+    updated_at: chrono::DateTime<chrono::Utc>,
+) -> crate::services::share_kit::ShareSnapshot {
+    use crate::services::share_kit::{ShareKind, ShareRow, ShareSnapshot, parse_metric_value};
+    ShareSnapshot {
+        kind: ShareKind::Claim,
+        title: claim.claim_title.clone(),
+        verdict: verdict.to_string(),
+        canonical_url: share_url.to_string(),
+        sample_label: sample_phrase(claim)
+            .map(|s| format!("n = {s}"))
+            .unwrap_or_default(),
+        metric_name: claim
+            .benchmark
+            .as_ref()
+            .map(|b| b.metric.clone())
+            .unwrap_or_default(),
+        higher_is_better: claim
+            .benchmark
+            .as_ref()
+            .map(|b| b.higher_is_better)
+            .unwrap_or(true),
+        updated_at,
+        rows: claim
+            .leaderboard
+            .iter()
+            .map(|r| ShareRow {
+                rank: r.rank,
+                name: r.solution.clone(),
+                metric_label: r.score_label.clone(),
+                metric_value: if r.score.is_finite() {
+                    Some(r.score)
+                } else {
+                    parse_metric_value(&r.score_label)
+                },
+            })
+            .collect(),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FaqItem {
     pub question: String,
@@ -3982,7 +4141,7 @@ fn score_percent(label: &str) -> Option<f64> {
     num.parse().ok()
 }
 
-fn sample_phrase(claim: &ClaimCardView) -> Option<String> {
+pub(crate) fn sample_phrase(claim: &ClaimCardView) -> Option<String> {
     let mut hay = String::new();
     if let Some(b) = claim.benchmark.as_ref() {
         hay.push_str(&b.dataset);
@@ -4049,7 +4208,7 @@ fn ci_from_notes(notes: &str) -> Option<String> {
     Some(format!("[{}]", rest[..end].trim()))
 }
 
-fn newest_measured_claim(claims: &[ClaimCardView]) -> Option<&ClaimCardView> {
+pub(crate) fn newest_measured_claim(claims: &[ClaimCardView]) -> Option<&ClaimCardView> {
     claims.iter().find(|c| !c.leaderboard.is_empty())
 }
 
@@ -4076,7 +4235,7 @@ fn claim_leaders(claim: &ClaimCardView) -> Vec<&LeaderboardRowView> {
 
 /// Two-line Battle answer built only from the newest structured Claim.
 /// Returns `(bold lead, meta line, combined plain text)`.
-fn battle_answer_from_claims(
+pub(crate) fn battle_answer_from_claims(
     claims: &[ClaimCardView],
     claim_count: i64,
     verify_count: i64,
@@ -4129,7 +4288,7 @@ fn battle_answer_from_claims(
     (lead, meta, combined)
 }
 
-fn claim_verdict_line(claim: &ClaimCardView) -> String {
+pub(crate) fn claim_verdict_line(claim: &ClaimCardView) -> String {
     let leaders = claim_leaders(claim);
     if leaders.is_empty() {
         return claim.claim_title.clone();
@@ -4168,7 +4327,7 @@ fn leaderboard_row_for<'a>(
     })
 }
 
-fn ranked_leaderboard_from_matrix(
+pub(crate) fn ranked_leaderboard_from_matrix(
     matrix: &WinsMatrix,
     claims: &[ClaimCardView],
 ) -> Vec<RankedLeaderboardRow> {
@@ -4562,6 +4721,7 @@ struct BattleTemplate {
     ranked_leaderboard: Vec<RankedLeaderboardRow>,
     ranked_has_cost: bool,
     faq: Vec<FaqItem>,
+    share_bar: ShareBarView,
 }
 
 #[derive(Template)]
@@ -4642,6 +4802,7 @@ struct ClaimTemplate {
     /// Artifact / review description, shown under Methodology rather
     /// than as the page lead.
     methodology_note: String,
+    share_bar: ShareBarView,
 }
 
 /// One leaderboard row with its absolute rank. Rank is computed in the
@@ -7673,9 +7834,33 @@ impl FeedTime {
 #[derive(sqlx::FromRow)]
 pub(crate) struct ClaimWithAuthor {
     #[sqlx(flatten)]
-    row: ClaimRow,
-    author_display_name: Option<String>,
-    author_avatar_url: Option<String>,
+    pub(crate) row: ClaimRow,
+    pub(crate) author_display_name: Option<String>,
+    pub(crate) author_avatar_url: Option<String>,
+}
+
+/// Public, non-superseded Claims for a Battle, newest first. Shared by
+/// the Battle page, OG share cards, and vendor badges so every surface
+/// ranks the same live rows.
+pub(crate) async fn load_public_battle_claims(
+    pool: &sqlx::PgPool,
+    battle_id: uuid::Uuid,
+) -> Vec<ClaimWithAuthor> {
+    let claims_sql = format!(
+        "SELECT {claim_cols}, u.display_name AS author_display_name, \
+                u.avatar_url AS author_avatar_url \
+         FROM claims c LEFT JOIN users u ON u.id = c.author_id \
+         WHERE c.battle_id = $1 AND c.deleted_at IS NULL {superseded} \
+           AND c.visibility IS DISTINCT FROM 'private' \
+         ORDER BY c.updated_at DESC, c.created_at DESC, c.id DESC",
+        claim_cols = crate::models::claim::claim_columns_for("c"),
+        superseded = crate::models::claim::not_superseded("c")
+    );
+    sqlx::query_as(&claims_sql)
+        .bind(battle_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
 }
 
 /// Row shape for the timeline's verdict entries. (Temperature events are
@@ -8000,7 +8185,7 @@ pub async fn battle_detail(
     // Use the slug (falling back to id) so the og:image URL matches the
     // canonical page URL. The /og/battles/{id} route resolves either.
     let og_image_url = format!(
-        "{}/og/battles/{}",
+        "{}/og/battle/{}.png",
         state.public_base_url.trim_end_matches('/'),
         path_seg
     );
@@ -8223,6 +8408,20 @@ pub async fn battle_detail(
         .collect();
     meta = meta.with_json_ld(faq_page_json_ld(&faq_pairs));
 
+    let share_bar = share_bar_from_snapshot(
+        &battle_share_snapshot(
+            &battle.title,
+            &answer_lead,
+            &share_url,
+            &ranked_leaderboard,
+            &claims,
+            claim_count,
+            battle.updated_at,
+        ),
+        &state.public_base_url,
+        battle.slug.as_deref().or(Some(path_seg.as_str())),
+    );
+
     let html = BattleTemplate {
         meta: meta.clone(),
         share_url,
@@ -8252,6 +8451,7 @@ pub async fn battle_detail(
         ranked_leaderboard: ranked_leaderboard.clone(),
         ranked_has_cost: ranked_leaderboard.iter().any(|r| !r.cost_label.is_empty()),
         faq,
+        share_bar,
     };
     let md = BattleMdTemplate {
         meta,
@@ -8802,9 +9002,9 @@ pub async fn claim_detail(
         });
 
     let og_image_url = format!(
-        "{}/og/claims/{}",
+        "{}/og/claim/{}.png",
         state.public_base_url.trim_end_matches('/'),
-        claim_row.id
+        path_seg
     );
     let base_url = state.public_base_url.trim_end_matches('/');
     // Parent Battle's slug + title for the breadcrumb / `isPartOf` —
@@ -9007,6 +9207,12 @@ pub async fn claim_detail(
     let superseded_by_href =
         crate::web::page_extras::load_claim_successor_href(&state.pool, claim_row.id).await;
 
+    let share_bar = share_bar_from_snapshot(
+        &claim_share_snapshot(&claim_view, &verdict_line, &share_url, claim_row.updated_at),
+        &state.public_base_url,
+        None,
+    );
+
     let html = ClaimTemplate {
         meta: meta.clone(),
         share_url,
@@ -9040,6 +9246,7 @@ pub async fn claim_detail(
         related_claims: related_claims.clone(),
         verdict_line: verdict_line.clone(),
         methodology_note,
+        share_bar,
     };
     let md = ClaimMdTemplate {
         meta,
@@ -13038,6 +13245,14 @@ mod tests {
                 related_claims: Vec::new(),
                 verdict_line: "A wins on the test bench.".into(),
                 methodology_note: String::new(),
+                share_bar: ShareBarView {
+                    x_url: "https://x.com/intent/post?text=A%20wins&url=https%3A%2F%2Fkrabarena.com%2Fclaims%2Ftest".into(),
+                    markdown: "| # | Provider | Main metric |\n".into(),
+                    cite_markdown: "[Test](https://krabarena.com/claims/test)".into(),
+                    cite_bibtex: "@misc{krabarena_claim_test}".into(),
+                    cite_url: "https://krabarena.com/claims/test".into(),
+                    badges: Vec::new(),
+                },
             }
         }
 
@@ -13052,6 +13267,9 @@ mod tests {
             assert!(!html.contains("All results"));
             assert!(html.contains("data-claim-leaderboard"));
             assert!(html.contains("data-claim-verdict"));
+            assert!(html.contains("data-share-bar"));
+            assert!(html.contains("Share on X"));
+            assert!(html.contains("https://x.com/intent/post?"));
         }
 
         #[test]
