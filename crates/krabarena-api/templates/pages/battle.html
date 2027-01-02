@@ -228,7 +228,7 @@
             <summary>Why this ranking</summary>
             {% for provider in leaderboard_matrix.why %}
             <details class="lb-why-provider">
-              <summary>{{ provider.rank_label }} · {{ provider.name }}{% if !provider.flag.is_empty() %} — {{ provider.flag }}{% endif %}</summary>
+              <summary>{{ provider.rank_label }} · {{ provider.name }} · leave-one-out {{ provider.loo_range }}{% if !provider.flag.is_empty() %} — {{ provider.flag }}{% endif %}</summary>
               <table class="lb-mini">
                 <thead>
                   <tr>

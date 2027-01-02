@@ -3967,6 +3967,7 @@ pub struct ProviderWhyView {
     pub name: String,
     pub rank_label: String,
     pub flag: String,
+    pub loo_range: String,
     pub rows: Vec<WhyClaimView>,
 }
 
@@ -4743,12 +4744,21 @@ fn why_ranking(
                 .unwrap_or_default();
             let mut rows = Vec::new();
             let mut rank_changes = 0u32;
+            let mut loo_ranks: Vec<u32> = Vec::new();
             for claim in &selected {
-                let rank = crate::services::battle_leaderboard::claim_ranks(claim)
+                let ranks = crate::services::battle_leaderboard::claim_ranks(claim);
+                let rank = ranks
                     .get(&crate::services::solution_names::normalize_name(
                         &provider.name,
                     ))
-                    .copied();
+                    .copied()
+                    .or_else(|| {
+                        variants.iter().find_map(|variant| {
+                            ranks
+                                .get(&crate::services::solution_names::normalize_name(variant))
+                                .copied()
+                        })
+                    });
                 let weight = crate::services::battle_leaderboard::claim_weight(claim);
                 let term = rank
                     .map(|r| {
@@ -4762,12 +4772,13 @@ fn why_ranking(
                 reduced.claim_ids.retain(|id| *id != claim.id);
                 let alt =
                     crate::services::battle_leaderboard::rank_providers(claims, &reduced, names);
-                let alt_rank = alt
-                    .ranked
-                    .iter()
-                    .find(|r| r.name == provider.name)
+                let alt_row = alt.ranked.iter().find(|r| r.name == provider.name);
+                let alt_rank = alt_row
                     .map(|r| r.rank_label.clone())
                     .unwrap_or_else(|| "—".into());
+                if let Some(row) = alt_row {
+                    loo_ranks.push(row.rank);
+                }
                 if alt_rank != provider.rank_label {
                     rank_changes += 1;
                 }
@@ -4788,8 +4799,12 @@ fn why_ranking(
                     contribution: format!("{term:.3}"),
                     leave_one_out: alt_rank,
                 });
-                let _ = &variants;
             }
+            let loo_range = match (loo_ranks.iter().min(), loo_ranks.iter().max()) {
+                (Some(lo), Some(hi)) if lo == hi => lo.to_string(),
+                (Some(lo), Some(hi)) => format!("{lo}–{hi}"),
+                _ => "—".into(),
+            };
             ProviderWhyView {
                 name: provider.name.clone(),
                 rank_label: provider.rank_label.clone(),
@@ -4800,6 +4815,7 @@ fn why_ranking(
                 } else {
                     String::new()
                 },
+                loo_range,
                 rows,
             }
         })
@@ -4849,7 +4865,15 @@ fn candidate_pool_view(
             }
         })
         .collect();
-    rows.sort_by(|a, b| b.picked.cmp(&a.picked).then_with(|| b.score.cmp(&a.score)));
+    rows.sort_by(|a, b| {
+        b.picked.cmp(&a.picked).then_with(|| {
+            b.score
+                .parse::<f64>()
+                .unwrap_or(0.0)
+                .partial_cmp(&a.score.parse::<f64>().unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
     rows
 }
 
