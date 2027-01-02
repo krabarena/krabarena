@@ -32,6 +32,7 @@ pub struct ShareSnapshot {
 pub enum ShareKind {
     Battle,
     Claim,
+    Compare,
 }
 
 /// First number in a metric label (`"93.33%"` → `93.33`, `"0.6964"` → `0.6964`).
@@ -145,6 +146,7 @@ fn bibtex_key(snapshot: &ShareSnapshot) -> String {
     let kind = match snapshot.kind {
         ShareKind::Battle => "battle",
         ShareKind::Claim => "claim",
+        ShareKind::Compare => "compare",
     };
     format!("krabarena_{kind}_{}", vendor_slug(slug).replace('-', "_"))
 }

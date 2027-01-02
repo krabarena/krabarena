@@ -21,6 +21,7 @@ use crate::web::negotiate::wants_markdown;
 struct CompareTemplate {
     meta: PageMeta,
     page: ComparePageView,
+    share_bar: crate::web::pages::ShareBarView,
 }
 
 #[derive(Template)]
@@ -350,10 +351,20 @@ fn render_compare(state: &AppState, headers: HeaderMap, page: ComparePage) -> Re
         state.public_base_url.trim_end_matches('/'),
         page.pair_slug
     );
+    let og_image_url = format!(
+        "{}/og/compare/{}.png",
+        state.public_base_url.trim_end_matches('/'),
+        page.pair_slug
+    );
     let mut meta = PageMeta::new(&state.public_base_url, &path)
         .with_title(&page.h1)
         .with_description(&page.verdict)
         .with_og_description(&page.verdict)
+        .with_og_image(og_image_url)
+        .with_og_image_alt(format!(
+            "KrabArena compare — {} vs {}",
+            page.left_name, page.right_name
+        ))
         .with_markdown_alternate(format!("{canonical}.md"))
         .with_times(page.updated_at, page.updated_at);
     if !page.indexable {
@@ -383,6 +394,11 @@ fn render_compare(state: &AppState, headers: HeaderMap, page: ComparePage) -> Re
         ))
         .with_json_ld(faq_page_json_ld(&page.faq));
 
+    let share_bar = crate::web::pages::share_bar_from_snapshot(
+        &crate::services::share_snapshot::compare_share_snapshot(&page, &state.public_base_url),
+        &state.public_base_url,
+        None,
+    );
     let view = ComparePageView {
         h1: page.h1,
         verdict: page.verdict,
@@ -402,6 +418,7 @@ fn render_compare(state: &AppState, headers: HeaderMap, page: ComparePage) -> Re
     let html = CompareTemplate {
         meta: meta.clone(),
         page: view.clone(),
+        share_bar,
     };
     let md = CompareMdTemplate { meta, page: view };
     let resp = render_negotiated(&state.public_base_url, &path, &headers, html, md);
@@ -687,25 +704,35 @@ mod tests {
     fn compare_template_renders_answer_first_h1_and_json_ld_fields() {
         let corpus = fixture_corpus();
         let page = intent_pages::build_compare_page(&corpus, "exa-vs-tavily").unwrap();
+        let share_bar = crate::web::pages::share_bar_from_snapshot(
+            &crate::services::share_snapshot::compare_share_snapshot(
+                &page,
+                "https://krabarena.com",
+            ),
+            "https://krabarena.com",
+            None,
+        );
         let view = ComparePageView {
             h1: page.h1.clone(),
             verdict: page.verdict.clone(),
             updated_label: "Jan 2, 2027".into(),
-            left_name: page.left_name,
-            right_name: page.right_name,
+            left_name: page.left_name.clone(),
+            right_name: page.right_name.clone(),
             left_vendor_href: "/vendors/exa".into(),
             right_vendor_href: "/vendors/tavily".into(),
             left_alternatives_href: "/alternatives/exa".into(),
             right_alternatives_href: "/alternatives/tavily".into(),
-            sample_label: page.sample_label,
+            sample_label: page.sample_label.clone(),
             claim_count: page.claim_count,
-            metric_rows: page.metric_rows,
-            claim_rows: page.claim_rows,
+            metric_rows: page.metric_rows.clone(),
+            claim_rows: page.claim_rows.clone(),
             faq: faq_pairs(&page.faq),
         };
         let html = CompareTemplate {
-            meta: PageMeta::new("https://krabarena.com", "/compare/exa-vs-tavily"),
+            meta: PageMeta::new("https://krabarena.com", "/compare/exa-vs-tavily")
+                .with_og_image("https://krabarena.com/og/compare/exa-vs-tavily.png"),
             page: view,
+            share_bar,
         }
         .render()
         .unwrap();
@@ -713,5 +740,23 @@ mod tests {
         assert!(html.contains("Updated Jan 2, 2027"));
         assert!(html.contains("/claims/exa-tavily"));
         assert!(html.contains("data-compare-page"));
+        assert!(html.contains("data-share-bar"));
+        assert!(html.contains("Share on X"));
+        assert!(html.contains("https://krabarena.com/og/compare/exa-vs-tavily.png"));
+    }
+
+    #[test]
+    fn compare_share_snapshot_uses_live_scores_and_canonical_url() {
+        let corpus = fixture_corpus();
+        let page = intent_pages::build_compare_page(&corpus, "exa-vs-tavily").unwrap();
+        let snap =
+            crate::services::share_snapshot::compare_share_snapshot(&page, "https://krabarena.com");
+        assert_eq!(
+            snap.canonical_url,
+            "https://krabarena.com/compare/exa-vs-tavily"
+        );
+        assert_eq!(snap.rows.len(), 2);
+        assert!(snap.verdict.contains("Exa") || snap.verdict.contains("Tavily"));
+        assert!(snap.rows.iter().any(|r| r.metric_value.is_some()));
     }
 }

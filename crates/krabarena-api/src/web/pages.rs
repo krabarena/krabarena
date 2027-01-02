@@ -3940,7 +3940,7 @@ pub struct BadgeEmbedView {
     pub html: String,
 }
 
-fn share_bar_from_snapshot(
+pub(crate) fn share_bar_from_snapshot(
     snapshot: &crate::services::share_kit::ShareSnapshot,
     public_base_url: &str,
     battle_slug: Option<&str>,

@@ -97,6 +97,28 @@ pub async fn claim_card(State(state): State<AppState>, Path(id_or_slug): Path<St
     serve_share_card(&state, "claims", &claim.id.to_string(), &snapshot).await
 }
 
+/// `GET /og/compare/{pair}.png`. Canonicalizes `a-vs-b` / `b-vs-a`
+/// the same way the compare page does. Missing pairs serve the fallback.
+pub async fn compare_card(State(state): State<AppState>, Path(pair): Path<String>) -> Response {
+    let Some(snapshot) = crate::services::share_snapshot::compare_snapshot(
+        &state.pool,
+        &state.public_base_url,
+        &pair,
+    )
+    .await
+    else {
+        tracing::debug!(key = %pair, "og_image: compare pair not found, serving fallback");
+        return fallback_response();
+    };
+    let id = snapshot
+        .canonical_url
+        .rsplit('/')
+        .next()
+        .unwrap_or("compare")
+        .to_string();
+    serve_share_card(&state, "compares", &id, &snapshot).await
+}
+
 fn share_cache_hash(snapshot: &crate::services::share_kit::ShareSnapshot) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();

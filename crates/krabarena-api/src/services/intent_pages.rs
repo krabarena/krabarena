@@ -889,6 +889,14 @@ pub struct ComparePage {
     pub claim_count: usize,
     pub sample_label: String,
     pub indexable: bool,
+    pub latest_metric: String,
+    pub higher_is_better: bool,
+    pub left_score: f64,
+    pub right_score: f64,
+    pub left_rank: u32,
+    pub right_rank: u32,
+    pub left_score_label: String,
+    pub right_score_label: String,
 }
 
 pub fn build_compare_page(corpus: &IntentCorpus, pair_slug: &str) -> Option<ComparePage> {
@@ -1076,6 +1084,22 @@ pub fn build_compare_page(corpus: &IntentCorpus, pair_slug: &str) -> Option<Comp
         claim_count: claims.len(),
         sample_label,
         indexable: compare_is_indexable(corpus, pair_slug),
+        latest_metric: latest.metric.clone(),
+        higher_is_better: latest.higher_is_better,
+        left_score: left_row.score,
+        right_score: right_row.score,
+        left_rank: left_row.rank,
+        right_rank: right_row.rank,
+        left_score_label: format_metric_compact(
+            left_row.score,
+            latest.metric_unit.as_deref(),
+            Some(&latest.metric),
+        ),
+        right_score_label: format_metric_compact(
+            right_row.score,
+            latest.metric_unit.as_deref(),
+            Some(&latest.metric),
+        ),
     })
 }
 

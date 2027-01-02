@@ -616,6 +616,7 @@ fn build_router(state: AppState) -> Router {
         .route("/og/claims/{id}", get(routes::og::claim_card))
         .route("/og/battle/{id}", get(routes::og::battle_card))
         .route("/og/claim/{id}", get(routes::og::claim_card))
+        .route("/og/compare/{pair}", get(routes::og::compare_card))
         .route(
             "/badge/battle/{slug}/{vendor}",
             get(routes::badge::battle_vendor_badge),

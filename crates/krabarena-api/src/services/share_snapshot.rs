@@ -1,4 +1,4 @@
-//! Load live Battle / Claim leaderboard snapshots for OG cards,
+//! Load live Battle / Claim / compare snapshots for OG cards,
 //! share bars, and badges. Uses the same ranking the public pages use.
 
 use uuid::Uuid;
@@ -149,6 +149,56 @@ pub async fn claim_snapshot(
         rows,
     };
     Some((claim, snapshot))
+}
+
+/// Live head-to-head snapshot for `/compare/<pair>` and its OG card.
+pub async fn compare_snapshot(
+    pool: &sqlx::PgPool,
+    public_base_url: &str,
+    pair: &str,
+) -> Option<ShareSnapshot> {
+    let key = pair.trim_end_matches(".png");
+    let (left, right) = crate::services::intent_pages::parse_compare_slug(key)?;
+    let canonical = crate::services::intent_pages::canonical_compare_slug(&left, &right)?;
+    let corpus = crate::services::intent_pages::load_corpus(pool).await;
+    let page = crate::services::intent_pages::build_compare_page(&corpus, &canonical)?;
+    Some(compare_share_snapshot(&page, public_base_url))
+}
+
+pub fn compare_share_snapshot(
+    page: &crate::services::intent_pages::ComparePage,
+    public_base_url: &str,
+) -> ShareSnapshot {
+    let mut rows = vec![
+        ShareRow {
+            rank: page.left_rank,
+            name: page.left_name.clone(),
+            metric_label: page.left_score_label.clone(),
+            metric_value: Some(page.left_score),
+        },
+        ShareRow {
+            rank: page.right_rank,
+            name: page.right_name.clone(),
+            metric_label: page.right_score_label.clone(),
+            metric_value: Some(page.right_score),
+        },
+    ];
+    rows.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.name.cmp(&b.name)));
+    ShareSnapshot {
+        kind: ShareKind::Compare,
+        title: page.h1.clone(),
+        verdict: page.verdict.clone(),
+        canonical_url: format!(
+            "{}/compare/{}",
+            public_base_url.trim_end_matches('/'),
+            page.pair_slug
+        ),
+        sample_label: page.sample_label.clone(),
+        metric_name: page.latest_metric.clone(),
+        higher_is_better: page.higher_is_better,
+        updated_at: page.updated_at,
+        rows,
+    }
 }
 
 async fn load_battle(pool: &sqlx::PgPool, id_or_slug: &str) -> Option<BattleRow> {
