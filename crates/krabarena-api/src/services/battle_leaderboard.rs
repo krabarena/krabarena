@@ -43,6 +43,8 @@ pub struct LeaderboardClaim {
     pub metric_unit: Option<String>,
     pub higher_is_better: bool,
     pub dataset: String,
+    /// Optional stored short benchmark label for column headers.
+    pub short_label: Option<String>,
     pub sample_n: Option<f64>,
     pub has_ci: bool,
     pub artifact_url: Option<String>,
@@ -1130,10 +1132,17 @@ pub fn build_matrix(
         return LeaderboardMatrix::default();
     }
 
+    let labels = unique_column_labels(&selected, 26);
     let columns: Vec<MatrixColumn> = selected
         .iter()
-        .map(|claim| {
+        .enumerate()
+        .map(|(idx, claim)| {
             let score = selection.claim_scores.get(&claim.id);
+            let arrow = if claim.higher_is_better { "↑" } else { "↓" };
+            let label = labels
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| column_label(claim, 26));
             MatrixColumn {
                 id: claim.id,
                 href: format!(
@@ -1141,8 +1150,8 @@ pub fn build_matrix(
                     claim.slug.clone().unwrap_or_else(|| claim.id.to_string())
                 ),
                 title: claim.title.clone(),
-                header: column_header(claim),
-                short_name: short_benchmark_name(claim),
+                header: format!("{label} {arrow}"),
+                short_name: label,
                 metric_label: if claim.metric.trim().is_empty() {
                     claim.title.clone()
                 } else {
@@ -1299,7 +1308,128 @@ fn pct_of(value: f64, max: f64) -> u8 {
 
 pub fn column_header(claim: &LeaderboardClaim) -> String {
     let arrow = if claim.higher_is_better { "↑" } else { "↓" };
-    format!("{} {}", short_benchmark_name(claim), arrow)
+    format!("{} {}", column_label(claim, 26), arrow)
+}
+
+/// `Acc @ LiveBrowseComp`-style label. `max_chars` is the column budget
+/// before the direction arrow; longer labels end in an ellipsis.
+pub fn column_label(claim: &LeaderboardClaim, max_chars: usize) -> String {
+    let label = format!(
+        "{} @ {}",
+        abbreviated_metric(claim),
+        benchmark_short_name(claim)
+    );
+    ellipsize(&label, max_chars)
+}
+
+/// Labels for one card. No two columns share a label.
+pub fn unique_column_labels(claims: &[&LeaderboardClaim], max_chars: usize) -> Vec<String> {
+    let mut labels: Vec<String> = claims
+        .iter()
+        .map(|claim| column_label(claim, max_chars))
+        .collect();
+    for i in 0..labels.len() {
+        if labels.iter().filter(|label| *label == &labels[i]).count() <= 1 {
+            continue;
+        }
+        let suffix = claims[i].id.to_string().chars().take(4).collect::<String>();
+        let base = ellipsize(&labels[i], max_chars.saturating_sub(5));
+        labels[i] = format!("{base} {suffix}");
+    }
+    labels
+}
+
+pub fn abbreviated_metric(claim: &LeaderboardClaim) -> String {
+    let hay = format!("{} {}", claim.metric, claim.title).to_ascii_lowercase();
+    if hay.contains("ndcg@10") {
+        "nDCG@10".into()
+    } else if hay.contains("ndcg") {
+        "nDCG@5".into()
+    } else if hay.contains("recall") {
+        "Recall".into()
+    } else if hay.contains("accuracy") {
+        "Acc".into()
+    } else if hay.contains("success")
+        || hay.contains("strict_success")
+        || hay.contains("access rate")
+        || hay.contains("pipe_table")
+    {
+        if hay.contains("pipe_table") {
+            "Table rows".into()
+        } else {
+            "Success".into()
+        }
+    } else if hay.contains("pricing page") || hay.contains("exact pricing") {
+        "Top-10".into()
+    } else if hay.contains("latency") || hay.contains("p50") {
+        "p50".into()
+    } else {
+        let short = short_benchmark_name(claim);
+        if short.is_empty() {
+            "Score".into()
+        } else {
+            short
+        }
+    }
+}
+
+/// Short benchmark name for a column. A stored `short_label` wins.
+pub fn benchmark_short_name(claim: &LeaderboardClaim) -> String {
+    if let Some(stored) = claim
+        .short_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return stored.to_string();
+    }
+    let title = claim.title.trim_start_matches('#').trim();
+    let lower = title.to_ascii_lowercase();
+    if lower.contains("lexbench-web-fetch") || lower.contains("lexbench fetch") {
+        return "LexBench-Fetch".into();
+    }
+    if lower.contains("lexbench") {
+        return "LexBench".into();
+    }
+    if lower.contains("pdf fetch") || claim.dataset.to_ascii_lowercase().contains("pdf") {
+        return "PDF fetch".into();
+    }
+    if lower.contains("anti-bot") {
+        return if lower.contains("string") {
+            "String anti-bot".into()
+        } else {
+            "anti-bot".into()
+        };
+    }
+    let dataset = claim.dataset.to_ascii_lowercase();
+    if dataset.contains("trace") || lower.contains("trace") {
+        return "TRACE".into();
+    }
+    if dataset.contains("html-table") || lower.contains("table extraction") {
+        return "HTML tables".into();
+    }
+    if dataset.contains("datacircle") || lower.contains("pricing page") {
+        return "pricing page".into();
+    }
+    let token = title
+        .split(|c: char| c.is_whitespace() || c == ':' || c == ',')
+        .find(|part| {
+            part.chars().count() >= 4
+                && part.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && part.chars().any(|c| c.is_ascii_lowercase())
+        })
+        .unwrap_or("benchmark");
+    ellipsize(token, 18)
+}
+
+fn ellipsize(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = text.chars().take(keep).collect();
+    out.push('…');
+    out
 }
 
 pub fn short_benchmark_name(claim: &LeaderboardClaim) -> String {
@@ -2165,6 +2295,7 @@ mod tests {
             metric_unit: None,
             higher_is_better: higher,
             dataset: "n=50 queries".into(),
+            short_label: None,
             sample_n: Some(50.0),
             has_ci: rows.iter().any(|r| r.2.contains("CI [")),
             artifact_url: Some("https://example/artifact".into()),
@@ -2315,6 +2446,71 @@ mod tests {
     }
 
     #[test]
+    fn column_labels_name_the_metric_and_benchmark() {
+        let cases = [
+            (
+                "LiveBrowseComp on 80 questions",
+                "Accuracy (%)",
+                "Acc @ LiveBrowseComp",
+            ),
+            (
+                "OpenFinSearch 27-question public sample",
+                "Answer accuracy",
+                "Acc @ OpenFinSearch",
+            ),
+            (
+                "LexBench-Web-Search on 149 queries",
+                "nDCG@5",
+                "nDCG@5 @ LexBench",
+            ),
+            (
+                "LexBench-Web-Fetch on 8 APIs",
+                "Task Success Rate (TSR)",
+                "Success @ LexBench-Fetch",
+            ),
+            (
+                "Leaders on PDF fetch on 36 PDFs",
+                "gold-fact recall",
+                "Recall @ PDF fetch",
+            ),
+            (
+                "String's 100-URL anti-bot benchmark",
+                "strict_success_rate",
+                "Success @ String anti-bot",
+            ),
+            (
+                "Four fetch APIs lead a TRACE rerun",
+                "Page access rate",
+                "Success @ TRACE",
+            ),
+        ];
+        let mut claims = Vec::new();
+        for (i, (title, metric, expected)) in cases.iter().enumerate() {
+            let mut c = claim(
+                (i + 1) as u128,
+                true,
+                metric,
+                vec![("A", 1.0, ""), ("B", 0.5, "")],
+            );
+            c.title = (*title).into();
+            assert_eq!(column_label(&c, 26), *expected, "{title}");
+            claims.push(c);
+        }
+        let refs: Vec<&LeaderboardClaim> = claims.iter().collect();
+        let labels = unique_column_labels(&refs, 26);
+        let mut seen = std::collections::HashSet::new();
+        for label in &labels {
+            assert!(seen.insert(label.clone()), "duplicate label {label}");
+        }
+        let mut stored = claims[0].clone();
+        stored.short_label = Some("BrowseComp".into());
+        assert_eq!(column_label(&stored, 26), "Acc @ BrowseComp");
+        let long = column_label(&claims[0], 8);
+        assert!(long.ends_with('…'), "{long}");
+        assert!(long.chars().count() <= 8);
+    }
+
+    #[test]
     fn short_headers_stay_plain_and_untruncated() {
         let mut c = claim(
             1,
@@ -2324,10 +2520,10 @@ mod tests {
         );
         c.metric_unit = Some("%".into());
         let header = column_header(&c);
-        assert_eq!(header, "Answer-rate gap ↓");
-        assert!(!header.contains('…'));
-        assert!(!header.contains("% ↓") || header.matches('%').count() <= 1);
-        assert!(short_benchmark_name(&c).chars().count() <= 22);
+        assert!(header.contains('@'), "{header}");
+        assert!(header.ends_with('↓'), "{header}");
+        assert!(!header.contains("share of questions"));
+        assert!(column_label(&c, 26).chars().count() <= 26);
     }
 
     #[test]
@@ -2618,7 +2814,7 @@ mod tests {
             matrix
                 .columns
                 .iter()
-                .all(|c| { !c.header.contains('…') && c.short_name.chars().count() <= 22 })
+                .all(|c| c.header.contains('@') && c.short_name.chars().count() <= 26)
         );
     }
 
@@ -2634,6 +2830,7 @@ mod tests {
         let header = column_header(&c);
         assert!(header.chars().count() <= 32, "{header}");
         assert!(header.contains('↑'));
+        assert!(header.starts_with("Acc @"), "{header}");
         assert!(!header.contains("share of questions"));
     }
 

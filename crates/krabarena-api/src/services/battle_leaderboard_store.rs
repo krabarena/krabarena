@@ -361,6 +361,14 @@ pub fn claim_from_parts(
         metric_unit,
         higher_is_better,
         dataset,
+        short_label: structure.and_then(|s| {
+            s.get("short_label")
+                .or_else(|| s.pointer("/benchmark/short_label"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        }),
         sample_n,
         has_ci,
         artifact_url,

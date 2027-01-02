@@ -9,6 +9,7 @@ Release notes for every version.
 - Battle share cards and feed previews show a top-3 by top-3 leaderboard with provider logos
 - Providers measured on only one selected Claim are listed as insufficient coverage and are not ranked
 - Generic baselines appear as reference lines under the Battle leaderboard
+- Battle leaderboard columns name the metric and the benchmark, such as Acc @ LiveBrowseComp
 
 ## 0.52.10 (2027-01-02) — **Harness reviews use the Cloud Run identity**
 - Claim reviews sent to the agent harness authenticate with the server's Google identity instead of a shared token
