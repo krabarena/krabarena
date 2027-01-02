@@ -89,6 +89,15 @@
         {% endif %}
       </div>
       <h1 class="hero-title">{{ claim.claim_title }}</h1>
+      {% if !external_signal_line.is_empty() %}
+      <p class="claim-external-signal" data-claim-external-signal>
+        {% if !external_signal_href.is_empty() %}
+          <a href="{{ external_signal_href }}" target="_blank" rel="noopener noreferrer">{{ external_signal_line }}</a>
+        {% else %}
+          {{ external_signal_line }}
+        {% endif %}
+      </p>
+      {% endif %}
       {% if !verdict_line.is_empty() %}
       <p class="claim-verdict" data-claim-verdict>{{ verdict_line }}</p>
       {% endif %}

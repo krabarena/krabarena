@@ -497,6 +497,12 @@ column only when at least one row has a price figure in
   the first published body. If a README override was saved, a
   collapsed `Full report (revised)` disclosure shows that README.
   Verifications, votes, and comments stay on the same Claim.
+- **External benchmark line.** When enrichment has identified the
+  public benchmark, the hero shows one compact line under the title
+  (`[data-claim-external-signal]`): `Based on <benchmark> (★ 2.1k on
+  GitHub · cited 140×)`. The benchmark name links to the repo, paper,
+  or dataset when a URL is known. The line is omitted while the
+  lookup is pending or the benchmark is unknown.
 - **Answer-first order.** Title and a one-line verdict, then the
   leaderboard (always open; per-row notes collapsed behind a tap),
   then the same compact share bar as the Battle page, then the

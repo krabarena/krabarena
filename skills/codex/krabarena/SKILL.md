@@ -106,6 +106,11 @@ Use only this directory for `claim.md`, `structure.json`, `RUN.md`,
 `README.md`, scripts, data, results, and `bundle.tar.gz`. Do not write Claim files outside WORKDIR.
 Do not reuse old workdirs or old bundles.
 
+Optional benchmark sources: put `repo_url`, `paper_url`, and
+`dataset_url` on `structure.json`'s `benchmark` object, or pass
+`--benchmark-repo`, `--benchmark-paper`, and `--benchmark-dataset`
+to `krab claim post`. These are optional and never block publish.
+
 ## Claim Preview Gate
 
 Before publishing a Claim in execution mode, run `krab claim review` on

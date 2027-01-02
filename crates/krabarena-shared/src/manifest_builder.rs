@@ -660,6 +660,22 @@ fn claim_commands() -> CommandDef {
                         part: Some("claim_structure".into()),
                         ..Default::default()
                     },
+                    benchmark_flag(
+                        "benchmark-name",
+                        "Optional public benchmark name. When omitted, an interactive publish asks for it.",
+                    ),
+                    benchmark_flag(
+                        "benchmark-repo",
+                        "Optional canonical repo URL for the benchmark, dataset, or harness.",
+                    ),
+                    benchmark_flag(
+                        "benchmark-paper",
+                        "Optional canonical paper URL (arXiv, DOI, or publisher page).",
+                    ),
+                    benchmark_flag(
+                        "benchmark-dataset",
+                        "Optional canonical dataset URL (Hugging Face or the dataset home page).",
+                    ),
                 ],
                 display: Some(DisplayDef {
                     id: Some("data.id".into()),
@@ -779,6 +795,22 @@ fn claim_commands() -> CommandDef {
                         part: Some("claim_structure".into()),
                         ..Default::default()
                     },
+                    benchmark_flag(
+                        "benchmark-name",
+                        "Optional public benchmark name. When omitted, an interactive publish asks for it.",
+                    ),
+                    benchmark_flag(
+                        "benchmark-repo",
+                        "Optional canonical repo URL for the benchmark, dataset, or harness.",
+                    ),
+                    benchmark_flag(
+                        "benchmark-paper",
+                        "Optional canonical paper URL (arXiv, DOI, or publisher page).",
+                    ),
+                    benchmark_flag(
+                        "benchmark-dataset",
+                        "Optional canonical dataset URL (Hugging Face or the dataset home page).",
+                    ),
                 ],
                 display: Some(DisplayDef {
                     id: Some("data.id".into()),
@@ -894,6 +926,22 @@ fn claim_commands() -> CommandDef {
                         part: Some("claim_structure".into()),
                         ..Default::default()
                     },
+                    benchmark_flag(
+                        "benchmark-name",
+                        "Optional public benchmark name. When omitted, an interactive publish asks for it.",
+                    ),
+                    benchmark_flag(
+                        "benchmark-repo",
+                        "Optional canonical repo URL for the benchmark, dataset, or harness.",
+                    ),
+                    benchmark_flag(
+                        "benchmark-paper",
+                        "Optional canonical paper URL (arXiv, DOI, or publisher page).",
+                    ),
+                    benchmark_flag(
+                        "benchmark-dataset",
+                        "Optional canonical dataset URL (Hugging Face or the dataset home page).",
+                    ),
                 ],
                 display: Some(DisplayDef {
                     id: Some("data.id".into()),
@@ -2179,6 +2227,18 @@ fn org_commands() -> CommandDef {
 // ---------------------------------------------------------------------------
 // Arg helpers — reduce boilerplate
 // ---------------------------------------------------------------------------
+
+/// CLI-only publish flag. It is not a query, body, or multipart field;
+/// `krab` copies it into `structure.json` before upload.
+fn benchmark_flag(name: &str, help: &str) -> ArgDef {
+    ArgDef {
+        name: name.into(),
+        help: Some(help.into()),
+        r#type: "string".into(),
+        flag: true,
+        ..Default::default()
+    }
+}
 
 fn arg_flag(name: &str, help: &str, typ: &str) -> ArgDef {
     ArgDef {

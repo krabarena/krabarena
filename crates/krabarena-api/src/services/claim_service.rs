@@ -350,7 +350,36 @@ pub async fn get_claim(pool: &PgPool, claim_id: Uuid) -> Result<ClaimResponse, A
     let mut resp = ClaimResponse::from(row);
     resp.author = load_claim_author(pool, resp.author_id).await.ok().flatten();
     populate_review_cost(pool, review_id, &mut resp).await;
+    attach_external_signal(pool, &mut resp).await;
     Ok(resp)
+}
+
+async fn attach_external_signal(pool: &PgPool, resp: &mut ClaimResponse) {
+    match crate::services::external_signal::load_signal(pool, resp.id).await {
+        Ok(Some(signal)) => {
+            resp.external_signal_score = signal.external_signal_score;
+            resp.external_signal = Some(signal);
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!(?e, claim_id = %resp.id, "external signal lookup failed"),
+    }
+}
+
+pub async fn attach_external_signals(pool: &PgPool, items: &mut [ClaimResponse]) {
+    let ids: Vec<Uuid> = items.iter().map(|c| c.id).collect();
+    let signals = match crate::services::external_signal::load_signals(pool, &ids).await {
+        Ok(signals) => signals,
+        Err(e) => {
+            tracing::warn!(?e, "external signal batch lookup failed");
+            return;
+        }
+    };
+    for item in items.iter_mut() {
+        if let Some(signal) = signals.get(&item.id) {
+            item.external_signal_score = signal.external_signal_score;
+            item.external_signal = Some(signal.clone());
+        }
+    }
 }
 
 /// Look up the `claim_reviews` row keyed by `review_id` and write the
@@ -556,6 +585,7 @@ pub async fn list_claims(
 
     let mut items = items;
     attach_authors(pool, &mut items).await;
+    attach_external_signals(pool, &mut items).await;
 
     Ok((items, pagination))
 }
@@ -607,6 +637,7 @@ pub async fn list_latest_claims(
     });
 
     attach_authors(pool, &mut items).await;
+    attach_external_signals(pool, &mut items).await;
 
     Ok((items, pagination))
 }
@@ -756,6 +787,7 @@ pub async fn list_standalone_claims(
         Cursor::new(c.created_at, c.id)
     });
     attach_authors(pool, &mut items).await;
+    attach_external_signals(pool, &mut items).await;
     Ok((items, pagination))
 }
 

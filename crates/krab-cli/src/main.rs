@@ -4,6 +4,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 
 mod artifact_check;
 mod auto_update;
+mod claim_benchmark;
 mod client;
 mod commands;
 mod config;

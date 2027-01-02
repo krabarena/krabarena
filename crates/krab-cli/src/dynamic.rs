@@ -168,7 +168,34 @@ fn dispatch_command<'a>(
 
         // Execute request
         let response: Value = if def.multipart {
-            let form = build_multipart(matches, &def.args, config)?;
+            let structure_override = if crate::claim_benchmark::is_claim_publish(path_template) {
+                let structure_path = get_string(matches, "structure");
+                let bundle = if structure_path.is_none() {
+                    get_string(matches, "artifact")
+                        .as_deref()
+                        .and_then(crate::claim_benchmark::structure_from_bundle)
+                } else {
+                    None
+                };
+                crate::claim_benchmark::prepare_structure(
+                    matches,
+                    structure_path.as_deref(),
+                    bundle,
+                )?
+            } else {
+                None
+            };
+            let uploaded_inline_structure =
+                structure_override.is_some() && get_string(matches, "structure").is_none();
+            let mut form = build_multipart(matches, &def.args, config, structure_override.clone())?;
+            if uploaded_inline_structure {
+                if let Some(raw) = structure_override {
+                    form = form.part(
+                        "claim_structure",
+                        multipart::Part::bytes(raw).file_name("structure.json"),
+                    );
+                }
+            }
             if def.raw_response {
                 let (status, body) = client.post_multipart_raw(&path, form).await?;
                 if !status.is_success() {
@@ -423,6 +450,7 @@ fn build_multipart(
     matches: &ArgMatches,
     args: &[ArgDef],
     config: &Config,
+    structure_override: Option<Vec<u8>>,
 ) -> Result<multipart::Form> {
     let mut form = multipart::Form::new();
 
@@ -476,6 +504,24 @@ fn build_multipart(
                         ));
                     }
                 } else if arg.name == "structure" {
+                    if let Some(raw) = structure_override.clone() {
+                        let errs = crate::artifact_check::validate_structure_json(&raw);
+                        if !errs.is_empty() && !ignore_review {
+                            let joined = errs
+                                .iter()
+                                .map(|e| format!("  - {e}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            return Err(anyhow::anyhow!(
+                                "--structure rejected after benchmark fields were applied:\n{joined}"
+                            ));
+                        }
+                        form = form.part(
+                            key.to_string(),
+                            multipart::Part::bytes(raw).file_name("structure.json"),
+                        );
+                        continue;
+                    }
                     // Inline structure.json — validate against the shared
                     // ClaimStructure schema so the CLI mirrors the server's
                     // gate (the server reads this field and ignores any

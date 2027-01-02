@@ -123,6 +123,16 @@ jobs:
           SHA: ${{ needs.build.outputs.sha }}
           BRANCH: ${{ inputs.branch }}
         run: |
+          SECRETS="DATABASE_URL=preview-$SLUG-database-url:latest,JWT_SECRET=jwt-secret:latest,TEST_AUTH_SECRET=test-auth-secret:latest,GEMINI_API_KEY=gemini-api-key:latest"
+          if gcloud secrets describe keenable-api-key --project "$TEST_PROJECT" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},KEENABLE_API_KEY=keenable-api-key:latest"
+          fi
+          if gcloud secrets describe github-token --project "$TEST_PROJECT" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},GITHUB_TOKEN=github-token:latest"
+          fi
+          if gcloud secrets describe semantic-scholar-api-key --project "$TEST_PROJECT" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},SEMANTIC_SCHOLAR_API_KEY=semantic-scholar-api-key:latest"
+          fi
           gcloud run deploy "pv-$SLUG" \
             --image "$REGISTRY/krabarena-api:$SHA" \
             --region "$REGION" \
@@ -131,7 +141,7 @@ jobs:
             --memory 512Mi \
             --allow-unauthenticated \
             --labels "preview=true,slug=$SLUG" \
-            --set-secrets "DATABASE_URL=preview-$SLUG-database-url:latest,JWT_SECRET=jwt-secret:latest,TEST_AUTH_SECRET=test-auth-secret:latest,GEMINI_API_KEY=gemini-api-key:latest" \
+            --set-secrets "$SECRETS" \
             --update-env-vars "BLOB_STORE_URL=gs://krabarena-artifacts,PRIVATE_BLOB_STORE_URL=gs://krabarena-test-artifacts-private,NODE_ENV=${{ vars.TEST_NODE_ENV }},GITHUB_REPO_URL=https://github.com/krabarena/krabarena,DISCORD_MONITOR_ENABLED=false,NOTIFICATION_EMAILS_ENABLED=false,SQLX_AUTO_MIGRATE=true" \
             --quiet
           URL=$(gcloud run services describe "pv-$SLUG" --region "$REGION" --project "$TEST_PROJECT" --format 'value(status.url)')

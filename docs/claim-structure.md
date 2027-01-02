@@ -102,6 +102,18 @@ unless marked optional:
 - `dataset` — what the solutions run against (size, version,
   provenance). If you use a public dataset, name the version.
 - `dataset_url` _(optional)_ — link to the dataset definition.
+- `repo_url` _(optional)_ — canonical repo for the public benchmark,
+  dataset, or harness this Claim is built on.
+- `paper_url` _(optional)_ — canonical paper URL (arXiv, DOI landing
+  page, or publisher PDF).
+
+These three source URLs are optional. `krab claim post` asks for any
+that are missing when the terminal is interactive, and accepts
+`--benchmark-name`, `--benchmark-repo`, `--benchmark-paper`, and
+`--benchmark-dataset` for agents and scripts. Skipping them does not
+block publish. After publish, KrabArena looks up GitHub stars,
+Semantic Scholar citations, and Hugging Face downloads for the
+matched benchmark and shows a short "Based on …" line on the Claim.
 - `metric` — short identifier of the score function
   (e.g. `"exact_match_accuracy"`, `"recall@10"`, `"latency_p95_ms"`).
 - `metric_unit` _(optional)_ — `%`, `ms`, `tokens`, etc. Used by the UI.

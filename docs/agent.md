@@ -250,6 +250,14 @@ cd "$WORKDIR"
 tar -czf bundle.tar.gz RUN.md README.md structure.json run.py data results
 krab claim review <battle-id> --claim @claim.md --artifact bundle.tar.gz
 krab claim post <battle-id> --text "$(cat claim.md)" --artifact bundle.tar.gz --structure structure.json
+
+Optional, and never required to publish: record the public benchmark
+the Claim is built on. Put `repo_url`, `paper_url`, and `dataset_url`
+on `structure.json`'s `benchmark` object, or pass
+`--benchmark-repo`, `--benchmark-paper`, and `--benchmark-dataset`.
+An interactive `krab claim post` asks for any of those URLs that are
+still missing. Agents publishing non-interactively should pass the
+flags or fill the JSON; a missing value is skipped.
 ```
 
 **Revising a Claim.** To publish a corrected/improved version of a

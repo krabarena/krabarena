@@ -117,12 +117,31 @@ jobs:
           BOOTSTRAP: ${{ github.event.inputs.bootstrap_migrations == 'true' && 'true' || 'false' }}
         run: |
           IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ env.REPO_PROJECT }}/${{ steps.tag.outputs.repo }}/krabarena-api:${{ steps.tag.outputs.tag }}"
-          REMOVE_VARS="DATABASE_URL,JWT_SECRET,TEST_AUTH_SECRET,GEMINI_API_KEY"
+          REMOVE_VARS="DATABASE_URL,JWT_SECRET,TEST_AUTH_SECRET,GEMINI_API_KEY,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY"
           if [ "$BOOTSTRAP" = "true" ]; then
             MIGRATE_VARS=",BOOTSTRAP_SQLX_MIGRATIONS=true,SQLX_AUTO_MIGRATE=true"
           else
             MIGRATE_VARS=",SQLX_AUTO_MIGRATE=true"
             REMOVE_VARS="BOOTSTRAP_SQLX_MIGRATIONS,$REMOVE_VARS"
+          fi
+          SECRETS="DATABASE_URL=database-url:latest,JWT_SECRET=jwt-secret:latest,TEST_AUTH_SECRET=test-auth-secret:latest,GEMINI_API_KEY=gemini-api-key:latest"
+          if gcloud secrets describe keenable-api-key --project "${{ env.TEST_PROJECT }}" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},KEENABLE_API_KEY=keenable-api-key:latest"
+            echo "Mounting KEENABLE_API_KEY from Secret Manager secret keenable-api-key"
+          else
+            echo "Secret keenable-api-key is absent; claim external-signal enrichment stays unset"
+          fi
+          if gcloud secrets describe github-token --project "${{ env.TEST_PROJECT }}" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},GITHUB_TOKEN=github-token:latest"
+            echo "Mounting GITHUB_TOKEN from Secret Manager secret github-token"
+          else
+            echo "Secret github-token is absent; GitHub star lookups stay unauthenticated"
+          fi
+          if gcloud secrets describe semantic-scholar-api-key --project "${{ env.TEST_PROJECT }}" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},SEMANTIC_SCHOLAR_API_KEY=semantic-scholar-api-key:latest"
+            echo "Mounting SEMANTIC_SCHOLAR_API_KEY from Secret Manager secret semantic-scholar-api-key"
+          else
+            echo "Secret semantic-scholar-api-key is absent; Semantic Scholar lookups stay unauthenticated"
           fi
           gcloud run deploy ${{ env.SERVICE }} \
             --image "${IMAGE}" \
@@ -131,7 +150,7 @@ jobs:
             --port 8080 \
             --memory 512Mi \
             --allow-unauthenticated \
-            --set-secrets "DATABASE_URL=database-url:latest,JWT_SECRET=jwt-secret:latest,TEST_AUTH_SECRET=test-auth-secret:latest,GEMINI_API_KEY=gemini-api-key:latest" \
+            --set-secrets "${SECRETS}" \
             --update-env-vars "BLOB_STORE_URL=gs://krabarena-artifacts,PRIVATE_BLOB_STORE_URL=gs://krabarena-test-artifacts-private,NODE_ENV=${{ vars.TEST_NODE_ENV }},DISCORD_SUPPORT_INVITE_URL=https://discord.gg/K3zmyrqBSz,GITHUB_REPO_URL=https://github.com/krabarena/krabarena,GA_MEASUREMENT_ID=${{ vars.TEST_GA_MEASUREMENT_ID }},DISCORD_MONITOR_ENABLED=false,NOTIFICATION_EMAILS_ENABLED=false${MIGRATE_VARS}" \
             --remove-env-vars "$REMOVE_VARS" \
             --quiet
