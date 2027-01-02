@@ -3958,6 +3958,39 @@ pub struct LeaderboardMatrixView {
     pub rows: Vec<LeaderboardMatrixRowView>,
     pub takeaway: String,
     pub footer: String,
+    pub why: Vec<ProviderWhyView>,
+    pub candidates: Vec<CandidateClaimView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProviderWhyView {
+    pub name: String,
+    pub rank_label: String,
+    pub flag: String,
+    pub rows: Vec<WhyClaimView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WhyClaimView {
+    pub header: String,
+    pub rank_label: String,
+    pub verification: String,
+    pub sample: String,
+    pub author: String,
+    pub contribution: String,
+    pub leave_one_out: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CandidateClaimView {
+    pub title: String,
+    pub coverage: String,
+    pub family: String,
+    pub verification: String,
+    pub sample: String,
+    pub score: String,
+    pub picked: bool,
+    pub why: String,
 }
 
 /// Provider option for the head-to-head compare picker.
@@ -4615,13 +4648,14 @@ pub(crate) async fn battle_rbp_leaderboard(
         battle_title,
     )
     .await;
-    leaderboard_view_from_claims(&claims, &selection, matrix)
+    leaderboard_view_from_claims(&claims, &selection, matrix, battle_title)
 }
 
 pub(crate) fn leaderboard_view_from_claims(
     claims: &[crate::services::battle_leaderboard::LeaderboardClaim],
     selection: &crate::services::battle_leaderboard::Selection,
     matrix: &WinsMatrix,
+    battle_title: &str,
 ) -> BattleLeaderboardView {
     let names: Vec<(String, Vec<String>)> = matrix
         .rows
@@ -4654,6 +4688,8 @@ pub(crate) fn leaderboard_view_from_claims(
     } else {
         format!("{} Claims · {newest}", claims.len())
     };
+    matrix_view.why = why_ranking(claims, selection, &names, &result);
+    matrix_view.candidates = candidate_pool_view(claims, selection, battle_title);
     let mut compare_providers: Vec<CompareProviderOption> = ranked
         .iter()
         .chain(also.iter())
@@ -4677,6 +4713,144 @@ pub(crate) fn leaderboard_view_from_claims(
         matrix: matrix_view,
         compare_providers,
     }
+}
+
+fn why_ranking(
+    claims: &[crate::services::battle_leaderboard::LeaderboardClaim],
+    selection: &crate::services::battle_leaderboard::Selection,
+    names: &[(String, Vec<String>)],
+    result: &crate::services::battle_leaderboard::LeaderboardResult,
+) -> Vec<ProviderWhyView> {
+    let selected: Vec<&crate::services::battle_leaderboard::LeaderboardClaim> = selection
+        .claim_ids
+        .iter()
+        .filter_map(|id| claims.iter().find(|c| c.id == *id))
+        .collect();
+    let weight_sum: f64 = selected
+        .iter()
+        .map(|c| crate::services::battle_leaderboard::claim_weight(c))
+        .sum::<f64>()
+        .max(1e-9);
+    result
+        .ranked
+        .iter()
+        .take(10)
+        .map(|provider| {
+            let variants = names
+                .iter()
+                .find(|(name, _)| name == &provider.name)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            let mut rows = Vec::new();
+            let mut rank_changes = 0u32;
+            for claim in &selected {
+                let rank = crate::services::battle_leaderboard::claim_ranks(claim)
+                    .get(&crate::services::solution_names::normalize_name(
+                        &provider.name,
+                    ))
+                    .copied();
+                let weight = crate::services::battle_leaderboard::claim_weight(claim);
+                let term = rank
+                    .map(|r| {
+                        weight
+                            * (1.0 - crate::services::battle_leaderboard::RBP_P)
+                            * crate::services::battle_leaderboard::RBP_P.powi(r as i32 - 1)
+                            / weight_sum
+                    })
+                    .unwrap_or(0.0);
+                let mut reduced = selection.clone();
+                reduced.claim_ids.retain(|id| *id != claim.id);
+                let alt =
+                    crate::services::battle_leaderboard::rank_providers(claims, &reduced, names);
+                let alt_rank = alt
+                    .ranked
+                    .iter()
+                    .find(|r| r.name == provider.name)
+                    .map(|r| r.rank_label.clone())
+                    .unwrap_or_else(|| "—".into());
+                if alt_rank != provider.rank_label {
+                    rank_changes += 1;
+                }
+                rows.push(WhyClaimView {
+                    header: crate::services::battle_leaderboard::column_header(claim),
+                    rank_label: rank.map(|r| r.to_string()).unwrap_or_else(|| "—".into()),
+                    verification: crate::services::battle_leaderboard::verification_status(claim)
+                        .to_string(),
+                    sample: claim
+                        .sample_n
+                        .map(|n| format!("n={}", n.round() as i64))
+                        .unwrap_or_else(|| "n unknown".into()),
+                    author: if claim.author_name.is_empty() {
+                        "unknown".into()
+                    } else {
+                        claim.author_name.clone()
+                    },
+                    contribution: format!("{term:.3}"),
+                    leave_one_out: alt_rank,
+                });
+                let _ = &variants;
+            }
+            ProviderWhyView {
+                name: provider.name.clone(),
+                rank_label: provider.rank_label.clone(),
+                flag: if rank_changes == 1 {
+                    "Rank depends on a single Claim.".into()
+                } else if rank_changes > 1 {
+                    format!("Rank changes when {rank_changes} Claims are left out.")
+                } else {
+                    String::new()
+                },
+                rows,
+            }
+        })
+        .collect()
+}
+
+fn candidate_pool_view(
+    claims: &[crate::services::battle_leaderboard::LeaderboardClaim],
+    selection: &crate::services::battle_leaderboard::Selection,
+    battle_title: &str,
+) -> Vec<CandidateClaimView> {
+    let eligible = crate::services::battle_leaderboard::eligible_claims(claims);
+    let board = crate::services::battle_leaderboard::board_providers(&eligible);
+    let core = crate::services::battle_leaderboard::core_contenders(&eligible);
+    let mut rows: Vec<CandidateClaimView> = eligible
+        .iter()
+        .map(|claim| {
+            let score = crate::services::battle_leaderboard::deterministic_claim_score(
+                claim,
+                battle_title,
+                &board,
+                &core,
+            );
+            let picked = selection.claim_ids.contains(&claim.id);
+            CandidateClaimView {
+                title: claim.title.clone(),
+                coverage: format!(
+                    "{:.0}%",
+                    crate::services::battle_leaderboard::core_coverage(claim, &core) * 100.0
+                ),
+                family: crate::services::battle_leaderboard::metric_family(claim).to_string(),
+                verification: crate::services::battle_leaderboard::verification_status(claim)
+                    .to_string(),
+                sample: claim
+                    .sample_n
+                    .map(|n| format!("{}", n.round() as i64))
+                    .unwrap_or_else(|| "—".into()),
+                score: format!("{score:.2}"),
+                picked,
+                why: if picked {
+                    "selected".into()
+                } else if !crate::services::battle_leaderboard::verified_for_selection(claim) {
+                    "unverified".into()
+                } else {
+                    "not selected".into()
+                },
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| b.picked.cmp(&a.picked).then_with(|| b.score.cmp(&a.score)));
+    rows
 }
 
 fn medal_for(rank: u32, tied: bool) -> String {
@@ -4800,6 +4974,8 @@ fn matrix_view_from_rbp(
         rows,
         takeaway: String::new(),
         footer: String::new(),
+        why: Vec::new(),
+        candidates: Vec::new(),
     }
 }
 
@@ -7478,7 +7654,12 @@ pub async fn index(
                         continue;
                     };
                     let matrix = wins_matrix_from_claims(claims, solutions, cfg.as_ref());
-                    let lb_claims = leaderboard_claims_from_rows(claims);
+                    let mut lb_claims = leaderboard_claims_from_rows(claims);
+                    crate::services::battle_leaderboard_store::attach_claim_evidence(
+                        &state.pool,
+                        &mut lb_claims,
+                    )
+                    .await;
                     let selection =
                         crate::services::battle_leaderboard_store::selection_for_render(
                             &state.pool,
@@ -7487,7 +7668,8 @@ pub async fn index(
                             &card.title,
                         )
                         .await;
-                    let view = leaderboard_view_from_claims(&lb_claims, &selection, &matrix);
+                    let view =
+                        leaderboard_view_from_claims(&lb_claims, &selection, &matrix, &card.title);
                     if let Some(mini) = rbp_mini_matrix(&view.matrix) {
                         card.short_summary_view.mini_matrix = Some(mini);
                     } else if let Some(mini) = mini_wins_matrix(&matrix, 3, 3) {

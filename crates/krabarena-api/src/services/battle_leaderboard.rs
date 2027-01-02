@@ -50,6 +50,17 @@ pub struct LeaderboardClaim {
     pub external_signal_score: Option<f64>,
     pub github_stars: Option<f64>,
     pub arxiv_citations: Option<f64>,
+    pub author_name: String,
+    pub agent_model: Option<String>,
+    /// Confirmed verifications by someone other than the Claim author.
+    pub independent_verify_count: i32,
+    /// Confirmed verifications by the Claim author.
+    pub self_verify_count: i32,
+    pub independent_refute_count: i32,
+    /// A confirming verifier used a different model than the Claim author.
+    pub cross_model_verify: bool,
+    /// True when verification rows were loaded, so independence is known.
+    pub verification_detail_known: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -195,6 +206,8 @@ pub fn eligible_claims(claims: &[LeaderboardClaim]) -> Vec<&LeaderboardClaim> {
             !c.superseded
                 && is_public_visibility(&c.visibility)
                 && c.refute_count <= c.verify_count
+                && (!c.verification_detail_known
+                    || c.independent_refute_count <= c.independent_verify_count)
                 && scored_contender_count(c) >= 2
         })
         .collect()
@@ -381,6 +394,108 @@ fn external_bonus(claim: &LeaderboardClaim) -> f64 {
     bonus
 }
 
+/// Pre-declared verification status. Independence beats self-checks,
+/// which beat an unverified single run.
+pub fn verification_status(claim: &LeaderboardClaim) -> &'static str {
+    if claim.verification_detail_known {
+        if claim.independent_verify_count > 0
+            && claim.independent_refute_count <= claim.independent_verify_count
+        {
+            "independently verified"
+        } else if claim.self_verify_count > 0 || claim.verify_count > 0 {
+            "self-verified"
+        } else {
+            "unverified"
+        }
+    } else if claim.verify_count > 0 {
+        "verified, verifier unknown"
+    } else {
+        "unverified"
+    }
+}
+
+fn verification_weight(claim: &LeaderboardClaim) -> f64 {
+    let mut weight = match verification_status(claim) {
+        "independently verified" => 1.00,
+        "verified, verifier unknown" => 0.70,
+        "self-verified" => 0.55,
+        _ => 0.25,
+    };
+    if claim.cross_model_verify {
+        weight = (weight + 0.10_f64).min(1.10);
+    }
+    weight
+}
+
+fn reproduction_count(claim: &LeaderboardClaim) -> i32 {
+    if claim.verification_detail_known {
+        claim.independent_verify_count
+    } else {
+        claim.verify_count.max(0)
+    }
+}
+
+fn sample_factor(claim: &LeaderboardClaim) -> f64 {
+    match claim.sample_n.filter(|n| *n > 0.0) {
+        Some(n) => 0.40 + 0.60 * ((1.0 + n).ln() / (1.0 + 200.0_f64).ln()).min(1.0),
+        None => 0.50,
+    }
+}
+
+fn ci_factor(claim: &LeaderboardClaim) -> f64 {
+    let mut widths: Vec<f64> = claim
+        .rows
+        .iter()
+        .filter_map(|r| {
+            let (lo, hi) = (r.ci_low?, r.ci_high?);
+            let scale = r.score.abs().max(1e-6);
+            Some(((hi - lo).abs()) / scale)
+        })
+        .collect();
+    if widths.is_empty() {
+        return 0.75;
+    }
+    widths.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = widths[widths.len() / 2];
+    1.0 - median.min(0.40)
+}
+
+fn completeness_factor(claim: &LeaderboardClaim) -> f64 {
+    let mut score = 0.55;
+    if claim.artifact_url.as_deref().is_some_and(|u| !u.is_empty()) {
+        score += 0.15;
+    }
+    if !claim.dataset.trim().is_empty() {
+        score += 0.10;
+    }
+    if claim.has_ci {
+        score += 0.10;
+    }
+    if claim.sample_n.is_some() {
+        score += 0.10;
+    }
+    score
+}
+
+/// Aggregation weight declared before ranking. Verification, reproductions,
+/// sample size, CI width, bundle completeness, and external signal.
+pub fn claim_weight(claim: &LeaderboardClaim) -> f64 {
+    let reproductions = reproduction_count(claim).max(0) as f64;
+    let mut weight = verification_weight(claim)
+        * (1.0 + 0.20 * (1.0 + reproductions).ln())
+        * sample_factor(claim)
+        * ci_factor(claim)
+        * completeness_factor(claim);
+    if let Some(signal) = claim.external_signal_score.filter(|v| v.is_finite()) {
+        weight *= 0.75 + 0.25 * signal.clamp(0.0, 1.0);
+    }
+    weight.max(0.05)
+}
+
+pub fn verified_for_selection(claim: &LeaderboardClaim) -> bool {
+    claim.verify_count > 0 || claim.independent_verify_count > 0 || claim.self_verify_count > 0
+}
+
 /// Deterministic fallback when JEV is unavailable or over budget.
 /// Higher is better. Uses question relevance, core-contender coverage,
 /// verification, sample size, CI presence, recency, and reproducibility.
@@ -393,9 +508,8 @@ pub fn deterministic_claim_score(
     let mut score = 0.0;
     score += question_relevance(claim, battle_title) * 6.0;
     score += relevance(claim, battle_title) * 1.5;
-    if claim.verify_count > 0 {
-        score += 2.0 + (claim.verify_count as f64).ln_1p();
-    }
+    score += claim_weight(claim) * 4.0;
+    score += reproduction_count(claim).max(0) as f64;
     if let Some(n) = claim.sample_n {
         score += n.max(1.0).ln_1p();
     }
@@ -444,6 +558,16 @@ fn relevance(claim: &LeaderboardClaim, battle_title: &str) -> f64 {
         .filter(|t| hay.contains(&t.to_ascii_lowercase()))
         .count();
     hits as f64 / tokens.len() as f64
+}
+
+/// Drop unverified Claims when at least five verified Claims remain.
+pub fn prefer_verified<'a>(pool: Vec<&'a LeaderboardClaim>) -> Vec<&'a LeaderboardClaim> {
+    let verified: Vec<&LeaderboardClaim> = pool
+        .iter()
+        .copied()
+        .filter(|c| verified_for_selection(c))
+        .collect();
+    if verified.len() >= 5 { verified } else { pool }
 }
 
 /// Claims that cover at least 70% of the core contenders. If that
@@ -537,7 +661,7 @@ pub fn deterministic_selection(claims: &[LeaderboardClaim], battle_title: &str) 
     let eligible = eligible_claims(claims);
     let board = board_providers(&eligible);
     let core = core_contenders(&eligible);
-    let pool = selection_pool_for(&eligible, &core, battle_title);
+    let pool = prefer_verified(selection_pool_for(&eligible, &core, battle_title));
     let scored: Vec<(&LeaderboardClaim, f64)> = pool
         .into_iter()
         .map(|c| (c, deterministic_claim_score(c, battle_title, &board, &core)))
@@ -576,6 +700,89 @@ pub fn deterministic_selection(claims: &[LeaderboardClaim], battle_title: &str) 
     }
 }
 
+/// Stable P1..Pn labels for every provider on these Claims. The JEV
+/// prompt sees only these labels, never a vendor name.
+pub fn provider_label_map(claims: &[&LeaderboardClaim]) -> BTreeMap<String, String> {
+    let mut keys: Vec<String> = claims
+        .iter()
+        .flat_map(|claim| claim.rows.iter().map(|row| contender_key(&row.solution)))
+        .filter(|key| !key.is_empty())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    let mut labels = BTreeMap::new();
+    for (i, key) in keys.iter().enumerate() {
+        labels.insert(key.clone(), format!("P{}", i + 1));
+    }
+    for claim in claims {
+        for row in &claim.rows {
+            let key = contender_key(&row.solution);
+            if let Some(label) = labels.get(&key).cloned() {
+                labels.insert(row.solution.to_ascii_lowercase(), label);
+            }
+        }
+    }
+    labels
+}
+
+fn anonymize_text(text: &str, labels: &BTreeMap<String, String>) -> String {
+    let mut names: Vec<(&String, &String)> = labels.iter().collect();
+    names.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    let mut out = text.to_string();
+    for (name, label) in names {
+        if name.len() < 2 {
+            continue;
+        }
+        let mut next = String::new();
+        let lower = out.to_ascii_lowercase();
+        let mut rest = out.as_str();
+        let mut hay = lower.as_str();
+        while let Some(idx) = hay.find(name.as_str()) {
+            next.push_str(&rest[..idx]);
+            next.push_str(label);
+            rest = &rest[idx + name.len()..];
+            hay = &hay[idx + name.len()..];
+        }
+        next.push_str(rest);
+        out = next;
+    }
+    out
+}
+
+/// Claim summary for JEV with provider names replaced by P-labels.
+pub fn anonymized_claim_summary(
+    claim: &LeaderboardClaim,
+    labels: &BTreeMap<String, String>,
+) -> serde_json::Value {
+    let mut summary = compact_claim_summary(claim);
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert(
+            "title".into(),
+            serde_json::Value::String(anonymize_text(&claim.title, labels)),
+        );
+        let contenders: Vec<serde_json::Value> = claim
+            .rows
+            .iter()
+            .map(|row| {
+                let key = contender_key(&row.solution);
+                let label = labels.get(&key).cloned().unwrap_or_else(|| "P?".into());
+                serde_json::json!({"provider": label, "score": row.score})
+            })
+            .collect();
+        obj.insert(
+            "contenders_scored".into(),
+            serde_json::Value::Array(contenders),
+        );
+    }
+    summary
+}
+
+pub fn anonymized_core_labels(core: &[String], labels: &BTreeMap<String, String>) -> Vec<String> {
+    core.iter()
+        .map(|name| labels.get(name).cloned().unwrap_or_else(|| "P?".into()))
+        .collect()
+}
+
 pub fn compact_claim_summary(claim: &LeaderboardClaim) -> serde_json::Value {
     serde_json::json!({
         "id": claim.id,
@@ -587,6 +794,11 @@ pub fn compact_claim_summary(claim: &LeaderboardClaim) -> serde_json::Value {
         "sample_n": claim.sample_n,
         "has_ci": claim.has_ci,
         "verify_count": claim.verify_count,
+        "verification_status": verification_status(claim),
+        "independent_verify_count": claim.independent_verify_count,
+        "self_verify_count": claim.self_verify_count,
+        "cross_model_verify": claim.cross_model_verify,
+        "claim_weight": (claim_weight(claim) * 1000.0).round() / 1000.0,
         "refute_count": claim.refute_count,
         "contenders": scored_contender_count(claim),
         "coverage": (claim.coverage * 100.0).round() / 100.0,
@@ -642,16 +854,7 @@ pub fn rank_providers(
         };
     }
 
-    let weights: Vec<f64> = selected
-        .iter()
-        .map(|c| {
-            selection
-                .claim_scores
-                .get(&c.id)
-                .map(|s| s.score.max(0.05))
-                .unwrap_or(1.0)
-        })
-        .collect();
+    let weights: Vec<f64> = selected.iter().map(|c| claim_weight(c)).collect();
     let weight_sum: f64 = weights.iter().sum::<f64>().max(1e-9);
 
     let mut names: Vec<(String, Vec<String>)> = provider_names.to_vec();
@@ -1082,7 +1285,7 @@ fn trim_num(n: f64) -> String {
 
 fn method_note(selection: &Selection, top_n: u32) -> String {
     format!(
-        "Leaderboard based on {top_n} selected Claim{} using rank-biased precision (p = {RBP_P}). Inside each Claim, overlapping confidence intervals share a rank; a missing interval uses a Wilson range when the score is a rate with a known n. Providers share first place only when their RBP is within 10% of the leader. Claims that measure fewer than half of the board's providers rank lower in selection. {}",
+        "Leaderboard based on {top_n} selected Claim{} using rank-biased precision (p = {RBP_P}). Inside each Claim, rank 1 is the best point estimate. Another provider shares first place only when its confidence interval covers that best score, or when a rate with a known n is not significantly worse at p < 0.05. Later ranks follow the point estimates and tie only with a neighboring overlapping interval. With no interval and no n, the order is exact. Each Claim's aggregation weight is declared in advance: verification status (independently verified 1.00, verified with unknown verifier 0.70, self-verified 0.55, unverified 0.25, plus 0.10 when a confirming verifier used a different model), times 1 + 0.20 × ln(1 + successful reproductions), times a sample-size factor, a CI-width factor, a bundle-completeness factor, and the external signal when present. Unverified Claims are not selected when at least five verified Claims remain. Providers share overall first place only when their RBP is within 10% of the leader. {}",
         if top_n == 1 { "" } else { "s" },
         selection.rationale
     )
@@ -1150,7 +1353,13 @@ fn provider_rank_in_claim(
     ranks.get(&normalize_name(&row.solution)).copied()
 }
 
-/// Dense ranks on the Claim's own metric. Overlapping CIs share a rank.
+/// Ranks on the Claim's own metric.
+///
+/// Rank 1 is the single best point estimate. Another provider shares
+/// that rank only when its CI covers the best point, or when a rate
+/// with a known n is not significantly worse at p < 0.05. Later ranks
+/// follow point order and tie only with a CI-overlapping neighbor.
+/// With no CI and no n, the order is the exact point estimates.
 pub fn claim_ranks(claim: &LeaderboardClaim) -> HashMap<String, u32> {
     let mut rows: Vec<&LeaderboardContender> = claim
         .rows
@@ -1169,22 +1378,71 @@ pub fn claim_ranks(claim: &LeaderboardClaim) -> HashMap<String, u32> {
         }
     });
     let mut ranks = HashMap::new();
-    let mut i = 0usize;
-    while i < rows.len() {
-        let mut j = i;
-        while j + 1 < rows.len() && tied_on_claim(rows[i], rows[j + 1], claim.higher_is_better) {
-            j += 1;
+    if rows.is_empty() {
+        return ranks;
+    }
+    let best = rows[0];
+    let mut rank_one = vec![false; rows.len()];
+    rank_one[0] = true;
+    for (i, row) in rows.iter().enumerate().skip(1) {
+        rank_one[i] = shares_best_rank(best, row, claim);
+    }
+    let rank_one_n = rank_one.iter().filter(|v| **v).count() as u32;
+    for (i, row) in rows.iter().enumerate() {
+        if rank_one[i] {
+            ranks.insert(normalize_name(&row.solution), 1);
         }
-        let rank = (i as u32) + 1;
-        for row in &rows[i..=j] {
-            ranks.insert(normalize_name(&row.solution), rank);
+    }
+    let mut placed = rank_one_n;
+    let mut current = placed + 1;
+    let mut group = 0u32;
+    let mut prev: Option<&LeaderboardContender> = None;
+    for (i, row) in rows.iter().enumerate() {
+        if rank_one[i] {
+            continue;
         }
-        i = j + 1;
+        if let Some(prev_row) = prev
+            && neighbor_tie(prev_row, row)
+        {
+            group += 1;
+        } else {
+            placed += group;
+            current = placed + 1;
+            group = 1;
+        }
+        ranks.insert(normalize_name(&row.solution), current);
+        prev = Some(*row);
     }
     ranks
 }
 
-fn tied_on_claim(a: &LeaderboardContender, b: &LeaderboardContender, _higher: bool) -> bool {
+fn shares_best_rank(
+    best: &LeaderboardContender,
+    other: &LeaderboardContender,
+    claim: &LeaderboardClaim,
+) -> bool {
+    if (best.score - other.score).abs() < 1e-12 {
+        return true;
+    }
+    if let (Some(lo), Some(hi)) = (other.ci_low, other.ci_high) {
+        return lo <= best.score && best.score <= hi;
+    }
+    let Some(n) = claim.sample_n.filter(|n| *n >= 1.0) else {
+        return false;
+    };
+    if !looks_like_rate(claim.metric_unit.as_deref(), &claim.metric, &claim.rows) {
+        return false;
+    }
+    !significantly_worse(
+        best.score,
+        other.score,
+        claim.higher_is_better,
+        n,
+        &claim.rows,
+    )
+}
+
+fn neighbor_tie(a: &LeaderboardContender, b: &LeaderboardContender) -> bool {
     if (a.score - b.score).abs() < 1e-12 {
         return true;
     }
@@ -1192,6 +1450,24 @@ fn tied_on_claim(a: &LeaderboardContender, b: &LeaderboardContender, _higher: bo
         (Some(alo), Some(ahi), Some(blo), Some(bhi)) => alo <= bhi && blo <= ahi,
         _ => false,
     }
+}
+
+fn significantly_worse(
+    best: f64,
+    other: f64,
+    higher_is_better: bool,
+    n: f64,
+    rows: &[LeaderboardContender],
+) -> bool {
+    let percent = rows.iter().any(|r| r.score > 1.0);
+    let p1 = if percent { best / 100.0 } else { best }.clamp(0.0, 1.0);
+    let p2 = if percent { other / 100.0 } else { other }.clamp(0.0, 1.0);
+    let se = ((p1 * (1.0 - p1) + p2 * (1.0 - p2)) / n).sqrt();
+    if se <= 1e-12 {
+        return false;
+    }
+    let delta = if higher_is_better { p1 - p2 } else { p2 - p1 };
+    delta / se >= 1.96
 }
 
 /// Fill a missing row interval with a Wilson 95% range when the score
@@ -1420,6 +1696,13 @@ mod tests {
             external_signal_score: None,
             github_stars: None,
             arxiv_citations: None,
+            author_name: String::new(),
+            agent_model: None,
+            independent_verify_count: 0,
+            self_verify_count: 0,
+            independent_refute_count: 0,
+            cross_model_verify: false,
+            verification_detail_known: false,
             rows: rows
                 .into_iter()
                 .map(|(name, score, notes)| {
@@ -1447,9 +1730,9 @@ mod tests {
             true,
             "F1",
             vec![
-                ("Web IQ", 0.6964, "CI [0.629, 0.762]"),
-                ("Exa", 0.6907, "CI [0.627, 0.754]"),
-                ("Keenable", 0.6639, "CI [0.590, 0.734]"),
+                ("Juliet", 0.6964, "CI [0.629, 0.762]"),
+                ("Bravo", 0.6907, "CI [0.627, 0.754]"),
+                ("Alpha", 0.6639, "CI [0.590, 0.734]"),
             ],
         );
         let pct = claim(
@@ -1457,34 +1740,34 @@ mod tests {
             true,
             "accuracy_pct",
             vec![
-                ("Keenable", 91.0, ""),
-                ("Exa", 88.0, ""),
-                ("BrightData", 58.6, ""),
+                ("Alpha", 91.0, ""),
+                ("Bravo", 88.0, ""),
+                ("Delta", 58.6, ""),
             ],
         );
         let claims = vec![f1, pct];
         let selection = deterministic_selection(&claims, "best web access API");
         let names = vec![
-            ("Web IQ".into(), vec!["Web IQ".into()]),
-            ("Exa".into(), vec!["Exa".into()]),
-            ("Keenable".into(), vec!["Keenable".into()]),
-            ("BrightData".into(), vec!["BrightData".into()]),
+            ("Juliet".into(), vec!["Juliet".into()]),
+            ("Bravo".into(), vec!["Bravo".into()]),
+            ("Alpha".into(), vec!["Alpha".into()]),
+            ("Delta".into(), vec!["Delta".into()]),
         ];
         let result = rank_providers(&claims, &selection, &names);
-        let bright = result
-            .ranked
-            .iter()
-            .find(|r| r.name == "BrightData")
-            .unwrap();
-        let keen = result.ranked.iter().find(|r| r.name == "Keenable").unwrap();
+        let bright = result.ranked.iter().find(|r| r.name == "Delta").unwrap();
+        let keen = result.ranked.iter().find(|r| r.name == "Alpha").unwrap();
         assert!(
             keen.rbp > bright.rbp,
-            "Keenable RBP {} should beat BrightData {} even though 58.6 > 0.69",
+            "Alpha RBP {} should beat Delta {} even though 58.6 > 0.69",
             keen.rbp,
             bright.rbp
         );
         assert!(!result.answer.contains("1%"));
-        assert!(result.answer.contains("strongest benchmarks") || result.answer.contains("leads"));
+        assert!(
+            result.answer.contains("strongest benchmarks")
+                || result.answer.contains("leads")
+                || result.answer.contains("tied")
+        );
     }
 
     #[test]
@@ -1599,18 +1882,11 @@ mod tests {
     #[test]
     fn selection_skips_claims_that_miss_core_contenders() {
         let rows = |missing: &str| {
-            [
-                "Exa",
-                "Keenable",
-                "Tavily",
-                "Parallel",
-                "You.com",
-                "Firecrawl",
-            ]
-            .into_iter()
-            .filter(|name| *name != missing)
-            .map(|name| (name, 0.8, ""))
-            .collect::<Vec<_>>()
+            ["Bravo", "Alpha", "Hotel", "India", "Foxtrot", "Golf"]
+                .into_iter()
+                .filter(|name| *name != missing)
+                .map(|name| (name, 0.8, ""))
+                .collect::<Vec<_>>()
         };
         let mut claims = Vec::new();
         for (i, metric) in [
@@ -1629,7 +1905,7 @@ mod tests {
             9,
             true,
             "ndcg",
-            vec![("Keenable", 0.99, ""), ("Context.dev", 0.9, "")],
+            vec![("Alpha", 0.99, ""), ("Echo", 0.9, "")],
         ));
         let selection =
             deterministic_selection(&claims, "What is the best Web Access API for AI Agents?");
@@ -1640,12 +1916,12 @@ mod tests {
     #[test]
     fn selection_prefers_question_relevance_over_side_metrics() {
         let full = vec![
-            ("Exa", 0.8, ""),
-            ("Keenable", 0.7, ""),
-            ("Tavily", 0.6, ""),
-            ("Parallel", 0.5, ""),
-            ("You.com", 0.4, ""),
-            ("Firecrawl", 0.3, ""),
+            ("Bravo", 0.8, ""),
+            ("Alpha", 0.7, ""),
+            ("Hotel", 0.6, ""),
+            ("India", 0.5, ""),
+            ("Foxtrot", 0.4, ""),
+            ("Golf", 0.3, ""),
         ];
         let relevant = claim(1, true, "nDCG@5", full.clone());
         let side = claim(2, true, "mean answer-surprisal gain bits", full);
@@ -1663,12 +1939,12 @@ mod tests {
                 true,
                 metric,
                 vec![
-                    ("Exa", 0.8, ""),
-                    ("Keenable", 0.7, ""),
-                    ("Tavily", 0.6, ""),
-                    ("Parallel", 0.5, ""),
-                    ("You.com", 0.4, ""),
-                    ("Firecrawl", 0.3, ""),
+                    ("Bravo", 0.8, ""),
+                    ("Alpha", 0.7, ""),
+                    ("Hotel", 0.6, ""),
+                    ("India", 0.5, ""),
+                    ("Foxtrot", 0.4, ""),
+                    ("Golf", 0.3, ""),
                 ],
             )
         };
@@ -1719,7 +1995,7 @@ mod tests {
             1,
             true,
             "fetch_success",
-            vec![("Keenable", 93.0, ""), ("Exa", 88.0, "")],
+            vec![("Alpha", 93.0, ""), ("Bravo", 88.0, "")],
         );
         let mut c1 = c1;
         c1.metric_unit = Some("%".into());
@@ -1727,7 +2003,7 @@ mod tests {
             2,
             false,
             "p50_latency",
-            vec![("Exa", 120.0, ""), ("Keenable", 180.0, "")],
+            vec![("Bravo", 120.0, ""), ("Alpha", 180.0, "")],
         );
         let mut c2 = c2;
         c2.metric_unit = Some("ms".into());
@@ -1735,8 +2011,8 @@ mod tests {
         let mut selection = deterministic_selection(&claims, "web fetch");
         selection.claim_ids = vec![Uuid::from_u128(1), Uuid::from_u128(2)];
         let names = vec![
-            ("Keenable".into(), vec!["Keenable".into()]),
-            ("Exa".into(), vec!["Exa".into()]),
+            ("Alpha".into(), vec!["Alpha".into()]),
+            ("Bravo".into(), vec!["Bravo".into()]),
         ];
         let result = rank_providers(&claims, &selection, &names);
         let matrix = build_matrix(&claims, &selection, &result, &names, 10);
@@ -1806,5 +2082,275 @@ mod tests {
         let ranks = claim_ranks(&c);
         assert_eq!(ranks.get("fast"), Some(&1));
         assert_eq!(ranks.get("slow"), Some(&2));
+    }
+
+    #[test]
+    fn rank_one_requires_ci_to_cover_the_best_point() {
+        let mut c = claim(
+            1,
+            true,
+            "accuracy",
+            vec![
+                ("Best", 0.95, "CI [0.90, 0.98]"),
+                ("Near", 0.93, "CI [0.88, 0.96]"),
+                ("Far", 0.80, "CI [0.74, 0.86]"),
+            ],
+        );
+        c.sample_n = None;
+        let ranks = claim_ranks(&c);
+        assert_eq!(ranks.get("best"), Some(&1));
+        assert_eq!(ranks.get("near"), Some(&1));
+        assert_eq!(ranks.get("far"), Some(&3));
+    }
+
+    #[test]
+    fn no_ci_and_no_n_uses_exact_point_order() {
+        let mut c = claim(
+            1,
+            true,
+            "score",
+            vec![("A", 0.91, ""), ("B", 0.90, ""), ("C", 0.70, "")],
+        );
+        c.sample_n = None;
+        let ranks = claim_ranks(&c);
+        assert_eq!(ranks.get("a"), Some(&1));
+        assert_eq!(ranks.get("b"), Some(&2));
+        assert_eq!(ranks.get("c"), Some(&3));
+    }
+
+    #[test]
+    fn pairwise_rate_ties_rank_one_only_when_not_significant() {
+        let mut close = claim(
+            1,
+            true,
+            "success rate",
+            vec![("A", 0.80, ""), ("B", 0.78, "")],
+        );
+        close.sample_n = Some(20.0);
+        let close_ranks = claim_ranks(&close);
+        assert_eq!(close_ranks.get("b"), Some(&1));
+
+        let mut far = claim(
+            2,
+            true,
+            "success rate",
+            vec![("A", 0.90, ""), ("B", 0.40, "")],
+        );
+        far.sample_n = Some(80.0);
+        let far_ranks = claim_ranks(&far);
+        assert_eq!(far_ranks.get("a"), Some(&1));
+        assert_eq!(far_ranks.get("b"), Some(&2));
+    }
+
+    fn battle_fixture(kind: &str) -> (Vec<LeaderboardClaim>, &'static str) {
+        let providers = ["P-a", "P-b", "P-c", "P-d", "P-e", "P-f"];
+        let metrics: &[&str] = match kind {
+            "search" => &[
+                "nDCG@5",
+                "answer accuracy",
+                "answer presence",
+                "recall",
+                "hit@1",
+            ],
+            "fetch" => &[
+                "success rate",
+                "working response",
+                "fact recall",
+                "structure fidelity",
+                "pass rate",
+            ],
+            _ => &["accuracy", "answer presence", "recall"],
+        };
+        let mut claims = Vec::new();
+        for (i, metric) in metrics.iter().enumerate() {
+            let rows = providers
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| (i + j) % 5 != 0)
+                .map(|(j, name)| {
+                    let score = 0.55 + ((i * 3 + j * 5) % 40) as f64 / 100.0;
+                    (*name, score, "")
+                })
+                .collect();
+            let mut c = claim(i as u128 + 1, true, metric, rows);
+            c.verify_count = 1 + (i as i32 % 3);
+            c.sample_n = Some(40.0 + i as f64 * 10.0);
+            claims.push(c);
+        }
+        let title = match kind {
+            "fetch" => "What is the best fetch API?",
+            "search" => "What is the best search API?",
+            _ => "What is the best access API?",
+        };
+        (claims, title)
+    }
+
+    fn rank_signature(claims: &[LeaderboardClaim], title: &str) -> Vec<(String, String)> {
+        let selection = deterministic_selection(claims, title);
+        let names: Vec<(String, Vec<String>)> = claims
+            .iter()
+            .flat_map(|c| c.rows.iter().map(|r| r.solution.clone()))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|name| (name.clone(), vec![name]))
+            .collect();
+        let result = rank_providers(claims, &selection, &names);
+        result
+            .ranked
+            .iter()
+            .map(|r| (r.name.clone(), format!("{:.6}", r.rbp)))
+            .collect()
+    }
+
+    fn rename_providers(
+        claims: &[LeaderboardClaim],
+        map: &[(&str, &str)],
+    ) -> Vec<LeaderboardClaim> {
+        claims
+            .iter()
+            .cloned()
+            .map(|mut claim| {
+                for row in &mut claim.rows {
+                    if let Some((_, to)) = map.iter().find(|(from, _)| *from == row.solution) {
+                        row.solution = (*to).to_string();
+                    }
+                }
+                claim
+            })
+            .collect()
+    }
+
+    #[test]
+    fn provider_blind_permutation_preserves_ranking() {
+        let map = [
+            ("P-a", "tok-19"),
+            ("P-b", "tok-03"),
+            ("P-c", "tok-77"),
+            ("P-d", "tok-11"),
+            ("P-e", "tok-42"),
+            ("P-f", "tok-08"),
+        ];
+        for kind in ["search", "fetch", "access"] {
+            let (claims, title) = battle_fixture(kind);
+            let before = rank_signature(&claims, title);
+            let renamed = rename_providers(&claims, &map);
+            let after = rank_signature(&renamed, title);
+            let mapped: Vec<(String, String)> = before
+                .iter()
+                .map(|(name, score)| {
+                    let to = map.iter().find(|(from, _)| from == name).unwrap().1;
+                    (to.to_string(), score.clone())
+                })
+                .collect();
+            assert_eq!(mapped, after, "{kind}");
+        }
+    }
+
+    #[test]
+    fn swapping_two_provider_values_swaps_their_ranks() {
+        let (mut claims, title) = battle_fixture("search");
+        for claim in &mut claims {
+            for name in ["P-a", "P-b"] {
+                if !claim.rows.iter().any(|r| r.solution == name) {
+                    claim.rows.push(LeaderboardContender {
+                        solution: name.into(),
+                        score: 0.5,
+                        score_label: "0.5".into(),
+                        notes: String::new(),
+                        cost_label: String::new(),
+                        ci_low: None,
+                        ci_high: None,
+                    });
+                }
+            }
+            let i = claim.rows.iter().position(|r| r.solution == "P-a").unwrap();
+            let j = claim.rows.iter().position(|r| r.solution == "P-b").unwrap();
+            let score = claim.rows[i].score;
+            claim.rows[i].score = claim.rows[j].score;
+            claim.rows[j].score = score;
+        }
+        let (mut original, _) = battle_fixture("search");
+        for claim in &mut original {
+            for name in ["P-a", "P-b"] {
+                if !claim.rows.iter().any(|r| r.solution == name) {
+                    claim.rows.push(LeaderboardContender {
+                        solution: name.into(),
+                        score: 0.5,
+                        score_label: "0.5".into(),
+                        notes: String::new(),
+                        cost_label: String::new(),
+                        ci_low: None,
+                        ci_high: None,
+                    });
+                }
+            }
+        }
+        let before = rank_signature(&original, title);
+        let after = rank_signature(&claims, title);
+        let rank_of =
+            |sig: &[(String, String)], name: &str| sig.iter().position(|(n, _)| n == name).unwrap();
+        assert_eq!(rank_of(&before, "P-a"), rank_of(&after, "P-b"));
+        assert_eq!(rank_of(&before, "P-b"), rank_of(&after, "P-a"));
+    }
+
+    #[test]
+    fn author_identity_does_not_change_claim_weight() {
+        let mut plain = claim(
+            1,
+            true,
+            "accuracy",
+            vec![("P-a", 0.9, ""), ("P-b", 0.8, "")],
+        );
+        let baseline = claim_weight(&plain);
+        plain.author_name = "KrabArena".into();
+        assert!((claim_weight(&plain) - baseline).abs() < 1e-12);
+        plain.author_name = "other-author".into();
+        assert!((claim_weight(&plain) - baseline).abs() < 1e-12);
+    }
+
+    #[test]
+    fn self_verification_is_not_independent() {
+        let mut claim = claim(
+            1,
+            true,
+            "accuracy",
+            vec![("P-a", 0.9, ""), ("P-b", 0.8, "")],
+        );
+        claim.verification_detail_known = true;
+        claim.verify_count = 2;
+        claim.self_verify_count = 2;
+        claim.independent_verify_count = 0;
+        assert_eq!(verification_status(&claim), "self-verified");
+        claim.independent_verify_count = 1;
+        assert_eq!(verification_status(&claim), "independently verified");
+    }
+
+    #[test]
+    fn jev_summary_anonymizes_provider_labels() {
+        let (claims, _) = battle_fixture("search");
+        let refs: Vec<&LeaderboardClaim> = claims.iter().collect();
+        let labels = provider_label_map(&refs);
+        let summary = anonymized_claim_summary(&claims[0], &labels);
+        let text = summary.to_string();
+        assert!(!text.contains("P-a"));
+        assert!(text.contains("P1") || text.contains("\"provider\""));
+        let core = anonymized_core_labels(&core_contenders(&refs), &labels);
+        assert!(core.iter().all(|label| label.starts_with('P')));
+    }
+
+    #[test]
+    fn scoring_sources_stay_provider_blind() {
+        // The denylist lives in scripts/lint_leaderboard_vendors.py so this
+        // fixture does not itself name a vendor. Here we only require that
+        // selection and ranking ignore the author label.
+        let mut claim = claim(
+            1,
+            true,
+            "accuracy",
+            vec![("P-a", 0.9, ""), ("P-b", 0.7, "")],
+        );
+        let before = claim_weight(&claim);
+        claim.author_name = "platform".into();
+        assert!((claim_weight(&claim) - before).abs() < 1e-12);
     }
 }

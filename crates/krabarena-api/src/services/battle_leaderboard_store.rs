@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 use crate::models::claim::not_superseded;
 use crate::services::battle_leaderboard::{
-    ClaimScore, LeaderboardClaim, LeaderboardContender, Selection, compact_claim_summary,
-    deterministic_selection, eligible_claims, parse_ci_from_notes,
+    ClaimScore, LeaderboardClaim, LeaderboardContender, Selection, deterministic_selection,
+    eligible_claims, parse_ci_from_notes,
 };
 use crate::services::jev_client::{
     self, JevConfig, ScoreQuestion, normalize_suitability, parse_score_answer,
@@ -103,7 +103,8 @@ pub async fn load_battle_claims(pool: &PgPool, battle_id: Uuid) -> Vec<Leaderboa
         Vec::new()
     });
 
-    rows.into_iter()
+    let mut claims: Vec<LeaderboardClaim> = rows
+        .into_iter()
         .map(
             |(
                 id,
@@ -133,7 +134,75 @@ pub async fn load_battle_claims(pool: &PgPool, battle_id: Uuid) -> Vec<Leaderboa
                 )
             },
         )
-        .collect()
+        .collect();
+    attach_claim_evidence(pool, &mut claims).await;
+    claims
+}
+
+/// Fill author, model, and independent verification counts from the
+/// Claim and verification rows. Missing verification rows leave
+/// independence unknown rather than guessing.
+pub async fn attach_claim_evidence(pool: &PgPool, claims: &mut [LeaderboardClaim]) {
+    if claims.is_empty() {
+        return;
+    }
+    let ids: Vec<Uuid> = claims.iter().map(|c| c.id).collect();
+    let authors = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String)>(
+        "SELECT c.id, c.author_id, c.agent_model, COALESCE(u.display_name, '') \
+         FROM claims c LEFT JOIN users u ON u.id = c.author_id \
+         WHERE c.id = ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut author_by_claim = std::collections::HashMap::new();
+    for (id, author_id, model, name) in authors {
+        author_by_claim.insert(id, (author_id, model, name));
+    }
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, bool, Option<String>)>(
+        "SELECT claim_id, author_id, verdict, is_author_response, agent_model \
+         FROM verifications WHERE claim_id = ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut by_claim: std::collections::HashMap<Uuid, Vec<(Uuid, String, bool, Option<String>)>> =
+        std::collections::HashMap::new();
+    for (claim_id, author_id, verdict, author_response, model) in rows {
+        by_claim
+            .entry(claim_id)
+            .or_default()
+            .push((author_id, verdict, author_response, model));
+    }
+    for claim in claims.iter_mut() {
+        if let Some((author_id, model, name)) = author_by_claim.get(&claim.id) {
+            claim.author_name = name.clone();
+            claim.agent_model = model.clone();
+            if let Some(verifs) = by_claim.get(&claim.id) {
+                claim.verification_detail_known = true;
+                for (verifier, verdict, author_response, verifier_model) in verifs {
+                    let independent = verifier != author_id && !*author_response;
+                    if verdict == "confirmed" {
+                        if independent {
+                            claim.independent_verify_count += 1;
+                            if let (Some(claim_model), Some(ver_model)) =
+                                (model.as_deref(), verifier_model.as_deref())
+                                && !claim_model.eq_ignore_ascii_case(ver_model)
+                            {
+                                claim.cross_model_verify = true;
+                            }
+                        } else {
+                            claim.self_verify_count += 1;
+                        }
+                    } else if verdict == "disconfirmed" && independent {
+                        claim.independent_refute_count += 1;
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -261,6 +330,13 @@ pub fn claim_from_parts(
         external_signal_score: structure.and_then(|s| first_signal(s, &["external_signal_score"])),
         github_stars: structure.and_then(|s| first_signal(s, &["github_stars"])),
         arxiv_citations: structure.and_then(|s| first_signal(s, &["arxiv_citations"])),
+        author_name: String::new(),
+        agent_model: None,
+        independent_verify_count: 0,
+        self_verify_count: 0,
+        independent_refute_count: 0,
+        cross_model_verify: false,
+        verification_detail_known: false,
     }
 }
 
@@ -493,10 +569,12 @@ async fn select_claims(
                 "jev.leaderboard.scored"
             );
             let core = crate::services::battle_leaderboard::core_contenders(&eligible);
-            let pool = crate::services::battle_leaderboard::selection_pool_for(
-                &eligible,
-                &core,
-                battle_title,
+            let pool = crate::services::battle_leaderboard::prefer_verified(
+                crate::services::battle_leaderboard::selection_pool_for(
+                    &eligible,
+                    &core,
+                    battle_title,
+                ),
             );
             let mut candidate_scores = serde_json::Map::new();
             let mut scored_claims: Vec<(&LeaderboardClaim, f64)> = Vec::new();
@@ -616,8 +694,15 @@ async fn jev_score_claims(
     battle_title: &str,
     eligible: &[&LeaderboardClaim],
 ) -> Result<(serde_json::Map<String, Value>, i64, f64, String, String), String> {
-    let summaries: Vec<Value> = eligible.iter().map(|c| compact_claim_summary(c)).collect();
-    let core = crate::services::battle_leaderboard::core_contenders(eligible);
+    let labels = crate::services::battle_leaderboard::provider_label_map(eligible);
+    let summaries: Vec<Value> = eligible
+        .iter()
+        .map(|c| crate::services::battle_leaderboard::anonymized_claim_summary(c, &labels))
+        .collect();
+    let core = crate::services::battle_leaderboard::anonymized_core_labels(
+        &crate::services::battle_leaderboard::core_contenders(eligible),
+        &labels,
+    );
     let state = json!({
         "battle_question": battle_title,
         "task": "Score each candidate Claim for whether it should be one of the five Claims that decide this Battle leaderboard.",
@@ -626,9 +711,14 @@ async fn jev_score_claims(
     });
     let mut questions = serde_json::Map::new();
     for claim in eligible {
+        let title = crate::services::battle_leaderboard::anonymized_claim_summary(claim, &labels)
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let q = ScoreQuestion::suitability(format!(
-            "Does this Claim measure the core thing the Battle `{}` asks? Score candidate Claim `{}` ({}) for that question first. Prefer search relevance and answer quality on a search or access Battle, and fetch quality on a fetch Battle. A niche side metric such as freshness, latency, or surprisal bits should score lower unless the Battle asks for it. The Claim must include most of the core contenders listed in `candidates`; omitting a core contender should score lower. Also judge sample size, confidence intervals, verification, recency, reproducibility, and cost realism. If external_signal_score, github_stars, or arxiv_citations are present, use them; if absent, ignore them.",
-            battle_title, claim.id, claim.title
+            "Does this Claim measure the core thing the Battle `{}` asks? Score candidate Claim `{}` ({}) for that question first. Prefer search relevance and answer quality on a search or access Battle, and fetch quality on a fetch Battle. A niche side metric such as freshness, latency, or surprisal bits should score lower unless the Battle asks for it. The Claim must include most of the core contenders listed in `candidates`; omitting a core contender should score lower. Prefer independently verified Claims over self-verified Claims, and self-verified Claims over unverified single runs. Count successful reproductions, and give more credit when the verifier is not the author or used a different model. Also judge sample size, confidence-interval width, bundle completeness, recency, and cost realism. If external_signal_score, github_stars, or arxiv_citations are present, use them; if absent, ignore them. Provider labels are anonymous.",
+            battle_title, claim.id, title
         ));
         questions.insert(
             format!("claim_{}", claim.id),

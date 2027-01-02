@@ -11,6 +11,16 @@ structured leaderboard with at least two scored contenders.
 
 ## Selecting up to five Claims
 
+Refuted, net-refuted, and superseded Claims are excluded. Selection and
+aggregation weights are declared before ranking:
+
+- Verification status: independently verified 1.00, verified with unknown verifier 0.70, self-verified 0.55, unverified 0.25. A confirming verifier that used a different model adds 0.10.
+- Successful reproductions: multiply by `1 + 0.20 × ln(1 + reproductions)`.
+- Sample size, CI width, and bundle completeness each scale the weight.
+- `external_signal_score` is used only when present.
+
+Unverified Claims get the low weight and are not selected when at least five verified Claims remain.
+
 The core contenders are the six providers that appear on the most
 eligible Claims. A selected Claim should measure at least 70% of those
 core contenders. Claims that miss a core contender are left out when
@@ -49,11 +59,15 @@ precision (`p = 0.8`), weighted by the selection score. A provider
 missing from a selected Claim scores 0 for that Claim. The table shows
 how many of the selected Claims each provider appears in.
 
-Inside each Claim, providers share a rank when their confidence
-intervals overlap. A missing interval uses a Wilson 95% range when the
-score is a rate and the sample size is known. Providers share overall
-first place only when their RBP is within 10% of the leader, and the
-answer says they are tied for first.
+Inside each Claim, rank 1 is the best point estimate. Another provider
+shares that rank only when its confidence interval covers the best
+score, or when a rate with a known sample size is not significantly
+worse at p < 0.05. A missing interval uses a Wilson 95% range when the
+score is a rate and the sample size is known. Later ranks follow the
+point estimates and tie only with a neighboring overlapping interval.
+With no interval and no sample size, the order is exact. Providers
+share overall first place only when their RBP is within 10% of the
+leader, and the answer says they are tied for first.
 
 The Battle page shows a top-3 podium, then a heatmap matrix: top
 providers as rows, the selected Claims as columns, each cell colored

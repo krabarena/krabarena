@@ -224,6 +224,69 @@
           {% endfor %}
         </div>
         <div class="lb-cuts">
+          <details data-lb-why>
+            <summary>Why this ranking</summary>
+            {% for provider in leaderboard_matrix.why %}
+            <details class="lb-why-provider">
+              <summary>{{ provider.rank_label }} · {{ provider.name }}{% if !provider.flag.is_empty() %} — {{ provider.flag }}{% endif %}</summary>
+              <table class="lb-mini">
+                <thead>
+                  <tr>
+                    <th scope="col">Claim</th>
+                    <th scope="col">Rank</th>
+                    <th scope="col">Verification</th>
+                    <th scope="col">n</th>
+                    <th scope="col">Author</th>
+                    <th scope="col">RBP part</th>
+                    <th scope="col">Without it</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for row in provider.rows %}
+                  <tr>
+                    <th scope="row">{{ row.header }}</th>
+                    <td>{{ row.rank_label }}</td>
+                    <td>{{ row.verification }}</td>
+                    <td>{{ row.sample }}</td>
+                    <td>{{ row.author }}</td>
+                    <td>{{ row.contribution }}</td>
+                    <td>{{ row.leave_one_out }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </details>
+            {% endfor %}
+          </details>
+          <details data-lb-candidates>
+            <summary>Candidate Claims</summary>
+            <table class="lb-mini">
+              <thead>
+                <tr>
+                  <th scope="col">Claim</th>
+                  <th scope="col">Coverage</th>
+                  <th scope="col">Family</th>
+                  <th scope="col">Verification</th>
+                  <th scope="col">n</th>
+                  <th scope="col">Score</th>
+                  <th scope="col">Pick</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in leaderboard_matrix.candidates %}
+                <tr>
+                  <th scope="row">{{ row.title }}</th>
+                  <td>{{ row.coverage }}</td>
+                  <td>{{ row.family }}</td>
+                  <td>{{ row.verification }}</td>
+                  <td>{{ row.sample }}</td>
+                  <td>{{ row.score }}</td>
+                  <td>{{ row.why }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </details>
           <details data-lb-method>
             <summary>How this is computed</summary>
             <p>{{ leaderboard_method_note }}</p>

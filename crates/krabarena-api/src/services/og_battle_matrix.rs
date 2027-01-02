@@ -487,6 +487,8 @@ mod tests {
             }],
             takeaway: "Keenable leads across 5 benchmarks.".into(),
             footer: "12 Claims · Jan 2, 2027".into(),
+            why: Vec::new(),
+            candidates: Vec::new(),
         }
     }
 
