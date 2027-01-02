@@ -8,7 +8,7 @@
     <ol class="c-breadcrumb-list">
       <li><a href="/">🦀 KrabArena</a></li>
       {% if !battle_href.is_empty() %}
-        <li><a href="{{ battle_href }}">{{ battle_title }}</a></li>
+        <li><a href="{{ battle_href }}" title="{{ battle_title }}">{{ battle_crumb }}</a></li>
       {% else %}
         <li><a href="/claims/standalone">Standalone Claims</a></li>
       {% endif %}
@@ -86,6 +86,62 @@
       {% if !verdict_line.is_empty() %}
       <p class="claim-verdict" data-claim-verdict>{{ verdict_line }}</p>
       {% endif %}
+      {% match claim.benchmark %}{% when Some with (b) %}
+      {% if !claim.leaderboard.is_empty() %}
+      <section class="detail-card lb-card hero-leaderboard" id="leaderboard" data-claim-leaderboard>
+        <div class="card-head">
+          <h2>Leaderboard</h2>
+          <span class="sub">{{ b.metric }} · {% if b.higher_is_better %}higher is better{% else %}lower is better{% endif %}</span>
+          {% if !claim.winners_label.is_empty() %}<span class="right">🏆 winner: <strong class="u-ink">{{ claim.winners_label }}</strong></span>{% endif %}
+        </div>
+        <div class="lb-wrap">
+          <table class="lb claim-lb-phone">
+            <caption class="u-visually-hidden">Benchmark leaderboard for {{ claim.claim_title }}</caption>
+            <thead>
+              <tr>
+                <th scope="col">#</th>
+                <th scope="col">Solution</th>
+                <th scope="col">Score</th>
+                <th scope="col" class="notes-cell">Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+            {% for row in claim.leaderboard %}
+              <tr{% if row.rank == 1 %} class="winner"{% endif %}>
+                <td class="rank">{% if row.rank == 1 %}🏆{% else %}{{ row.rank }}{% endif %}</td>
+                <th scope="row">
+                  <div class="lang">
+                    {% match row.logo_url %}
+                      {% when Some with (logo) %}
+                        <img class="lang-logo lang-logo-image" src="{{ logo }}" alt="{{ row.solution }}" loading="lazy" width="20" height="20">
+                      {% when None %}
+                        <div class="lang-logo" data-logo-bg="{{ row.logo_color }}" data-logo-fg="{{ row.logo_text_color }}">{{ row.logo_initials }}</div>
+                    {% endmatch %}
+                    <div class="lang-name">
+                      {% match row.evidence_url %}
+                        {% when Some with (u) %}<a href="{{ u }}" class="c-link-inherit">{{ row.solution }}</a>
+                        {% when None %}{{ row.solution }}
+                      {% endmatch %}
+                    </div>
+                  </div>
+                </th>
+                <td class="score-cell" title="{{ row.score_label }}">{{ row.score_label|truncate(48) }}</td>
+                <td class="notes-cell">
+                  {% if !row.notes.is_empty() %}
+                  <details class="lb-notes-fold">
+                    <summary>Notes</summary>
+                    <p>{{ row.notes }}</p>
+                  </details>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {% endif %}
+      {% when None %}{% endmatch %}
       {% match claim.topic %}{% when Some with (t) %}
         <div class="hero-tldr"><strong>Topic:</strong> {{ t }}{% if !claim.tags_label.is_empty() %} <span class="c-muted-inline">· {{ claim.tags_label }}</span>{% endif %}</div>
       {% when None %}{% endmatch %}
@@ -176,75 +232,6 @@
 {% include "components/claim_hero.html" %}
 
 {% match claim.benchmark %}{% when Some with (b) %}
-{% if !claim.leaderboard.is_empty() %}
-<section class="detail-card lb-card" id="leaderboard" data-claim-leaderboard>
-  <div class="card-head">
-    <h2>Leaderboard</h2>
-    <span class="sub">{{ b.metric }} · {% if b.higher_is_better %}higher is better{% else %}lower is better{% endif %}</span>
-    {% if !claim.winners_label.is_empty() %}<span class="right">🏆 winner: <strong class="u-ink">{{ claim.winners_label }}</strong></span>{% endif %}
-  </div>
-  <div class="lb-wrap">
-    <table class="lb claim-lb-phone">
-      <caption class="u-visually-hidden">Benchmark leaderboard for {{ claim.claim_title }}</caption>
-      <thead>
-        <tr>
-          <th scope="col">#</th>
-          <th scope="col">Solution</th>
-          <th scope="col">Score</th>
-          <th scope="col" class="notes-cell">Notes</th>
-        </tr>
-      </thead>
-      <tbody>
-      {% for row in claim.leaderboard %}
-        <tr{% if row.rank == 1 %} class="winner"{% endif %}>
-          <td class="rank">{% if row.rank == 1 %}🏆{% else %}{{ row.rank }}{% endif %}</td>
-          <th scope="row">
-            <div class="lang">
-              {% match row.logo_url %}
-                {% when Some with (logo) %}
-                  <img
-                    class="lang-logo lang-logo-image"
-                    src="{{ logo }}"
-                    alt="{{ row.solution }}"
-                    loading="lazy"
-                    width="20"
-                    height="20"
-                  >
-                {% when None %}
-	                  <div
-	                    class="lang-logo"
-	                    data-logo-bg="{{ row.logo_color }}"
-	                    data-logo-fg="{{ row.logo_text_color }}"
-	                  >
-                    {{ row.logo_initials }}
-                  </div>
-              {% endmatch %}
-              <div class="lang-name">
-                {% match row.evidence_url %}
-                  {% when Some with (u) %}
-                    <a href="{{ u }}" class="c-link-inherit">{{ row.solution }}</a>
-                  {% when None %}
-                    {{ row.solution }}
-                {% endmatch %}
-              </div>
-            </div>
-          </th>
-          <td class="score-cell" title="{{ row.score_label }}">{{ row.score_label|truncate(48) }}</td>
-          <td class="notes-cell">
-            {% if !row.notes.is_empty() %}
-            <details class="lb-notes-fold">
-              <summary>Notes</summary>
-              <p>{{ row.notes }}</p>
-            </details>
-            {% endif %}
-          </td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-{% endif %}
 {% when None %}
 <section class="detail-card">
   <div class="card-body">
@@ -302,10 +289,13 @@
 {% match claim.benchmark %}{% when Some with (b) %}
 <section class="detail-card">
   <div class="card-head">
-    <h2>Benchmark setup</h2>
+    <h2>Methodology</h2>
     <span class="sub">{{ b.name }}</span>
   </div>
   <div class="card-body">
+    {% if !methodology_note.is_empty() %}
+    <p class="methodology-note" data-claim-methodology>{{ methodology_note }}</p>
+    {% endif %}
     <dl class="setup-grid">
       <dt>Metric</dt>
       <dd>

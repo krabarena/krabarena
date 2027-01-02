@@ -7,12 +7,28 @@
   border: 1px solid var(--border);
 }
 
+.answer-block-lead,
+.answer-block-meta,
 .answer-block-text,
 .claim-verdict {
   margin: 0;
   color: var(--text);
   font-size: 16px;
   line-height: 1.5;
+}
+
+.answer-block-meta {
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.hero-leaderboard {
+  margin-top: 12px;
+}
+
+.methodology-note {
+  margin: 0 0 12px;
 }
 
 .claim-verdict {
@@ -100,5 +116,22 @@
 
   .ranked-lb {
     font-size: 13px;
+  }
+
+  table.lb.ranked-lb td,
+  table.lb.ranked-lb th,
+  table.lb.ranked-lb .lang-name {
+    white-space: normal;
+  }
+
+  table.lb.ranked-lb th:nth-child(4),
+  table.lb.ranked-lb td:nth-child(4),
+  table.lb.ranked-lb th:nth-child(6),
+  table.lb.ranked-lb td:nth-child(6) {
+    display: none;
+  }
+
+  .lb-notes-fold summary {
+    white-space: nowrap;
   }
 }

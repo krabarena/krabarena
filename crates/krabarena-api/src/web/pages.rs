@@ -554,8 +554,13 @@ impl BattleCard {
     }
 
     pub fn with_author(mut self, name: Option<String>) -> Self {
-        self.author_display_name = name;
+        self.author_display_name = name.map(|n| visible_author_name(&n));
         self
+    }
+
+    /// Battle title shortened for the visible breadcrumb.
+    pub fn crumb_title(&self) -> String {
+        shorten_crumb(&self.title, 42)
     }
 
     /// Truncated label for the `b/<…>` badge on the home-page card.
@@ -2194,10 +2199,11 @@ impl ClaimCardView {
                 .map(|t| t.join(", "))
                 .unwrap_or_default(),
             author_id: row.author_id.to_string(),
-            author_display_name: author_name.unwrap_or("Unknown").to_string(),
+            author_display_name: visible_author_name(author_name.unwrap_or("Unknown")),
             author_avatar_url: author_avatar,
             author_initials: {
-                let name = author_name.unwrap_or("?");
+                let visible = visible_author_name(author_name.unwrap_or("?"));
+                let name = visible.as_str();
                 let mut parts = name.split_whitespace();
                 let first = parts.next().and_then(|s| s.chars().next());
                 let second = parts.next().and_then(|s| s.chars().next());
@@ -3682,25 +3688,230 @@ pub struct RelatedClaimLink {
     pub title: String,
 }
 
-fn battle_answer_block(
-    source: &str,
+/// Visible bylines never show a bare handle such as `a`. Those names
+/// are real rows in production (`users.display_name`), not seed data.
+pub fn visible_author_name(name: &str) -> String {
+    let raw = name.trim();
+    let lower = raw.to_ascii_lowercase();
+    if raw.is_empty()
+        || raw.chars().count() <= 2
+        || matches!(
+            lower.as_str(),
+            "a" | "admin" | "user" | "unknown" | "anonymous"
+        )
+    {
+        "KrabArena".to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn shorten_crumb(title: &str, max: usize) -> String {
+    let title = title.trim();
+    if title.chars().count() <= max {
+        return title.to_string();
+    }
+    let mut out: String = title.chars().take(max.saturating_sub(1)).collect();
+    if let Some(cut) = out.rfind(' ') {
+        if cut >= max / 2 {
+            out.truncate(cut);
+        }
+    }
+    out.push('…');
+    out
+}
+
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        _ => {
+            let (last, rest) = names.split_last().unwrap();
+            format!("{} and {last}", rest.join(", "))
+        }
+    }
+}
+
+fn score_percent(label: &str) -> Option<f64> {
+    let trimmed = label.trim();
+    let num: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    num.parse().ok()
+}
+
+fn sample_phrase(claim: &ClaimCardView) -> Option<String> {
+    let mut hay = String::new();
+    if let Some(b) = claim.benchmark.as_ref() {
+        hay.push_str(&b.dataset);
+        hay.push(' ');
+        hay.push_str(&b.name);
+    }
+    for row in &claim.leaderboard {
+        hay.push(' ');
+        hay.push_str(&row.notes);
+    }
+    let lower = hay.to_ascii_lowercase();
+    let idx = lower.find(" url")?;
+    let before = &hay[..idx];
+    let digits: String = before
+        .chars()
+        .rev()
+        .skip_while(|c| c.is_whitespace())
+        .take_while(|c| c.is_ascii_digit() || *c == ',')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let n = digits.replace(',', "");
+    if n.is_empty() {
+        None
+    } else {
+        Some(format!("{n} URLs"))
+    }
+}
+
+fn metric_phrase(claim: &ClaimCardView) -> String {
+    let metric = claim
+        .benchmark
+        .as_ref()
+        .map(|b| b.metric.to_ascii_lowercase())
+        .unwrap_or_default();
+    let bench = claim
+        .benchmark
+        .as_ref()
+        .map(|b| b.name.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut phrase = if metric.contains("access") {
+        "page access".to_string()
+    } else if metric.is_empty() {
+        "the measured metric".to_string()
+    } else {
+        metric
+            .split('(')
+            .next()
+            .unwrap_or(&metric)
+            .trim()
+            .to_string()
+    };
+    if bench.contains("trace") {
+        phrase.push_str(" on TRACE");
+    }
+    phrase
+}
+
+fn ci_from_notes(notes: &str) -> Option<String> {
+    let idx = notes.find("CI [")?;
+    let rest = &notes[idx + 4..];
+    let end = rest.find(']')?;
+    Some(format!("[{}]", rest[..end].trim()))
+}
+
+fn newest_measured_claim(claims: &[ClaimCardView]) -> Option<&ClaimCardView> {
+    claims.iter().find(|c| !c.leaderboard.is_empty())
+}
+
+fn claim_leaders(claim: &ClaimCardView) -> Vec<&LeaderboardRowView> {
+    let winners: Vec<&str> = claim
+        .winners_label
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !winners.is_empty() {
+        let mut rows: Vec<&LeaderboardRowView> = claim
+            .leaderboard
+            .iter()
+            .filter(|r| winners.iter().any(|w| r.solution.eq_ignore_ascii_case(w)))
+            .collect();
+        rows.sort_by_key(|r| r.rank);
+        if !rows.is_empty() {
+            return rows;
+        }
+    }
+    claim.leaderboard.iter().filter(|r| r.rank == 1).collect()
+}
+
+/// Two-line Battle answer built only from the newest structured Claim.
+/// Returns `(bold lead, meta line, combined plain text)`.
+fn battle_answer_from_claims(
+    claims: &[ClaimCardView],
     claim_count: i64,
     verify_count: i64,
     updated_label: Option<&str>,
-) -> String {
-    let lead = crate::markdown::plain_answer(source);
-    let freshness = match updated_label {
-        Some(d) => format!("Updated {d} · verified by {verify_count} reruns"),
-        None => format!("Verified by {verify_count} reruns"),
-    };
-    if lead.is_empty() {
-        if claim_count == 0 {
-            format!("No Claims have been posted yet. {freshness}.")
-        } else {
-            format!("Across {claim_count} Claims. {freshness}.")
+) -> (String, String, String) {
+    let meta = {
+        let claims_word = if claim_count == 1 { "Claim" } else { "Claims" };
+        let reruns = if verify_count == 1 { "rerun" } else { "reruns" };
+        match updated_label {
+            Some(d) => format!(
+                "{claim_count} {claims_word} · verified by {verify_count} {reruns} · updated {d}"
+            ),
+            None => format!("{claim_count} {claims_word} · verified by {verify_count} {reruns}"),
         }
+    };
+    let lead = if let Some(claim) = newest_measured_claim(claims) {
+        let leaders = claim_leaders(claim);
+        let names: Vec<String> = leaders.iter().map(|r| r.solution.clone()).collect();
+        let verb = if names.len() == 1 { "leads" } else { "lead" };
+        let mut detail = metric_phrase(claim);
+        let scores: Vec<f64> = leaders
+            .iter()
+            .filter_map(|r| score_percent(&r.score_label))
+            .collect();
+        if let (Some(min), Some(max)) = (
+            scores.iter().copied().reduce(f64::min),
+            scores.iter().copied().reduce(f64::max),
+        ) {
+            let range = if (max - min).abs() < 0.5 {
+                format!("{:.0}%", max)
+            } else {
+                format!("{:.0}–{:.0}%", min, max)
+            };
+            detail = format!("{range} {detail}");
+        }
+        if let Some(sample) = sample_phrase(claim) {
+            detail = format!("{detail}, {sample}");
+        }
+        if names.is_empty() {
+            "No measured leader yet.".to_string()
+        } else {
+            format!("{} {verb} ({detail}).", join_names(&names))
+        }
+    } else if claim_count == 0 {
+        "No Claims have been posted yet.".to_string()
     } else {
-        format!("{lead} Across {claim_count} Claims. {freshness}.")
+        "No structured leaderboard yet.".to_string()
+    };
+    let combined = format!("{lead} {meta}");
+    (lead, meta, combined)
+}
+
+fn claim_verdict_line(claim: &ClaimCardView) -> String {
+    let leaders = claim_leaders(claim);
+    if leaders.is_empty() {
+        return claim.claim_title.clone();
+    }
+    let names: Vec<String> = leaders.iter().map(|r| r.solution.clone()).collect();
+    let verb = if names.len() == 1 { "leads" } else { "lead" };
+    let scores: Vec<f64> = leaders
+        .iter()
+        .filter_map(|r| score_percent(&r.score_label))
+        .collect();
+    if let (Some(min), Some(max)) = (
+        scores.iter().copied().reduce(f64::min),
+        scores.iter().copied().reduce(f64::max),
+    ) {
+        let range = if (max - min).abs() < 0.05 {
+            format!("{max:.2}%")
+        } else {
+            format!("{min:.0}–{max:.0}%")
+        };
+        format!("{} {verb} at {range}.", join_names(&names))
+    } else {
+        format!("{} {verb}.", join_names(&names))
     }
 }
 
@@ -3713,21 +3924,31 @@ fn ranked_leaderboard_from_matrix(
         .iter()
         .enumerate()
         .map(|(idx, row)| {
-            let metric_label = row
+            let mut metric_label = row
                 .cell_labels
                 .iter()
                 .find(|s| !s.is_empty())
                 .cloned()
                 .unwrap_or_else(|| format!("{} pts", row.points));
+            let mut ci_label = "—".to_string();
             let mut verify_count = 0i64;
+            let mut metric_from_newest = false;
             for claim in claims {
-                if claim.leaderboard.iter().any(|r| {
+                if let Some(found) = claim.leaderboard.iter().find(|r| {
                     r.solution.eq_ignore_ascii_case(&row.solution_name)
                         || row
                             .variant_names
                             .iter()
                             .any(|v| v.eq_ignore_ascii_case(&r.solution))
                 }) {
+                    // Claims are newest-first; keep the first measured score.
+                    if !metric_from_newest {
+                        metric_label = found.score_label.clone();
+                        if let Some(ci) = ci_from_notes(&found.notes) {
+                            ci_label = ci;
+                        }
+                        metric_from_newest = true;
+                    }
                     verify_count += claim.verify_count as i64;
                 }
             }
@@ -3739,7 +3960,7 @@ fn ranked_leaderboard_from_matrix(
                 logo_color: row.logo_color.clone(),
                 logo_text_color: row.logo_text_color.clone(),
                 metric_label,
-                ci_label: "—".to_string(),
+                ci_label,
                 claim_count: row.appearances,
                 verify_count,
             }
@@ -4026,7 +4247,10 @@ struct BattleTemplate {
     /// when the battle has no solution or sponsor domains.
     competitors_json: String,
     /// Answer-first paragraph reused as the meta / OG description.
+    #[allow(dead_code)]
     answer_block: String,
+    answer_lead: String,
+    answer_meta: String,
     ranked_leaderboard: Vec<RankedLeaderboardRow>,
     faq: Vec<FaqItem>,
 }
@@ -4103,8 +4327,12 @@ struct ClaimTemplate {
     /// Parent Battle slug URL (`/battles/<slug>`), empty on standalone.
     battle_href: String,
     battle_title: String,
+    battle_crumb: String,
     related_claims: Vec<RelatedClaimLink>,
     verdict_line: String,
+    /// Artifact / review description, shown under Methodology rather
+    /// than as the page lead.
+    methodology_note: String,
 }
 
 /// One leaderboard row with its absolute rank. Rank is computed in the
@@ -7381,7 +7609,7 @@ pub async fn battle_detail(
     //   4. raw `battle.description`
     // The short-summary path strips the markdown sections (`### Top 3`,
     // tables, Notes line) so social cards see a plain sentence.
-    let og_summary_source = battle
+    let _og_summary_source = battle
         .og_summary
         .clone()
         .or_else(|| {
@@ -7454,19 +7682,11 @@ pub async fn battle_detail(
         path_seg
     );
     let base_url = state.public_base_url.trim_end_matches('/');
-    let battle_author_name_for_json_ld = battle_author_name.clone();
+    let battle_author_name_for_json_ld = battle_author_name.as_deref().map(visible_author_name);
     let updated_label = battle.updated_at.format("%b %-d, %Y").to_string();
-    let answer_block = battle_answer_block(
-        &og_summary_source,
-        claim_count,
-        total_verify,
-        Some(&updated_label),
-    );
     let mut meta = PageMeta::new(&state.public_base_url, &format!("/battles/{}", path_seg))
         .with_title(battle.title.clone())
         .with_analytics_title("Battle")
-        .with_description(&answer_block)
-        .with_og_description(&answer_block)
         .with_og_type("article")
         .with_og_image(og_image_url.clone())
         .with_og_image_alt(format!("KrabArena Battle — {}", battle.title))
@@ -7476,29 +7696,7 @@ pub async fn battle_detail(
             BreadcrumbItem::new("KrabArena", format!("{base_url}/")),
             BreadcrumbItem::new("Battles", format!("{base_url}/battles")),
             BreadcrumbItem::new(battle.title.as_str(), share_url.as_str()),
-        ]))
-        .with_json_ld(creative_work_json_ld_rich(
-            "TechArticle",
-            &battle.title,
-            &answer_block,
-            &share_url,
-            Some(&og_image_url),
-            battle_author_name_for_json_ld.as_deref(),
-            CreativeWorkExtras {
-                public_base_url: &state.public_base_url,
-                date_published: Some(battle.created_at),
-                date_modified: Some(battle.updated_at),
-                is_part_of: None,
-                keywords: &battle.domain_tags,
-            },
-        ))
-        .with_json_ld(dataset_json_ld(
-            &battle.title,
-            &answer_block,
-            &share_url,
-            &state.public_base_url,
-            Some(battle.updated_at),
-        ));
+        ]));
     if claim_count == 0 {
         meta = meta.noindex_follow();
     }
@@ -7640,6 +7838,33 @@ pub async fn battle_detail(
         crate::web::page_extras::load_battle_extras(&state.pool, battle.id, battle.parent_id).await;
 
     let ranked_leaderboard = ranked_leaderboard_from_matrix(&wins_matrix, &claims);
+    let (answer_lead, answer_meta, answer_block) =
+        battle_answer_from_claims(&claims, claim_count, total_verify, Some(&updated_label));
+    meta = meta
+        .with_description(&answer_block)
+        .with_og_description(&answer_block)
+        .with_json_ld(creative_work_json_ld_rich(
+            "TechArticle",
+            &battle.title,
+            &answer_block,
+            &share_url,
+            Some(&og_image_url),
+            battle_author_name_for_json_ld.as_deref(),
+            CreativeWorkExtras {
+                public_base_url: &state.public_base_url,
+                date_published: Some(battle.created_at),
+                date_modified: Some(battle.updated_at),
+                is_part_of: None,
+                keywords: &battle.domain_tags,
+            },
+        ))
+        .with_json_ld(dataset_json_ld(
+            &battle.title,
+            &answer_block,
+            &share_url,
+            &state.public_base_url,
+            Some(battle.updated_at),
+        ));
     let leader_name = ranked_leaderboard.first().map(|r| r.solution_name.as_str());
     let metric_name = claims
         .iter()
@@ -7692,6 +7917,8 @@ pub async fn battle_detail(
             card.sponsor_domain.as_deref(),
         ),
         answer_block: answer_block.clone(),
+        answer_lead,
+        answer_meta,
         ranked_leaderboard,
         faq,
     };
@@ -8280,7 +8507,8 @@ pub async fn claim_detail(
         claim_view.claim_title.as_str(),
         share_url.as_str(),
     ));
-    let verdict_line = crate::markdown::plain_answer(&og_summary_source);
+    let verdict_line = claim_verdict_line(&claim_view);
+    let methodology_note = crate::markdown::plain_answer(&og_summary_source);
     let mut meta = PageMeta::new(&state.public_base_url, &format!("/claims/{}", path_seg))
         .with_title(claim_view.claim_title.clone())
         .with_analytics_title("Claim")
@@ -8298,7 +8526,7 @@ pub async fn claim_detail(
             &verdict_line,
             &share_url,
             Some(&og_image_url),
-            Some(&author_name),
+            Some(&visible_author_name(&author_name)),
             CreativeWorkExtras {
                 public_base_url: &state.public_base_url,
                 date_published: Some(claim_row.created_at),
@@ -8355,6 +8583,7 @@ pub async fn claim_detail(
     let battle_title = parent_battle_title
         .clone()
         .unwrap_or_else(|| "Battle".to_string());
+    let battle_crumb = shorten_crumb(&battle_title, 42);
     let related_claims = if let Some(bid) = claim_row.battle_id {
         let superseded = crate::models::claim::not_superseded("c");
         sqlx::query_as::<_, (Option<String>, Uuid, String)>(&format!(
@@ -8461,8 +8690,10 @@ pub async fn claim_detail(
         ),
         battle_href: battle_href.clone(),
         battle_title: battle_title.clone(),
+        battle_crumb,
         related_claims: related_claims.clone(),
         verdict_line,
+        methodology_note,
     };
     let md = ClaimMdTemplate {
         meta,
@@ -12377,8 +12608,10 @@ mod tests {
                 competitors_json: "{}".into(),
                 battle_href: String::new(),
                 battle_title: String::new(),
+                battle_crumb: String::new(),
                 related_claims: Vec::new(),
                 verdict_line: "A wins on the test bench.".into(),
+                methodology_note: String::new(),
             }
         }
 
@@ -12653,5 +12886,37 @@ mod safe_http_url_tests {
         assert!(!keep("data:text/html,<script>alert(1)</script>"));
         assert!(!keep("//evil.example"));
         assert!(safe_http_url(None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod answer_first_tests {
+    use super::*;
+
+    #[test]
+    fn generic_author_a_renders_as_krabarena() {
+        assert_eq!(visible_author_name("a"), "KrabArena");
+        assert_eq!(visible_author_name("krabarena"), "krabarena");
+    }
+
+    #[test]
+    fn crumb_title_is_shortened() {
+        let short = shorten_crumb("What is the best Web Fetch API for AI Agents?", 42);
+        assert!(short.chars().count() <= 42);
+        assert!(short.ends_with('…'));
+        assert!(!short.contains("what-is-the-best"));
+    }
+
+    #[test]
+    fn join_names_uses_and_before_the_last() {
+        assert_eq!(
+            join_names(&[
+                "Context.dev".into(),
+                "Keenable".into(),
+                "Firecrawl".into(),
+                "Parallel".into()
+            ]),
+            "Context.dev, Keenable, Firecrawl and Parallel"
+        );
     }
 }
