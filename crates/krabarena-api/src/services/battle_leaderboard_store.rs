@@ -630,7 +630,10 @@ async fn select_claims(
                     scored_claims.push((*claim, score));
                 }
             }
-            let top = crate::services::battle_leaderboard::pick_diverse(scored_claims, 5);
+            let diverse =
+                crate::services::battle_leaderboard::pick_diverse_capped(&mut scored_claims, 5);
+            let diversity = crate::services::battle_leaderboard::diversity_note(&diverse);
+            let top = diverse.picked;
             let mut claim_scores = BTreeMap::new();
             let mut claim_ids = Vec::new();
             for (claim, score) in top {
@@ -644,7 +647,7 @@ async fn select_claims(
                 );
             }
             let rationale = format!(
-                "JEV ({provider}/{model}) scored {} eligible Claims on whether each measures the core Battle question, core-contender coverage, sample size, confidence intervals, verification, recency, reproducibility, and cost realism, then kept {} diverse Claims.",
+                "JEV ({provider}/{model}) scored {} eligible Claims on whether each measures the core Battle question, core-contender coverage, sample size, confidence intervals, verification, recency, reproducibility, and cost realism, then kept {} diverse Claims. {diversity}",
                 eligible.len(),
                 claim_ids.len()
             );
@@ -1056,7 +1059,12 @@ pub async fn selection_for_render(
     if let Some(stored) = load_selection(pool, battle_id).await {
         let eligible: Vec<Uuid> = eligible_claims(claims).iter().map(|c| c.id).collect();
         let still_ok = stored.claim_ids.iter().all(|id| eligible.contains(id));
-        if still_ok && !stored.claim_ids.is_empty() {
+        let respects_cap = crate::services::battle_leaderboard::stored_selection_respects_diversity(
+            claims,
+            &stored,
+            battle_title,
+        );
+        if still_ok && respects_cap && !stored.claim_ids.is_empty() {
             return stored;
         }
     }

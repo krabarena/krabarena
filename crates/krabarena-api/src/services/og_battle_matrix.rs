@@ -489,6 +489,8 @@ mod tests {
             footer: "12 Claims · Jan 2, 2027".into(),
             why: Vec::new(),
             candidates: Vec::new(),
+            diversity_note: String::new(),
+            claim_ranks: Vec::new(),
         }
     }
 

@@ -313,36 +313,58 @@ pub fn core_coverage(claim: &LeaderboardClaim, core: &[String]) -> f64 {
 }
 
 /// Coarse metric family used to keep the selected set diverse.
+///
+/// The metric name wins over the title. Short tokens match whole words
+/// so a dataset note that says "fetched" is not labeled fetch quality.
 pub fn metric_family(claim: &LeaderboardClaim) -> &'static str {
-    let hay = format!("{} {} {}", claim.metric, claim.title, claim.dataset).to_ascii_lowercase();
-    if hay.contains("ndcg") || hay.contains("mrr") || hay.contains("relevance") {
-        "search_relevance"
-    } else if hay.contains("surprisal") || hay.contains("entropy") || hay.contains("bits") {
-        "surprisal"
-    } else if hay.contains("fresh") {
-        "freshness"
-    } else if hay.contains("latency") || hay.contains("p50") || hay.contains("elapsed_ms") {
-        "latency"
-    } else if hay.contains("cost") || hay.contains("token") || hay.contains("price") {
-        "cost"
-    } else if hay.contains("answer")
-        || hay.contains("accuracy")
-        || hay.contains("recall")
-        || hay.contains("hit@")
-    {
-        "answer_quality"
-    } else if hay.contains("usable")
-        || hay.contains("working")
-        || hay.contains("success")
-        || hay.contains("pass")
-        || hay.contains("fidelity")
-        || hay.contains("fetch")
-        || hay.contains("extract")
-    {
-        "fetch_quality"
-    } else {
-        "other"
+    let metric = claim.metric.to_ascii_lowercase();
+    let title = claim.title.to_ascii_lowercase();
+    let dataset = claim.dataset.to_ascii_lowercase();
+    if mentions_freshness(&metric) || mentions_freshness(&title) || mentions_freshness(&dataset) {
+        return "freshness";
     }
+    family_from_text(&metric)
+        .or_else(|| family_from_text(&title))
+        .unwrap_or("other")
+}
+
+fn mentions_freshness(text: &str) -> bool {
+    text.contains("fresh")
+}
+
+fn family_from_text(text: &str) -> Option<&'static str> {
+    if text.contains("ndcg") || text.contains("mrr") || text.contains("relevance") {
+        Some("search_relevance")
+    } else if text.contains("surprisal") || text.contains("entropy") || has_word(text, "bits") {
+        Some("surprisal")
+    } else if text.contains("latency") || text.contains("p50") || text.contains("elapsed_ms") {
+        Some("latency")
+    } else if text.contains("cost") || text.contains("token") || text.contains("price") {
+        Some("cost")
+    } else if text.contains("answer")
+        || text.contains("accuracy")
+        || text.contains("recall")
+        || text.contains("hit@")
+        || text.contains("pass_rate")
+        || text.contains("pass rate")
+    {
+        Some("answer_quality")
+    } else if text.contains("usable")
+        || text.contains("working")
+        || text.contains("fidelity")
+        || has_word(text, "fetch")
+        || has_word(text, "extract")
+        || has_word(text, "success")
+    {
+        Some("fetch_quality")
+    } else {
+        None
+    }
+}
+
+fn has_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| token == word)
 }
 
 fn dataset_key(claim: &LeaderboardClaim) -> String {
@@ -372,11 +394,11 @@ pub fn question_relevance(claim: &LeaderboardClaim, battle_title: &str) -> f64 {
         !fetch && (title.contains("search") || title.contains("access") || title.contains("web"));
     match family {
         "search_relevance" | "answer_quality" if search => 1.0,
+        "freshness" if search || asks_fresh => 0.75,
         "fetch_quality" if fetch => 1.0,
         "answer_quality" if fetch => 0.7,
         "latency" if asks_latency => 0.85,
-        "freshness" if asks_fresh => 0.75,
-        "latency" | "freshness" | "surprisal" | "cost" => 0.12,
+        "latency" | "surprisal" | "cost" => 0.12,
         "search_relevance" | "answer_quality" => 0.55,
         "fetch_quality" => 0.4,
         _ => 0.28,
@@ -610,49 +632,69 @@ pub fn selection_pool_for<'a>(
     }
 }
 
+pub const FAMILY_CAP: usize = 2;
+
+/// Result of diversity selection, including whether the family cap had
+/// to rise because too few eligible Claims sat in other categories.
+pub struct DiversePick<'a> {
+    pub picked: Vec<(&'a LeaderboardClaim, f64)>,
+    pub family_cap: usize,
+    pub relaxed: bool,
+}
+
 /// Pick up to five Claims, preferring one Claim per metric family and
-/// dataset, and allowing a second only when the board would otherwise
-/// stay short.
-pub fn pick_diverse(
-    mut scored: Vec<(&LeaderboardClaim, f64)>,
+/// dataset, and allowing a second. The cap rises only when that still
+/// cannot fill the board.
+pub fn pick_diverse<'a>(
+    scored: &mut Vec<(&'a LeaderboardClaim, f64)>,
     limit: usize,
-) -> Vec<(&LeaderboardClaim, f64)> {
+) -> Vec<(&'a LeaderboardClaim, f64)> {
+    pick_diverse_capped(scored, limit).picked
+}
+
+pub fn pick_diverse_capped<'a>(
+    scored: &mut Vec<(&'a LeaderboardClaim, f64)>,
+    limit: usize,
+) -> DiversePick<'a> {
     scored.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.0.updated_at.cmp(&a.0.updated_at))
     });
-    let mut picked: Vec<(&LeaderboardClaim, f64)> = Vec::new();
-    for max_per_family in [1usize, 2usize] {
-        for (claim, score) in &scored {
-            if picked.len() >= limit {
-                break;
-            }
-            if picked.iter().any(|(c, _)| c.id == claim.id) {
-                continue;
-            }
-            let family = metric_family(claim);
-            let dataset = dataset_key(claim);
-            let family_n = picked
-                .iter()
-                .filter(|(c, _)| metric_family(c) == family)
-                .count();
-            let dataset_n = picked
-                .iter()
-                .filter(|(c, _)| dataset_key(c) == dataset && !dataset.is_empty())
-                .count();
-            if family_n >= max_per_family || dataset_n >= max_per_family {
-                continue;
-            }
-            picked.push((*claim, *score));
-        }
+    let mut family_cap = 1usize;
+    let mut picked = fill_with_cap(scored, limit, family_cap);
+    while picked.len() < limit && family_cap < limit.max(1) {
+        family_cap += 1;
+        picked = fill_with_cap(scored, limit, family_cap);
     }
-    // If diversity left the board short, fill from the next relevant Claims.
-    for (claim, score) in &scored {
+    DiversePick {
+        relaxed: family_cap > FAMILY_CAP,
+        family_cap,
+        picked,
+    }
+}
+
+fn fill_with_cap<'a>(
+    scored: &[(&'a LeaderboardClaim, f64)],
+    limit: usize,
+    cap: usize,
+) -> Vec<(&'a LeaderboardClaim, f64)> {
+    let mut picked: Vec<(&LeaderboardClaim, f64)> = Vec::new();
+    for (claim, score) in scored {
         if picked.len() >= limit {
             break;
         }
-        if picked.iter().any(|(c, _)| c.id == claim.id) {
+        let family = metric_family(claim);
+        let dataset = dataset_key(claim);
+        let family_n = picked
+            .iter()
+            .filter(|(c, _)| metric_family(c) == family)
+            .count();
+        let dataset_n = picked
+            .iter()
+            .filter(|(c, _)| dataset_key(c) == dataset && !dataset.is_empty())
+            .count();
+        if family_n >= cap || dataset_n >= cap {
             continue;
         }
         picked.push((*claim, *score));
@@ -660,16 +702,83 @@ pub fn pick_diverse(
     picked
 }
 
+/// Coverage and relevance floors actually used for this Battle's pool.
+pub fn selection_floors(
+    eligible: &[&LeaderboardClaim],
+    core: &[String],
+    battle_title: &str,
+) -> (f64, f64) {
+    let relevant = |claim: &LeaderboardClaim, floor: f64| {
+        battle_title.is_empty() || question_relevance(claim, battle_title) >= floor
+    };
+    let strong = eligible
+        .iter()
+        .filter(|c| core_coverage(c, core) >= 0.70 && relevant(c, 0.5))
+        .count();
+    if strong >= 3 {
+        (0.70, 0.50)
+    } else {
+        (0.50, 0.30)
+    }
+}
+
+/// A stored selection is usable only when it obeys the same family cap
+/// the current pool can satisfy.
+pub fn stored_selection_respects_diversity(
+    claims: &[LeaderboardClaim],
+    selection: &Selection,
+    battle_title: &str,
+) -> bool {
+    let eligible = eligible_claims(claims);
+    let board = board_providers(&eligible);
+    let core = core_contenders(&eligible);
+    let pool = prefer_verified(selection_pool_for(&eligible, &core, battle_title));
+    let mut scored: Vec<(&LeaderboardClaim, f64)> = pool
+        .iter()
+        .map(|c| {
+            (
+                *c,
+                deterministic_claim_score(c, battle_title, &board, &core),
+            )
+        })
+        .collect();
+    let allowed = pick_diverse_capped(&mut scored, TOP_CLAIMS).family_cap;
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for id in &selection.claim_ids {
+        let Some(claim) = claims.iter().find(|c| c.id == *id) else {
+            return false;
+        };
+        *counts.entry(metric_family(claim)).or_default() += 1;
+    }
+    counts.values().all(|n| *n <= allowed)
+}
+
+pub fn diversity_note(pick: &DiversePick<'_>) -> String {
+    if pick.relaxed {
+        format!(
+            "Diversity cap relaxed to {} Claims per category because fewer than five verified Claims in other relevant categories could fill the board.",
+            pick.family_cap
+        )
+    } else {
+        format!(
+            "Selected Claims keep at most {} per metric category.",
+            pick.family_cap.min(FAMILY_CAP)
+        )
+    }
+}
+
 pub fn deterministic_selection(claims: &[LeaderboardClaim], battle_title: &str) -> Selection {
     let eligible = eligible_claims(claims);
     let board = board_providers(&eligible);
     let core = core_contenders(&eligible);
     let pool = prefer_verified(selection_pool_for(&eligible, &core, battle_title));
-    let scored: Vec<(&LeaderboardClaim, f64)> = pool
+    let mut scored: Vec<(&LeaderboardClaim, f64)> = pool
         .into_iter()
         .map(|c| (c, deterministic_claim_score(c, battle_title, &board, &core)))
         .collect();
-    let picked = pick_diverse(scored, TOP_CLAIMS);
+    let diverse = pick_diverse_capped(&mut scored, TOP_CLAIMS);
+    let diversity = diversity_note(&diverse);
+    let picked = diverse.picked;
     let mut claim_scores = BTreeMap::new();
     let mut claim_ids = Vec::new();
     let max = picked.first().map(|s| s.1).unwrap_or(1.0).max(1e-9);
@@ -687,7 +796,7 @@ pub fn deterministic_selection(claims: &[LeaderboardClaim], battle_title: &str) 
         "No eligible Claims with a structured leaderboard.".to_string()
     } else {
         format!(
-            "Deterministic fallback selected {} Claim{} that measure the Battle question, cover the core contenders, and avoid repeating one metric family or dataset.",
+            "Deterministic fallback selected {} Claim{} that measure the Battle question, cover the core contenders, and avoid repeating one metric family or dataset. {diversity}",
             claim_ids.len(),
             if claim_ids.len() == 1 { "" } else { "s" }
         )
@@ -1887,6 +1996,106 @@ mod tests {
         let selection =
             deterministic_selection(&claims, "What is the best Web Access API for AI Agents?");
         assert_eq!(selection.claim_ids[0], Uuid::from_u128(1));
+    }
+
+    #[test]
+    fn selected_families_do_not_exceed_the_diversity_cap() {
+        let full = |n: u128, metric: &str| {
+            let mut c = claim(
+                n,
+                true,
+                metric,
+                vec![
+                    ("Bravo", 0.8, ""),
+                    ("Alpha", 0.7, ""),
+                    ("Hotel", 0.6, ""),
+                    ("India", 0.5, ""),
+                    ("Foxtrot", 0.4, ""),
+                    ("Golf", 0.3, ""),
+                ],
+            );
+            c.verify_count = 2;
+            c.dataset = format!("dataset-{n}");
+            c
+        };
+        let claims = vec![
+            full(1, "nDCG@5"),
+            full(2, "answer accuracy"),
+            full(3, "answer presence"),
+            full(4, "recall"),
+            full(5, "hit@1"),
+            full(6, "fresh-news recall"),
+            full(7, "freshness factoids"),
+        ];
+        let title = "What is the best Web Access API for AI Agents?";
+        let selection = deterministic_selection(&claims, title);
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for id in &selection.claim_ids {
+            let claim = claims.iter().find(|c| c.id == *id).unwrap();
+            *counts.entry(metric_family(claim)).or_default() += 1;
+        }
+        assert!(
+            counts.values().all(|n| *n <= FAMILY_CAP),
+            "selected families exceeded cap {FAMILY_CAP}: {counts:?}"
+        );
+        assert_eq!(selection.claim_ids.len(), 5);
+    }
+
+    #[test]
+    fn diversity_cap_relaxes_only_when_other_categories_cannot_fill() {
+        let full = |n: u128| {
+            let mut c = claim(
+                n,
+                true,
+                "answer accuracy",
+                vec![
+                    ("Bravo", 0.8, ""),
+                    ("Alpha", 0.7, ""),
+                    ("Hotel", 0.6, ""),
+                    ("India", 0.5, ""),
+                    ("Foxtrot", 0.4, ""),
+                    ("Golf", 0.3, ""),
+                ],
+            );
+            c.verify_count = 2;
+            c.dataset = format!("dataset-{n}");
+            c
+        };
+        let claims: Vec<_> = (1..=6).map(full).collect();
+        let title = "What is the best Web Access API for AI Agents?";
+        let selection = deterministic_selection(&claims, title);
+        assert_eq!(selection.claim_ids.len(), 5);
+        assert!(
+            selection.rationale.contains("Diversity cap relaxed"),
+            "{}",
+            selection.rationale
+        );
+    }
+
+    #[test]
+    fn fetched_dataset_note_is_not_fetch_quality() {
+        let mut c = claim(
+            1,
+            true,
+            "logged_proxy_request_count",
+            vec![("P-a", 10.0, ""), ("P-b", 4.0, "")],
+        );
+        c.title = "Sponsored search calls before budget exhaustion".into();
+        c.dataset = "ledger fetched once from the public proxy log".into();
+        assert_eq!(metric_family(&c), "other");
+    }
+
+    #[test]
+    fn freshness_is_eligible_on_a_search_battle() {
+        let mut c = claim(
+            1,
+            true,
+            "recall_at_10",
+            vec![("P-a", 0.8, ""), ("P-b", 0.4, "")],
+        );
+        c.title = "Fresh-news factoids".into();
+        assert_eq!(metric_family(&c), "freshness");
+        assert!(question_relevance(&c, "What is the best Web Access API for AI Agents?") >= 0.5);
     }
 
     #[test]

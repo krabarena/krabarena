@@ -38,7 +38,10 @@ The battle page is answer-first, top to bottom:
    (public, not superseded, not net-refuted, structured leaderboard
    with at least two contenders). Up to five Claims are then
    selected by JEV when a provider key is configured, otherwise by
-   a deterministic score. Within each selected Claim, providers are
+   a deterministic score. The selected set keeps at most two Claims
+   per metric category unless too few other categories can fill the
+   board, in which case the Candidate Claims note says the cap was
+   relaxed. Within each selected Claim, providers are
    ranked on that Claim's own metric and direction, using competition
    ranking. Two providers tie only when their scores differ by no more
    than the Claim's reported CI/stderr, or by `max(0.5 point, 1%)` when

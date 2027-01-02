@@ -28,9 +28,12 @@ enough covering Claims exist.
 
 Selection also asks whether the Claim measures the core thing the
 Battle asks. On a search or access Battle that means search relevance
-and answer quality first. Freshness, latency, and surprisal bits rank
+and answer quality first. Freshness is part of web search quality and
+stays eligible when coverage passes. Latency and surprisal bits rank
 lower unless the Battle asks for them. The five Claims stay diverse:
-at most two from the same metric family or dataset.
+at most two from the same metric family or dataset. If too few verified
+Claims exist in other relevant categories, the cap rises only as far as
+needed to fill the board, and the selection note says so.
 
 When a JEV key is configured, TypeSafe JEV scores each eligible Claim
 on that question, plus sample size, confidence intervals, verification,

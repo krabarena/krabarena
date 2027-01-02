@@ -3960,6 +3960,21 @@ pub struct LeaderboardMatrixView {
     pub footer: String,
     pub why: Vec<ProviderWhyView>,
     pub candidates: Vec<CandidateClaimView>,
+    pub diversity_note: String,
+    pub claim_ranks: Vec<ClaimRankTableView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaimRankTableView {
+    pub header: String,
+    pub rows: Vec<ClaimRankRowView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaimRankRowView {
+    pub provider: String,
+    pub score: String,
+    pub rank: String,
 }
 
 #[derive(Debug, Clone)]
@@ -4691,6 +4706,8 @@ pub(crate) fn leaderboard_view_from_claims(
     };
     matrix_view.why = why_ranking(claims, selection, &names, &result);
     matrix_view.candidates = candidate_pool_view(claims, selection, battle_title);
+    matrix_view.diversity_note = diversity_note_for(claims, battle_title);
+    matrix_view.claim_ranks = claim_rank_tables(claims, selection);
     let mut compare_providers: Vec<CompareProviderOption> = ranked
         .iter()
         .chain(also.iter())
@@ -4834,6 +4851,28 @@ fn candidate_pool_view(
         crate::services::battle_leaderboard::selection_pool_for(&eligible, &core, battle_title);
     let verified_pool = crate::services::battle_leaderboard::prefer_verified(pool.clone());
     let verified_held = verified_pool.len() >= 5 && verified_pool.len() < pool.len();
+    let (coverage_floor, relevance_floor) =
+        crate::services::battle_leaderboard::selection_floors(&eligible, &core, battle_title);
+    let mut scored: Vec<(&crate::services::battle_leaderboard::LeaderboardClaim, f64)> =
+        verified_pool
+            .iter()
+            .map(|claim| {
+                (
+                    *claim,
+                    crate::services::battle_leaderboard::deterministic_claim_score(
+                        claim,
+                        battle_title,
+                        &board,
+                        &core,
+                    ),
+                )
+            })
+            .collect();
+    let family_cap = crate::services::battle_leaderboard::pick_diverse_capped(
+        &mut scored,
+        crate::services::battle_leaderboard::TOP_CLAIMS,
+    )
+    .family_cap;
     let selected_families: Vec<&str> = eligible
         .iter()
         .filter(|claim| selection.claim_ids.contains(&claim.id))
@@ -4863,12 +4902,31 @@ fn candidate_pool_view(
             {
                 "rejected: unverified while at least five verified Claims remain".into()
             } else if !in_pool {
+                let relevance =
+                    crate::services::battle_leaderboard::question_relevance(claim, battle_title);
+                let mut reasons = Vec::new();
+                if coverage + 1e-9 < coverage_floor {
+                    reasons.push(format!(
+                        "coverage {:.0}% is below the {:.0}% core-contender threshold",
+                        coverage * 100.0,
+                        coverage_floor * 100.0
+                    ));
+                }
+                if relevance + 1e-9 < relevance_floor {
+                    reasons.push(format!(
+                        "question relevance {relevance:.2} is below the {relevance_floor:.2} threshold"
+                    ));
+                }
+                if reasons.is_empty() {
+                    "rejected: outside the selection pool".into()
+                } else {
+                    format!("rejected: {}", reasons.join("; "))
+                }
+            } else if selected_families.iter().filter(|f| **f == family).count() >= family_cap {
                 format!(
-                    "rejected: covers {:.0}% of core contenders or misses the Battle question",
-                    coverage * 100.0
+                    "rejected: {family} already has {} selected Claims (cap {family_cap})",
+                    selected_families.iter().filter(|f| **f == family).count()
                 )
-            } else if selected_families.iter().filter(|f| **f == family).count() >= 2 {
-                format!("rejected: {family} already has two selected Claims")
             } else {
                 "rejected: lower selection score than the selected Claims".into()
             };
@@ -4898,6 +4956,78 @@ fn candidate_pool_view(
         })
     });
     rows
+}
+
+fn diversity_note_for(
+    claims: &[crate::services::battle_leaderboard::LeaderboardClaim],
+    battle_title: &str,
+) -> String {
+    let eligible = crate::services::battle_leaderboard::eligible_claims(claims);
+    let board = crate::services::battle_leaderboard::board_providers(&eligible);
+    let core = crate::services::battle_leaderboard::core_contenders(&eligible);
+    let pool = crate::services::battle_leaderboard::prefer_verified(
+        crate::services::battle_leaderboard::selection_pool_for(&eligible, &core, battle_title),
+    );
+    let mut scored: Vec<(&crate::services::battle_leaderboard::LeaderboardClaim, f64)> = pool
+        .iter()
+        .map(|claim| {
+            (
+                *claim,
+                crate::services::battle_leaderboard::deterministic_claim_score(
+                    claim,
+                    battle_title,
+                    &board,
+                    &core,
+                ),
+            )
+        })
+        .collect();
+    let pick = crate::services::battle_leaderboard::pick_diverse_capped(
+        &mut scored,
+        crate::services::battle_leaderboard::TOP_CLAIMS,
+    );
+    crate::services::battle_leaderboard::diversity_note(&pick)
+}
+
+fn claim_rank_tables(
+    claims: &[crate::services::battle_leaderboard::LeaderboardClaim],
+    selection: &crate::services::battle_leaderboard::Selection,
+) -> Vec<ClaimRankTableView> {
+    selection
+        .claim_ids
+        .iter()
+        .filter_map(|id| claims.iter().find(|claim| claim.id == *id))
+        .map(|claim| {
+            let ranks = crate::services::battle_leaderboard::claim_ranks(claim);
+            let mut rows: Vec<ClaimRankRowView> = claim
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let rank = ranks
+                        .get(&crate::services::solution_names::normalize_name(
+                            &row.solution,
+                        ))
+                        .copied()?;
+                    Some(ClaimRankRowView {
+                        provider: row.solution.clone(),
+                        score: row.score_label.clone(),
+                        rank: rank.to_string(),
+                    })
+                })
+                .collect();
+            rows.sort_by(|a, b| {
+                a.rank
+                    .parse::<u32>()
+                    .unwrap_or(u32::MAX)
+                    .cmp(&b.rank.parse::<u32>().unwrap_or(u32::MAX))
+                    .then_with(|| a.provider.cmp(&b.provider))
+            });
+            ClaimRankTableView {
+                header: crate::services::battle_leaderboard::column_header(claim),
+                rows,
+            }
+        })
+        .collect()
 }
 
 fn medal_for(rank: u32, tied: bool) -> String {
@@ -5023,6 +5153,8 @@ fn matrix_view_from_rbp(
         footer: String::new(),
         why: Vec::new(),
         candidates: Vec::new(),
+        diversity_note: String::new(),
+        claim_ranks: Vec::new(),
     }
 }
 

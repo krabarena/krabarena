@@ -258,8 +258,35 @@
             </details>
             {% endfor %}
           </details>
+          <details data-lb-claim-ranks>
+            <summary>Full Claim ranks</summary>
+            {% for table in leaderboard_matrix.claim_ranks %}
+            <h3>{{ table.header }}</h3>
+            <table class="lb-mini">
+              <thead>
+                <tr>
+                  <th scope="col">Provider</th>
+                  <th scope="col">Score</th>
+                  <th scope="col">Rank</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in table.rows %}
+                <tr>
+                  <th scope="row">{{ row.provider }}</th>
+                  <td>{{ row.score }}</td>
+                  <td>{{ row.rank }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+            {% endfor %}
+          </details>
           <details data-lb-candidates>
             <summary>Candidate Claims</summary>
+            {% if !leaderboard_matrix.diversity_note.is_empty() %}
+            <p class="lb-diversity-note">{{ leaderboard_matrix.diversity_note }}</p>
+            {% endif %}
             <table class="lb-mini">
               <thead>
                 <tr>
