@@ -7,6 +7,7 @@ pub mod auth;
 pub mod badge;
 pub mod battle_candidates;
 pub mod battles;
+pub mod blog;
 pub mod claims;
 pub mod cli;
 pub mod comments;

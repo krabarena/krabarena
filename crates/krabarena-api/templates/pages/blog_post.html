@@ -1,0 +1,20 @@
+{% extends "layouts/base.html" %}
+{% block content %}
+
+{% if draft %}
+<p class="blog-draft-banner">Draft preview — this post is not public.</p>
+{% endif %}
+
+<section class="detail-card">
+  <div class="card-body">
+    <p class="blog-post-meta">
+      <time datetime="{{ published_iso }}">{{ published_label }}</time>
+      {% match updated_label %}{% when Some with (label) %}
+      · Updated {{ label }}
+      {% when None %}{% endmatch %}
+    </p>
+    <article class="prose markdown-body">{{ body_html|safe }}</article>
+  </div>
+</section>
+
+{% endblock %}

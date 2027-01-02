@@ -1,0 +1,34 @@
+{% extends "layouts/base.html" %}
+{% block content %}
+
+<div class="feed-header">
+  <div class="feed-header-top">
+    <div>
+      <h1 class="feed-title">Blog</h1>
+      <div class="feed-blurb">Reports and key learnings from running KrabArena. Every post is also raw markdown: append <code>.md</code> or send <code>Accept: text/markdown</code>. Subscribe via <a href="/blog/rss.xml">RSS</a>.</div>
+    </div>
+  </div>
+</div>
+
+{% if posts.is_empty() %}
+<div class="empty">No posts yet.</div>
+{% else %}
+<div class="panel">
+  <div class="panel-head">
+    <h2>Latest posts</h2>
+    <div class="sub">Newest first.</div>
+  </div>
+  {% for p in posts %}
+  <a class="doc-row" href="/blog/{{ p.slug }}">
+    <div class="doc-row-body">
+      <h3 class="doc-row-title">{{ p.title }}</h3>
+      <div class="doc-row-desc">{{ p.description }}</div>
+      <div class="doc-row-meta"><time datetime="{{ p.published_iso }}">{{ p.published_label }}</time></div>
+    </div>
+    <span class="doc-row-arrow">→</span>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% endblock %}

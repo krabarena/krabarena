@@ -2,6 +2,10 @@
 
 Release notes for every version.
 
+## 0.53.1 (2027-01-02) — **KrabArena blog for reports and learnings**
+- New Blog page lists published reports newest first, with a dedicated page for each post
+- Blog posts are available as markdown, in the RSS feed, the sitemap, and the LLM indexes
+
 ## 0.53.0 (2027-01-02) — **Battle leaderboards rank comparable evidence**
 - Battle leaderboards rank providers across the strongest selected Claims and show a Score, with each cell naming the value and the rank
 - Column headers name the metric and the benchmark, such as Acc @ LiveBrowseComp

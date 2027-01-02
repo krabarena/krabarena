@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
+pub mod blog;
 pub mod cache;
 pub mod db;
 pub mod envelope;

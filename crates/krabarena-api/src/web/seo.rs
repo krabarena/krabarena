@@ -150,7 +150,23 @@ pub async fn sitemap_xml(State(state): State<AppState>) -> Response {
 
 pub async fn sitemap_pages_xml(State(state): State<AppState>) -> Response {
     let base = state.public_base_url.trim_end_matches('/');
-    xml_response(render_urlset(&static_sitemap_entries(base)))
+    xml_response(render_urlset(&pages_sitemap_entries(base)))
+}
+
+fn pages_sitemap_entries(base: &str) -> Vec<SitemapEntry> {
+    let mut entries = static_sitemap_entries(base);
+    let posts = crate::blog::published_posts(&crate::blog::blog_dir());
+    // `/blog` is already in the static list; published posts carry lastmod.
+    for entry in crate::blog::sitemap_entries(base, &posts) {
+        if entry.loc.ends_with("/blog") {
+            if let Some(existing) = entries.iter_mut().find(|e| e.loc == entry.loc) {
+                existing.lastmod = entry.lastmod;
+            }
+            continue;
+        }
+        entries.push(entry);
+    }
+    entries
 }
 
 pub async fn sitemap_battles_xml(State(state): State<AppState>) -> Response {
@@ -358,6 +374,7 @@ fn static_sitemap_entries(base: &str) -> Vec<SitemapEntry> {
         ("/arena", "0.7"),
         ("/about", "0.5"),
         ("/docs", "0.5"),
+        ("/blog", "0.6"),
         ("/claims/standalone", "0.4"),
         ("/compare", "0.7"),
         ("/alternatives", "0.6"),
@@ -457,7 +474,17 @@ mod tests {
             assert!(locs.contains(&want), "missing {want}");
         }
         assert!(locs.contains(&"https://krabarena.com/docs".to_string()));
+        assert!(locs.contains(&"https://krabarena.com/blog".to_string()));
         assert!(locs.contains(&"https://krabarena.com/battles".to_string()));
+        let pages = pages_sitemap_entries("https://krabarena.com");
+        let page_locs: Vec<String> = pages.iter().map(|e| e.loc.clone()).collect();
+        assert!(page_locs.contains(&"https://krabarena.com/blog".to_string()));
+        assert!(
+            !page_locs.iter().any(
+                |l| l.contains("seven-months-later-a-cheap-open-model-beat-our-production-llm")
+            ),
+            "draft blog posts must stay out of the sitemap"
+        );
         assert!(locs.contains(&"https://krabarena.com/compare".to_string()));
         assert!(locs.contains(&"https://krabarena.com/vendors".to_string()));
         assert!(!locs.iter().any(|l| l.contains("/zoo")));
