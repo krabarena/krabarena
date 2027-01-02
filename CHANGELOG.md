@@ -3,10 +3,11 @@
 Release notes for every version.
 
 ## 0.52.5 (2027-01-02) — **Clearer share cards with logos and confidence ranges**
-- Battle, Claim, and Compare social cards now lead with the question in plain words, then a short verdict
-- Each provider on the card shows its logo, and bars include 95% confidence ranges when the data supports them
+- Claim social cards lead with the question in plain words, show provider logos, and draw 95% confidence ranges
+- Compare social cards put two providers head to head across the Claims they share in one Battle
+- Cards and badges carry the KrabArena crab mark next to the wordmark
 - Cards and rank badges say when the top providers are statistically tied instead of naming a sole winner
-- Share cards label the bar scale at both ends and mark tied providers with the same 1= rank
+- Claim social cards switch layout for cost tradeoffs, lower-is-better metrics, multiple metrics, two-provider Claims, counts, and ties
 
 ## 0.52.4 (2027-01-02) — **Plain-language compare titles**
 - Compare, alternatives, and vendor pages now use the Battle topic in the title instead of the raw metric label

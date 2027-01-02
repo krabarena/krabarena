@@ -4029,6 +4029,8 @@ fn battle_share_snapshot(
             .and_then(|c| c.benchmark.as_ref())
             .map(|b| b.higher_is_better)
             .unwrap_or(true),
+        metric_unit: String::new(),
+        card_kind: crate::services::share_kit::ClaimCardKind::Rate,
         updated_at,
         rows: ranked
             .iter()
@@ -4084,6 +4086,12 @@ fn claim_share_snapshot(
             .as_ref()
             .map(|b| b.higher_is_better)
             .unwrap_or(true),
+        metric_unit: claim
+            .benchmark
+            .as_ref()
+            .and_then(|b| b.metric_unit.clone())
+            .unwrap_or_default(),
+        card_kind: crate::services::share_kit::ClaimCardKind::Rate,
         updated_at,
         rows: claim
             .leaderboard

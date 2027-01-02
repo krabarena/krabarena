@@ -67,21 +67,43 @@ pub fn render_share_png(snapshot: &ShareSnapshot) -> Result<Vec<u8>, String> {
     render_share_png_with_logos(snapshot, &[])
 }
 
+/// Battle social card entry point.
+///
+/// This still paints the current single-metric board. PR #84 replaces
+/// this function with the 3×3 RBP card and should keep calling
+/// [`crate::services::og_brand::draw_brand_header`].
+pub fn render_battle_card(
+    snapshot: &ShareSnapshot,
+    logos: &[Option<Vec<u8>>],
+) -> Result<Vec<u8>, String> {
+    render_share_png_with_logos(snapshot, logos)
+}
+
 pub fn render_share_png_with_logos(
     snapshot: &ShareSnapshot,
     logos: &[Option<Vec<u8>>],
 ) -> Result<Vec<u8>, String> {
+    if snapshot.kind == crate::services::share_kit::ShareKind::Claim
+        && snapshot.card_kind != crate::services::share_kit::ClaimCardKind::Rate
+    {
+        return crate::services::og_claim::render_claim_variant(snapshot, logos);
+    }
     let mut pixmap =
         Pixmap::new(OG_WIDTH, OG_HEIGHT).ok_or_else(|| "alloc OG pixmap failed".to_string())?;
     pixmap.fill(rgb(BG));
 
-    draw_text(&mut pixmap, font_bold(), 28.0, 48.0, 42.0, INK, "KRABARENA");
     let kind = match snapshot.kind {
         crate::services::share_kit::ShareKind::Battle => "BATTLE",
         crate::services::share_kit::ShareKind::Claim => "CLAIM",
         crate::services::share_kit::ShareKind::Compare => "COMPARE",
     };
-    draw_text(&mut pixmap, font_medium(), 18.0, 1040.0, 46.0, BAR, kind);
+    crate::services::og_brand::draw_brand_header(
+        &mut pixmap,
+        kind,
+        |pixmap, size, x, baseline, color, text| {
+            draw_text(pixmap, font_bold(), size, x, baseline, color, text);
+        },
+    );
 
     let headline = if snapshot.question.trim().is_empty() {
         snapshot.title.as_str()
@@ -296,6 +318,185 @@ pub fn render_share_png_with_logos(
     crate::services::og_image::encode_png(&pixmap)
 }
 
+/// Compare card: two providers across up to five shared Claims in one Battle.
+pub fn render_compare_png(
+    card: &crate::services::share_snapshot::CompareOgCard,
+    left_logo: Option<&[u8]>,
+    right_logo: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    let mut pixmap =
+        Pixmap::new(OG_WIDTH, OG_HEIGHT).ok_or_else(|| "alloc OG pixmap failed".to_string())?;
+    pixmap.fill(rgb(BG));
+    crate::services::og_brand::draw_brand_header(
+        &mut pixmap,
+        "COMPARE",
+        |pixmap, size, x, baseline, color, text| {
+            draw_text(pixmap, font_bold(), size, x, baseline, color, text);
+        },
+    );
+
+    let lines = wrap_text(font_black(), 30.0, &card.question, 1100.0, 2);
+    let mut y = 100.0;
+    for line in &lines {
+        draw_text(&mut pixmap, font_black(), 30.0, 48.0, y, INK, line);
+        y += 36.0;
+    }
+    let summary = truncate_to_width(font_medium(), 18.0, &card.summary, 1100.0);
+    draw_text(
+        &mut pixmap,
+        font_medium(),
+        18.0,
+        48.0,
+        y + 8.0,
+        crate::services::og_brand::BRAND_ACCENT,
+        &summary,
+    );
+    y += 36.0;
+
+    draw_provider_header(&mut pixmap, 370.0, y, &card.left_name, left_logo);
+    draw_provider_header(&mut pixmap, 760.0, y, &card.right_name, right_logo);
+    y += 36.0;
+
+    let row_h = 64.0;
+    for row in &card.rows {
+        let bench = truncate_to_width(font_medium(), 16.0, &row.benchmark, 300.0);
+        draw_text(
+            &mut pixmap,
+            font_medium(),
+            16.0,
+            48.0,
+            y + 20.0,
+            INK,
+            &bench,
+        );
+        let meta = truncate_to_width(
+            font_regular(),
+            13.0,
+            &format!("{} · {}", row.metric, row.direction),
+            300.0,
+        );
+        draw_text(
+            &mut pixmap,
+            font_regular(),
+            13.0,
+            48.0,
+            y + 40.0,
+            MUTED,
+            &meta,
+        );
+
+        let scale = row.left_value.abs().max(row.right_value.abs()).max(1e-9);
+        draw_pair_bar(
+            &mut pixmap,
+            370.0,
+            y + 18.0,
+            (row.left_value.abs() / scale) as f32,
+            &row.left_label,
+            row.outcome == "left",
+        );
+        draw_pair_bar(
+            &mut pixmap,
+            760.0,
+            y + 18.0,
+            (row.right_value.abs() / scale) as f32,
+            &row.right_label,
+            row.outcome == "right",
+        );
+        if row.outcome == "tie" {
+            draw_text(
+                &mut pixmap,
+                font_bold(),
+                14.0,
+                1124.0,
+                y + 30.0,
+                GOLD,
+                "tie",
+            );
+        }
+        y += row_h;
+    }
+
+    let footer = format!("{}  ·  {}", card.footer, card.updated_at.format("%Y-%m-%d"));
+    draw_text(
+        &mut pixmap,
+        font_regular(),
+        16.0,
+        48.0,
+        598.0,
+        MUTED,
+        &footer,
+    );
+    draw_text(
+        &mut pixmap,
+        font_medium(),
+        18.0,
+        1000.0,
+        598.0,
+        INK,
+        "krabarena.com",
+    );
+    crate::services::og_image::encode_png(&pixmap)
+}
+
+fn draw_provider_header(pixmap: &mut Pixmap, x: f32, y: f32, name: &str, logo: Option<&[u8]>) {
+    let drew = logo
+        .and_then(|bytes| decode_logo_to_rgba(bytes, 24))
+        .map(|logo| {
+            blit_rgba(
+                pixmap,
+                &logo.rgba,
+                logo.width,
+                logo.height,
+                x as i32,
+                y as i32,
+            )
+        })
+        .is_some();
+    if !drew {
+        fill_round_rect(
+            pixmap,
+            x,
+            y,
+            24.0,
+            24.0,
+            crate::services::og_brand::BRAND_ACCENT,
+        );
+        let initials = crate::services::share_kit::initials_for(name);
+        draw_text(pixmap, font_bold(), 11.0, x + 4.0, y + 17.0, INK, &initials);
+    }
+    let label = truncate_to_width(font_bold(), 16.0, name, 280.0);
+    draw_text(pixmap, font_bold(), 16.0, x + 32.0, y + 18.0, INK, &label);
+}
+
+fn draw_pair_bar(pixmap: &mut Pixmap, x: f32, y: f32, frac: f32, label: &str, winner: bool) {
+    let w = 200.0;
+    fill_round_rect(pixmap, x, y, w, 16.0, BAR_TRACK);
+    let fill = if winner {
+        crate::services::og_brand::BRAND_ACCENT
+    } else {
+        [0x3d, 0x6d, 0x88]
+    };
+    fill_round_rect(
+        pixmap,
+        x,
+        y,
+        (w * frac.clamp(0.08, 1.0)).max(8.0),
+        16.0,
+        fill,
+    );
+    let color = if winner { GOLD } else { INK };
+    let value = truncate_to_width(font_bold(), 14.0, label, 130.0);
+    draw_text(
+        pixmap,
+        font_bold(),
+        14.0,
+        x + w + 8.0,
+        y + 13.0,
+        color,
+        &value,
+    );
+}
+
 fn axis_frac(value: f64, min: f64, max: f64) -> f32 {
     if max <= min {
         return 0.0;
@@ -497,6 +698,8 @@ mod tests {
             sample_label: "n = 450 URLs".into(),
             metric_name: "Page access rate (TRACE v6 access rubric, blind LLM judge)".into(),
             higher_is_better: true,
+            metric_unit: "%".into(),
+            card_kind: crate::services::share_kit::ClaimCardKind::Rate,
             updated_at: Utc.with_ymd_and_hms(2027, 1, 1, 6, 0, 0).unwrap(),
             rows: vec![
                 ShareRow::new(1, "Context.dev", "93.33%", Some(93.33)),

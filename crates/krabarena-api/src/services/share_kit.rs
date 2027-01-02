@@ -22,6 +22,13 @@ pub struct ShareRow {
     pub ci_high: Option<f64>,
     /// True when this row's CI overlaps the leader's CI.
     pub tied: bool,
+    /// Cost metric from the Claim row, when present (`$/1k`, USD, …).
+    pub cost: Option<f64>,
+    pub cost_label: String,
+    /// p95 companion for a latency/size primary metric.
+    pub p95: Option<f64>,
+    /// Up to four secondary metrics for the small-multiples card.
+    pub extras: Vec<(String, f64, String)>,
 }
 
 impl ShareRow {
@@ -43,6 +50,193 @@ impl ShareRow {
             ci_low: None,
             ci_high: None,
             tied: false,
+            cost: None,
+            cost_label: String::new(),
+            p95: None,
+            extras: Vec::new(),
+        }
+    }
+}
+
+fn is_cost_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    k.contains("cost") || k.contains("usd") || k.contains("price")
+}
+
+fn is_ci_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    k.contains("ci95") || k.ends_with("_ci") || k.contains("ci_low") || k.contains("ci_high")
+}
+
+/// Choose a Claim card layout from the measured structure.
+/// Tied scores win first, then quality+cost, then the other shapes.
+/// Anything ambiguous falls back to the rate bars.
+pub fn classify_claim_card(snapshot: &ShareSnapshot) -> ClaimCardKind {
+    let rows = &snapshot.rows;
+    if rows.len() < 2 {
+        return ClaimCardKind::Rate;
+    }
+    let scores: Vec<f64> = rows.iter().filter_map(|r| r.metric_value).collect();
+    if scores.len() == rows.len() && scores.iter().all(|s| (s - scores[0]).abs() < 1e-9) {
+        return ClaimCardKind::Tied;
+    }
+    let cost_points = rows
+        .iter()
+        .filter(|r| r.cost.is_some() && r.metric_value.is_some())
+        .count();
+    let primary_is_cost = is_cost_key(&snapshot.metric_name) || is_cost_key(&snapshot.metric_unit);
+    if cost_points >= 3 && !primary_is_cost {
+        return ClaimCardKind::QualityCost;
+    }
+    if rows.len() == 2 {
+        return ClaimCardKind::HeadToHead;
+    }
+    let unit = snapshot.metric_unit.to_ascii_lowercase();
+    let metric = snapshot.metric_name.to_ascii_lowercase();
+    let lower_unit = matches!(
+        unit.as_str(),
+        "ms" | "s" | "seconds" | "ns" | "bytes" | "kb" | "kib" | "mb" | "mib" | "tokens"
+    ) || metric.contains("latency")
+        || metric.contains("p50")
+        || metric.contains("bytes");
+    if !snapshot.higher_is_better || lower_unit {
+        return ClaimCardKind::LowerBetter;
+    }
+    if unit.contains("count")
+        || unit.contains("of ")
+        || metric.contains("malicious")
+        || metric.contains("out of")
+        || metric.contains("passed")
+    {
+        return ClaimCardKind::Counts;
+    }
+    let extra_counts: Vec<usize> = rows.iter().map(|r| r.extras.len()).collect();
+    if extra_counts.iter().all(|n| *n >= 2) {
+        return ClaimCardKind::MultiMetric;
+    }
+    ClaimCardKind::Rate
+}
+
+/// Pull cost, p95, CI, and secondary metrics from `structure.json`.
+pub fn attach_claim_metrics(snapshot: &mut ShareSnapshot, structure: &serde_json::Value) {
+    let Some(lb) = structure.get("leaderboard").and_then(|v| v.as_array()) else {
+        snapshot.card_kind = classify_claim_card(snapshot);
+        return;
+    };
+    for row in &mut snapshot.rows {
+        let Some(src) = lb.iter().find(|item| {
+            item.get("solution")
+                .and_then(|v| v.as_str())
+                .is_some_and(|name| {
+                    vendor_matches(&row.name, name) || name.eq_ignore_ascii_case(&row.name)
+                })
+        }) else {
+            continue;
+        };
+        let metrics = src.get("metrics").and_then(|v| v.as_object());
+        if let Some(metrics) = metrics {
+            if row.ci_low.is_none() {
+                let lo = metrics
+                    .get("ci95_lo")
+                    .or_else(|| metrics.get("ci95_low"))
+                    .or_else(|| metrics.get("ci95_low_pct"))
+                    .and_then(|v| v.as_f64());
+                let hi = metrics
+                    .get("ci95_hi")
+                    .or_else(|| metrics.get("ci95_high"))
+                    .or_else(|| metrics.get("ci95_high_pct"))
+                    .and_then(|v| v.as_f64());
+                if let (Some(lo), Some(hi)) = (lo, hi) {
+                    row.ci_low = Some(lo);
+                    row.ci_high = Some(hi);
+                }
+            }
+            if let Some((key, value)) = metrics
+                .iter()
+                .find(|(k, v)| is_cost_key(k) && v.as_f64().is_some())
+            {
+                if let Some(v) = value.as_f64() {
+                    row.cost = Some(v);
+                    row.cost_label = format_cost(v, key);
+                }
+            }
+            if let Some((_, value)) = metrics
+                .iter()
+                .find(|(k, _)| k.to_ascii_lowercase().contains("p95"))
+            {
+                row.p95 = value.as_f64();
+            }
+            let mut extras: Vec<(String, f64, String)> = metrics
+                .iter()
+                .filter(|(k, v)| {
+                    v.as_f64().is_some()
+                        && !is_cost_key(k)
+                        && !is_ci_key(k)
+                        && !k.to_ascii_lowercase().contains("p95")
+                        && !k.to_ascii_lowercase().contains("p50")
+                })
+                .filter_map(|(k, v)| {
+                    let n = v.as_f64()?;
+                    Some((human_metric_key(k), n, format_extra(n, k)))
+                })
+                .collect();
+            extras.sort_by(|a, b| a.0.cmp(&b.0));
+            extras.truncate(4);
+            row.extras = extras;
+        }
+    }
+    snapshot.card_kind = classify_claim_card(snapshot);
+}
+
+fn human_metric_key(key: &str) -> String {
+    key.replace('_', " ")
+}
+
+fn format_cost(value: f64, key: &str) -> String {
+    if key.to_ascii_lowercase().contains("1k") || key.contains("1000") {
+        format!("${value:.2}/1k")
+    } else if value < 0.01 {
+        format!("${value:.4}")
+    } else {
+        format!("${value:.2}")
+    }
+}
+
+fn format_extra(value: f64, key: &str) -> String {
+    let k = key.to_ascii_lowercase();
+    if k.contains("pct") || k.contains("rate") || k.ends_with("_pct") {
+        format!("{value:.1}%")
+    } else if k.contains("ms") {
+        format!("{value:.0} ms")
+    } else if value.abs() >= 100.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+    }
+}
+
+/// Which Claim OG layout to draw. Battle and Compare cards ignore this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimCardKind {
+    Rate,
+    QualityCost,
+    LowerBetter,
+    MultiMetric,
+    HeadToHead,
+    Counts,
+    Tied,
+}
+
+impl ClaimCardKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rate => "rate",
+            Self::QualityCost => "quality-cost",
+            Self::LowerBetter => "lower-better",
+            Self::MultiMetric => "multi-metric",
+            Self::HeadToHead => "head-to-head",
+            Self::Counts => "counts",
+            Self::Tied => "tied",
         }
     }
 }
@@ -59,6 +253,8 @@ pub struct ShareSnapshot {
     pub sample_label: String,
     pub metric_name: String,
     pub higher_is_better: bool,
+    pub metric_unit: String,
+    pub card_kind: ClaimCardKind,
     pub updated_at: DateTime<Utc>,
     pub rows: Vec<ShareRow>,
 }
@@ -230,10 +426,11 @@ pub fn badge_svg_ranked(
 ) -> String {
     let left = format!("KrabArena {}", battle_badge_label(battle_label));
     let right = format!("{rank_label} {metric_label} · {}", date.format("%Y-%m-%d"));
-    let left_w = badge_text_width(&left);
+    let crab_w = 20u32;
+    let left_w = badge_text_width(&left) + crab_w;
     let right_w = badge_text_width(&right);
     let width = left_w + right_w;
-    let left_x = left_w as f64 / 2.0;
+    let left_x = crab_w as f64 + (left_w - crab_w) as f64 / 2.0;
     let right_x = left_w as f64 + right_w as f64 / 2.0;
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="20" role="img" aria-label="{aria}">
@@ -250,6 +447,7 @@ pub fn badge_svg_ranked(
     <rect x="{left_w}" width="{right_w}" height="20" fill="#f06827"/>
     <rect width="{width}" height="20" fill="url(#s)"/>
   </g>
+  {crab}
   <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
     <text x="{left_x:.1}" y="15" fill="#010101" fill-opacity=".3">{left_esc}</text>
     <text x="{left_x:.1}" y="14">{left_esc}</text>
@@ -261,6 +459,7 @@ pub fn badge_svg_ranked(
         aria = xml_escape(&format!("{left}: {right}")),
         left_esc = xml_escape(&left),
         right_esc = xml_escape(&right),
+        crab = crate::services::og_brand::badge_crab_svg(),
     )
 }
 
@@ -335,6 +534,7 @@ pub fn sample_n(label: &str) -> Option<u32> {
         || lower.contains("quer")
         || lower.contains("page")
         || lower.contains("sample")
+        || lower.contains(" of ")
         || lower.contains("n=")
         || lower.contains("n =");
     if !usable {
@@ -664,6 +864,8 @@ mod tests {
             sample_label: "n = 50 URLs".into(),
             metric_name: "SearchDrift F1".into(),
             higher_is_better: true,
+            metric_unit: String::new(),
+            card_kind: ClaimCardKind::Rate,
             updated_at: Utc.with_ymd_and_hms(2026, 12, 29, 0, 0, 0).unwrap(),
             rows: vec![
                 ShareRow::new(1, "Microsoft Web IQ", "0.6964", Some(0.6964)),
@@ -731,6 +933,7 @@ mod tests {
         );
         assert!(svg.contains("KrabArena Web Access API for AI"));
         assert!(svg.contains("#1 0.6964 · 2026-12-29"));
+        assert!(svg.contains("#f06827"));
         assert!(svg.starts_with("<svg "));
     }
 
@@ -837,6 +1040,27 @@ mod tests {
             ),
             "Context.dev vs Keenable: which Web Fetch API for AI Agents opens more pages?"
         );
+    }
+
+    #[test]
+    fn claim_card_kind_prefers_cost_then_falls_back_to_rate() {
+        let mut snap = sample_snapshot();
+        snap.kind = ShareKind::Claim;
+        snap.metric_unit = "%".into();
+        snap.rows = vec![
+            ShareRow::new(1, "A", "90%", Some(90.0)),
+            ShareRow::new(2, "B", "80%", Some(80.0)),
+            ShareRow::new(3, "C", "70%", Some(70.0)),
+        ];
+        assert_eq!(classify_claim_card(&snap), ClaimCardKind::Rate);
+        for row in &mut snap.rows {
+            row.cost = Some(1.0);
+        }
+        assert_eq!(classify_claim_card(&snap), ClaimCardKind::QualityCost);
+        snap.rows[1].metric_value = Some(90.0);
+        snap.rows[2].metric_value = Some(90.0);
+        snap.rows[0].metric_value = Some(90.0);
+        assert_eq!(classify_claim_card(&snap), ClaimCardKind::Tied);
     }
 
     #[test]

@@ -108,6 +108,8 @@ pub async fn battle_snapshot(
         sample_label,
         metric_name,
         higher_is_better,
+        metric_unit: String::new(),
+        card_kind: crate::services::share_kit::ClaimCardKind::Rate,
         updated_at: battle.updated_at,
         rows,
     };
@@ -196,14 +198,218 @@ pub async fn claim_snapshot(
         sample_label,
         metric_name,
         higher_is_better,
+        metric_unit: view
+            .benchmark
+            .as_ref()
+            .and_then(|b| b.metric_unit.clone())
+            .unwrap_or_default(),
+        card_kind: crate::services::share_kit::ClaimCardKind::Rate,
         updated_at: claim.updated_at,
         rows,
     };
     enrich_rows(&mut snapshot);
+    if let Some(structure) = claim.claim_structure.as_ref() {
+        crate::services::share_kit::attach_claim_metrics(&mut snapshot, structure);
+    } else {
+        snapshot.card_kind = crate::services::share_kit::classify_claim_card(&snapshot);
+    }
     Some((claim, snapshot))
 }
 
-/// Live head-to-head snapshot for `/compare/<pair>` and its OG card.
+/// One Claim row on a Compare OG card.
+#[derive(Debug, Clone)]
+pub struct CompareOgRow {
+    pub benchmark: String,
+    pub metric: String,
+    pub direction: String,
+    pub left_label: String,
+    pub right_label: String,
+    pub left_value: f64,
+    pub right_value: f64,
+    /// `left`, `right`, or `tie`.
+    pub outcome: String,
+}
+
+/// Head-to-head Compare card across the Claims two providers share in one Battle.
+#[derive(Debug, Clone)]
+pub struct CompareOgCard {
+    pub question: String,
+    pub summary: String,
+    pub left_name: String,
+    pub right_name: String,
+    pub left_logo: Option<String>,
+    pub right_logo: Option<String>,
+    pub rows: Vec<CompareOgRow>,
+    pub footer: String,
+    pub canonical_url: String,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Live head-to-head card for `/og/compare/<pair>`.
+pub async fn compare_og_card(
+    pool: &sqlx::PgPool,
+    public_base_url: &str,
+    pair: &str,
+) -> Option<CompareOgCard> {
+    let key = pair.trim_end_matches(".png");
+    let (left_slug, right_slug) = crate::services::intent_pages::parse_compare_slug(key)?;
+    let canonical = crate::services::intent_pages::canonical_compare_slug(&left_slug, &right_slug)?;
+    let corpus = crate::services::intent_pages::load_corpus(pool).await;
+    let claims = corpus.compare_claims(&canonical)?;
+    if claims.is_empty() {
+        return None;
+    }
+    let left = corpus.vendor_by_slug(&left_slug)?;
+    let right = corpus.vendor_by_slug(&right_slug)?;
+
+    // One Battle: the Battle where these two share the most Claims.
+    // Ties go to the Battle of the newest shared Claim.
+    let mut by_battle: std::collections::BTreeMap<
+        String,
+        Vec<&crate::services::intent_pages::MeasuredClaim>,
+    > = std::collections::BTreeMap::new();
+    for claim in &claims {
+        let key = claim
+            .battle_slug
+            .clone()
+            .or_else(|| claim.battle_id.map(|id| id.to_string()))
+            .unwrap_or_else(|| "standalone".into());
+        by_battle.entry(key).or_default().push(*claim);
+    }
+    let newest_battle = claims[0]
+        .battle_slug
+        .clone()
+        .or_else(|| claims[0].battle_id.map(|id| id.to_string()))
+        .unwrap_or_else(|| "standalone".into());
+    let battle_key = by_battle
+        .iter()
+        .max_by(|a, b| {
+            a.1.len()
+                .cmp(&b.1.len())
+                .then_with(|| (a.0 == &newest_battle).cmp(&(b.0 == &newest_battle)))
+        })
+        .map(|(k, _)| k.clone())?;
+    let battle_claims = by_battle.get(&battle_key)?;
+    let battle_title = battle_claims
+        .iter()
+        .find_map(|c| c.battle_title.clone())
+        .unwrap_or_default();
+    let metric_for_title = battle_claims
+        .first()
+        .map(|c| c.metric.clone())
+        .unwrap_or_default();
+
+    let mut left_wins = 0usize;
+    let mut right_wins = 0usize;
+    let mut ties = 0usize;
+    let mut rows = Vec::new();
+    for claim in battle_claims.iter() {
+        let Some(lr) = crate::services::intent_pages::row_for(claim, &left.identity) else {
+            continue;
+        };
+        let Some(rr) = crate::services::intent_pages::row_for(claim, &right.identity) else {
+            continue;
+        };
+        let outcome = crate::services::intent_pages::compare_claim_outcome(claim, lr, rr);
+        match outcome {
+            "left" => left_wins += 1,
+            "right" => right_wins += 1,
+            _ => ties += 1,
+        }
+        if rows.len() < 5 {
+            let benchmark = short_benchmark(if claim.benchmark_name.trim().is_empty() {
+                &claim.title
+            } else {
+                &claim.benchmark_name
+            });
+            rows.push(CompareOgRow {
+                benchmark,
+                metric: crate::services::intent_pages::plain_metric_label(&claim.metric),
+                direction: if claim.higher_is_better {
+                    "higher wins".into()
+                } else {
+                    "lower wins".into()
+                },
+                left_label: crate::services::format_metric::format_metric_compact(
+                    lr.score,
+                    claim.metric_unit.as_deref(),
+                    Some(&claim.metric),
+                ),
+                right_label: crate::services::format_metric::format_metric_compact(
+                    rr.score,
+                    claim.metric_unit.as_deref(),
+                    Some(&claim.metric),
+                ),
+                left_value: lr.score,
+                right_value: rr.score,
+                outcome: outcome.to_string(),
+            });
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let summary = format!(
+        "{} wins {}, {} wins {}, {} tie{}",
+        left.display_name,
+        left_wins,
+        right.display_name,
+        right_wins,
+        ties,
+        if ties == 1 { "" } else { "s" }
+    );
+    let shown = rows.len();
+    let total = left_wins + right_wins + ties;
+    let footer = if total > shown {
+        format!("{shown} of {total} shared Claims")
+    } else {
+        format!("{total} shared Claim{}", if total == 1 { "" } else { "s" })
+    };
+    let patterns = crate::services::solution_names::load_vendor_patterns(pool)
+        .await
+        .unwrap_or_default();
+    let solutions = if let Some(battle_id) = battle_claims.iter().find_map(|c| c.battle_id) {
+        sqlx::query_as::<_, (serde_json::Value,)>(
+            "SELECT solutions FROM battles WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(battle_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|(raw,)| parse_solutions(&raw))
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Some(CompareOgCard {
+        question: crate::services::share_kit::compare_question(
+            &left.display_name,
+            &right.display_name,
+            &battle_title,
+            &metric_for_title,
+        ),
+        summary,
+        left_logo: resolve_logo_url(&left.display_name, &solutions, &patterns),
+        right_logo: resolve_logo_url(&right.display_name, &solutions, &patterns),
+        left_name: left.display_name.clone(),
+        right_name: right.display_name.clone(),
+        rows,
+        footer,
+        canonical_url: format!(
+            "{}/compare/{}",
+            public_base_url.trim_end_matches('/'),
+            canonical
+        ),
+        updated_at: battle_claims
+            .iter()
+            .map(|c| c.updated_at)
+            .max()
+            .unwrap_or_else(chrono::Utc::now),
+    })
+}
+
+/// Live head-to-head snapshot for the Compare page share bar.
 pub async fn compare_snapshot(
     pool: &sqlx::PgPool,
     public_base_url: &str,
@@ -290,11 +496,24 @@ pub fn compare_share_snapshot(
         sample_label: page.sample_label.clone(),
         metric_name: page.latest_metric.clone(),
         higher_is_better: page.higher_is_better,
+        metric_unit: String::new(),
+        card_kind: crate::services::share_kit::ClaimCardKind::Rate,
         updated_at: page.updated_at,
         rows,
     };
     enrich_rows(&mut snapshot);
     snapshot
+}
+
+fn short_benchmark(name: &str) -> String {
+    let cut = name.split([':', ',', '—']).next().unwrap_or(name).trim();
+    if cut.chars().count() <= 36 {
+        cut.to_string()
+    } else {
+        let mut out: String = cut.chars().take(35).collect();
+        out.push('…');
+        out
+    }
 }
 
 /// Resolve a provider logo without hotlinking at paint time.

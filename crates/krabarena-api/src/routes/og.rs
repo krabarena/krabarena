@@ -78,7 +78,7 @@ pub async fn battle_card(
         tracing::debug!(key = %id_or_slug, "og_image: battle not found, serving fallback");
         return fallback_response();
     };
-    serve_share_card(&state, "battles", &battle.id.to_string(), &snapshot).await
+    serve_battle_card(&state, &battle.id.to_string(), &snapshot).await
 }
 
 /// `GET /og/claims/{id_or_slug}.png` and `/og/claim/{id_or_slug}.png`.
@@ -100,7 +100,7 @@ pub async fn claim_card(State(state): State<AppState>, Path(id_or_slug): Path<St
 /// `GET /og/compare/{pair}.png`. Canonicalizes `a-vs-b` / `b-vs-a`
 /// the same way the compare page does. Missing pairs serve the fallback.
 pub async fn compare_card(State(state): State<AppState>, Path(pair): Path<String>) -> Response {
-    let Some(snapshot) = crate::services::share_snapshot::compare_snapshot(
+    let Some(card) = crate::services::share_snapshot::compare_og_card(
         &state.pool,
         &state.public_base_url,
         &pair,
@@ -110,13 +110,7 @@ pub async fn compare_card(State(state): State<AppState>, Path(pair): Path<String
         tracing::debug!(key = %pair, "og_image: compare pair not found, serving fallback");
         return fallback_response();
     };
-    let id = snapshot
-        .canonical_url
-        .rsplit('/')
-        .next()
-        .unwrap_or("compare")
-        .to_string();
-    serve_share_card(&state, "compares", &id, &snapshot).await
+    serve_compare_card(&state, &card).await
 }
 
 fn share_cache_hash(snapshot: &crate::services::share_kit::ShareSnapshot) -> String {
@@ -129,6 +123,7 @@ fn share_cache_hash(snapshot: &crate::services::share_kit::ShareSnapshot) -> Str
     h.update(snapshot.sample_label.as_bytes());
     h.update(b"|");
     h.update(snapshot.metric_name.as_bytes());
+    h.update(snapshot.card_kind.as_str().as_bytes());
     for row in snapshot.rows.iter().take(5) {
         h.update(row.rank.to_le_bytes());
         h.update(row.name.as_bytes());
@@ -191,6 +186,103 @@ async fn serve_share_card(
         }
         Err(e) => {
             tracing::error!(error = %e, "og_image: share card render failed, serving fallback");
+            fallback_response()
+        }
+    }
+}
+
+async fn serve_battle_card(
+    state: &AppState,
+    id: &str,
+    snapshot: &crate::services::share_kit::ShareSnapshot,
+) -> Response {
+    let object_name = share_object_name("battles", id, snapshot);
+    if let Some(cached) = memory_cache().get(&object_name) {
+        if cached.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
+            return png_response(cached);
+        }
+    }
+    if let Some(cached) = fetch_cached(&state.blob_store_url, &object_name).await {
+        if cached.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
+            memory_cache().put(object_name, cached.clone());
+            return png_response(cached);
+        }
+    }
+    let logos = fetch_share_logos(&state.blob_store_url, snapshot).await;
+    match crate::services::og_share::render_battle_card(snapshot, &logos) {
+        Ok(bytes) => {
+            memory_cache().put(object_name.clone(), bytes.clone());
+            let store = state.blob_store_url.clone();
+            let object = object_name;
+            let upload_bytes = bytes.clone();
+            tokio::spawn(async move {
+                if let Err(e) = upload_to_cache(&store, &object, &upload_bytes).await {
+                    tracing::warn!(object = %object, error = %e, "og_image: battle cache write failed");
+                }
+            });
+            png_response(bytes)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "og_image: battle card render failed, serving fallback");
+            fallback_response()
+        }
+    }
+}
+
+async fn serve_compare_card(
+    state: &AppState,
+    card: &crate::services::share_snapshot::CompareOgCard,
+) -> Response {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(card.question.as_bytes());
+    h.update(card.summary.as_bytes());
+    for row in &card.rows {
+        h.update(row.benchmark.as_bytes());
+        h.update(row.left_label.as_bytes());
+        h.update(row.right_label.as_bytes());
+        h.update(row.outcome.as_bytes());
+    }
+    let id = card.canonical_url.rsplit('/').next().unwrap_or("compare");
+    let object_name = cache_object_name(
+        "compares",
+        id,
+        &format!("cmp-{}", hex::encode(&h.finalize()[..8])),
+    );
+    if let Some(cached) = memory_cache().get(&object_name) {
+        if cached.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
+            return png_response(cached);
+        }
+    }
+    if let Some(cached) = fetch_cached(&state.blob_store_url, &object_name).await {
+        if cached.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
+            memory_cache().put(object_name, cached.clone());
+            return png_response(cached);
+        }
+    }
+    let left = match card.left_logo.as_deref() {
+        Some(url) => fetch_logo_bytes(&state.blob_store_url, url).await,
+        None => None,
+    };
+    let right = match card.right_logo.as_deref() {
+        Some(url) => fetch_logo_bytes(&state.blob_store_url, url).await,
+        None => None,
+    };
+    match crate::services::og_share::render_compare_png(card, left.as_deref(), right.as_deref()) {
+        Ok(bytes) => {
+            memory_cache().put(object_name.clone(), bytes.clone());
+            let store = state.blob_store_url.clone();
+            let object = object_name;
+            let upload_bytes = bytes.clone();
+            tokio::spawn(async move {
+                if let Err(e) = upload_to_cache(&store, &object, &upload_bytes).await {
+                    tracing::warn!(object = %object, error = %e, "og_image: compare cache write failed");
+                }
+            });
+            png_response(bytes)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "og_image: compare card render failed, serving fallback");
             fallback_response()
         }
     }
@@ -310,7 +402,7 @@ pub async fn warm_battle_og(state: &AppState, battle: &BattleRow) -> bool {
         return false;
     };
     let object_name = share_object_name("battles", &battle.id.to_string(), &snapshot);
-    match crate::services::og_share::render_share_png(&snapshot) {
+    match crate::services::og_share::render_battle_card(&snapshot, &[]) {
         Ok(bytes) => {
             memory_cache().put(object_name.clone(), bytes.clone());
             match upload_to_cache(&state.blob_store_url, &object_name, &bytes).await {

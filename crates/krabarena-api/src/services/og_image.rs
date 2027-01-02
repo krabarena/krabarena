@@ -1070,7 +1070,7 @@ fn blit_glyph(pixmap: &mut Pixmap, font: &Font, ch: char, x: f32, y: f32, size: 
 /// — the content hash is unchanged, so stale pre-reskin PNGs keep serving
 /// until each entity is edited. Bumped to 2 for the 8-bit arcade reskin
 /// (the pre-reskin cream cards had no version and never expired).
-pub const OG_CACHE_VERSION: u32 = 4;
+pub const OG_CACHE_VERSION: u32 = 5;
 
 /// GCS object key for the cached card. `kind` is `"claims"` or
 /// `"battles"`; the `id` portion is the entity UUID (stable), `content_hash`

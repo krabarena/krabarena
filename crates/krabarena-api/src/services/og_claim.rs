@@ -1,0 +1,774 @@
+//! Claim OG cards for the non-rate layouts.
+//!
+//! The single-metric rate card stays in `og_share`. Every other Claim
+//! type lands here and reuses the shared brand header.
+
+use fontdue::{Font, FontSettings};
+use std::sync::OnceLock;
+use tiny_skia::{Color, Paint, Pixmap, Transform};
+
+use crate::services::og_brand::{BRAND_ACCENT, draw_brand_header};
+use crate::services::og_image::{OG_HEIGHT, OG_WIDTH, blit_rgba, decode_logo_to_rgba};
+use crate::services::share_kit::{ClaimCardKind, ShareSnapshot, method_note, sample_n};
+
+const FONT_BOLD: &[u8] = include_bytes!("../../static/fonts/Inter-Bold.ttf");
+const FONT_MEDIUM: &[u8] = include_bytes!("../../static/fonts/Inter-Medium.ttf");
+const FONT_REGULAR: &[u8] = include_bytes!("../../static/fonts/Inter-Regular.ttf");
+const FONT_BLACK: &[u8] = include_bytes!("../../static/fonts/Inter-Black.ttf");
+
+const BG: [u8; 3] = [0x05, 0x07, 0x0d];
+const INK: [u8; 3] = [0xea, 0xff, 0xf1];
+const MUTED: [u8; 3] = [0x9f, 0xd8, 0xb4];
+const TRACK: [u8; 3] = [0x16, 0x32, 0x4a];
+const GOLD: [u8; 3] = [0xff, 0xd2, 0x3d];
+
+fn font(bytes: &'static [u8]) -> Font {
+    Font::from_bytes(bytes, FontSettings::default()).expect("font")
+}
+fn bold() -> &'static Font {
+    static F: OnceLock<Font> = OnceLock::new();
+    F.get_or_init(|| font(FONT_BOLD))
+}
+fn medium() -> &'static Font {
+    static F: OnceLock<Font> = OnceLock::new();
+    F.get_or_init(|| font(FONT_MEDIUM))
+}
+fn regular() -> &'static Font {
+    static F: OnceLock<Font> = OnceLock::new();
+    F.get_or_init(|| font(FONT_REGULAR))
+}
+fn black() -> &'static Font {
+    static F: OnceLock<Font> = OnceLock::new();
+    F.get_or_init(|| font(FONT_BLACK))
+}
+
+pub fn render_claim_variant(
+    snapshot: &ShareSnapshot,
+    logos: &[Option<Vec<u8>>],
+) -> Result<Vec<u8>, String> {
+    let mut pixmap =
+        Pixmap::new(OG_WIDTH, OG_HEIGHT).ok_or_else(|| "alloc OG pixmap failed".to_string())?;
+    pixmap.fill(Color::from_rgba8(BG[0], BG[1], BG[2], 255));
+    draw_brand_header(
+        &mut pixmap,
+        "CLAIM",
+        |px, size, x, baseline, color, text| {
+            draw_text(px, bold(), size, x, baseline, color, text);
+        },
+    );
+
+    let headline = if snapshot.question.trim().is_empty() {
+        snapshot.title.as_str()
+    } else {
+        snapshot.question.as_str()
+    };
+    let mut y = 96.0;
+    for line in wrap(black(), 28.0, headline, 1100.0, 2) {
+        draw_text(&mut pixmap, black(), 28.0, 48.0, y, INK, &line);
+        y += 34.0;
+    }
+    let takeaway = takeaway(snapshot);
+    draw_text(
+        &mut pixmap,
+        medium(),
+        18.0,
+        48.0,
+        y + 6.0,
+        BRAND_ACCENT,
+        &trunc(medium(), 18.0, &takeaway, 1100.0),
+    );
+    y += 30.0;
+    let direction = direction_label(snapshot);
+    draw_text(
+        &mut pixmap,
+        regular(),
+        15.0,
+        48.0,
+        y + 4.0,
+        MUTED,
+        &trunc(regular(), 15.0, &direction, 1100.0),
+    );
+    y += 28.0;
+
+    match snapshot.card_kind {
+        ClaimCardKind::QualityCost => draw_quality_cost(&mut pixmap, snapshot, logos, y),
+        ClaimCardKind::LowerBetter => draw_lower_better(&mut pixmap, snapshot, logos, y),
+        ClaimCardKind::MultiMetric => draw_multi(&mut pixmap, snapshot, logos, y),
+        ClaimCardKind::HeadToHead => draw_h2h(&mut pixmap, snapshot, logos, y),
+        ClaimCardKind::Counts => draw_counts(&mut pixmap, snapshot, logos, y),
+        ClaimCardKind::Tied => draw_tied(&mut pixmap, snapshot, logos, y),
+        ClaimCardKind::Rate => {}
+    }
+
+    let mut footer = if snapshot.sample_label.is_empty() {
+        snapshot.updated_at.format("%Y-%m-%d").to_string()
+    } else {
+        format!(
+            "{}  ·  {}",
+            snapshot.sample_label,
+            snapshot.updated_at.format("%Y-%m-%d")
+        )
+    };
+    let method = method_note(&snapshot.metric_name);
+    if !method.is_empty() {
+        footer = format!("{footer}  ·  {method}");
+    }
+    draw_text(
+        &mut pixmap,
+        regular(),
+        14.0,
+        48.0,
+        598.0,
+        MUTED,
+        &trunc(regular(), 14.0, &footer, 900.0),
+    );
+    draw_text(
+        &mut pixmap,
+        medium(),
+        18.0,
+        1000.0,
+        598.0,
+        INK,
+        "krabarena.com",
+    );
+    crate::services::og_image::encode_png(&pixmap)
+}
+
+fn takeaway(snapshot: &ShareSnapshot) -> String {
+    match snapshot.card_kind {
+        ClaimCardKind::Tied => {
+            let score = snapshot
+                .rows
+                .first()
+                .map(|r| r.metric_label.as_str())
+                .unwrap_or("");
+            format!("No winner — every provider scored {score}.")
+        }
+        ClaimCardKind::QualityCost => {
+            let best = pareto(snapshot).into_iter().next();
+            match best.and_then(|i| snapshot.rows.get(i)) {
+                Some(row) => format!(
+                    "Best value: {} at {} and {}.",
+                    row.name, row.metric_label, row.cost_label
+                ),
+                None => snapshot.verdict.clone(),
+            }
+        }
+        ClaimCardKind::HeadToHead => {
+            let a = &snapshot.rows[0];
+            let b = snapshot.rows.get(1);
+            match b {
+                Some(b) if snapshot.higher_is_better => {
+                    if a.metric_value >= b.metric_value {
+                        format!("{} leads {} to {}.", a.name, a.metric_label, b.metric_label)
+                    } else {
+                        format!("{} leads {} to {}.", b.name, b.metric_label, a.metric_label)
+                    }
+                }
+                Some(b) => {
+                    if a.metric_value <= b.metric_value {
+                        format!(
+                            "{} is ahead, {} vs {}.",
+                            a.name, a.metric_label, b.metric_label
+                        )
+                    } else {
+                        format!(
+                            "{} is ahead, {} vs {}.",
+                            b.name, b.metric_label, a.metric_label
+                        )
+                    }
+                }
+                None => snapshot.verdict.clone(),
+            }
+        }
+        _ => {
+            if let Some(leader) = snapshot.rows.first() {
+                format!("{} leads at {}.", leader.name, leader.metric_label)
+            } else {
+                snapshot.verdict.clone()
+            }
+        }
+    }
+}
+
+fn direction_label(snapshot: &ShareSnapshot) -> String {
+    let metric = snapshot
+        .metric_name
+        .split('(')
+        .next()
+        .unwrap_or(&snapshot.metric_name)
+        .trim();
+    let dir = if snapshot.card_kind == ClaimCardKind::LowerBetter {
+        if snapshot.metric_unit.eq_ignore_ascii_case("ms")
+            || snapshot
+                .metric_name
+                .to_ascii_lowercase()
+                .contains("latency")
+        {
+            "faster is better"
+        } else {
+            "lower is better"
+        }
+    } else if snapshot.higher_is_better {
+        "higher is better"
+    } else {
+        "lower is better"
+    };
+    if snapshot.metric_unit.is_empty() {
+        format!("{metric} · {dir}")
+    } else {
+        format!("{metric} · {} · {dir}", snapshot.metric_unit)
+    }
+}
+
+fn draw_quality_cost(
+    pixmap: &mut Pixmap,
+    snapshot: &ShareSnapshot,
+    logos: &[Option<Vec<u8>>],
+    top: f32,
+) {
+    let points: Vec<(usize, f64, f64)> = snapshot
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| Some((i, r.cost?, r.metric_value?)))
+        .collect();
+    if points.len() < 3 {
+        draw_lower_better(pixmap, snapshot, logos, top);
+        return;
+    }
+    let left = 120.0;
+    let right = 1080.0;
+    let bottom = 520.0;
+    let chart_top = top + 10.0;
+    let costs: Vec<f64> = points.iter().map(|p| p.1.max(1e-6)).collect();
+    let quals: Vec<f64> = points.iter().map(|p| p.2).collect();
+    let cmin = costs.iter().copied().fold(f64::INFINITY, f64::min);
+    let cmax = costs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let log = cmax / cmin.max(1e-9) > 10.0;
+    let qmin = quals.iter().copied().fold(f64::INFINITY, f64::min);
+    let qmax = quals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let qpad = ((qmax - qmin) * 0.15).max(1.0);
+    let x_of = |c: f64| {
+        let c = c.max(1e-6);
+        let t = if log {
+            (c.ln() - cmin.ln()) / (cmax.ln() - cmin.ln()).max(1e-9)
+        } else {
+            (c - cmin) / (cmax - cmin).max(1e-9)
+        };
+        left + (right - left) * t as f32
+    };
+    let y_of = |q: f64| {
+        let t = (q - (qmin - qpad)) / ((qmax + qpad) - (qmin - qpad)).max(1e-9);
+        bottom - (bottom - chart_top) * t as f32
+    };
+    // axes
+    fill(pixmap, left, chart_top, 1.0, bottom - chart_top, TRACK);
+    fill(pixmap, left, bottom, right - left, 1.0, TRACK);
+    draw_text(
+        pixmap,
+        regular(),
+        13.0,
+        left,
+        bottom + 18.0,
+        MUTED,
+        "cost →",
+    );
+    draw_text(
+        pixmap,
+        regular(),
+        13.0,
+        48.0,
+        chart_top + 12.0,
+        MUTED,
+        "quality",
+    );
+
+    let front = pareto(snapshot);
+    let mut ordered = front.clone();
+    ordered.sort_by(|a, b| {
+        snapshot.rows[*a]
+            .cost
+            .partial_cmp(&snapshot.rows[*b].cost)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for pair in ordered.windows(2) {
+        let a = &snapshot.rows[pair[0]];
+        let b = &snapshot.rows[pair[1]];
+        if let (Some(ca), Some(qa), Some(cb), Some(qb)) =
+            (a.cost, a.metric_value, b.cost, b.metric_value)
+        {
+            line(pixmap, x_of(ca), y_of(qa), x_of(cb), y_of(qb), BRAND_ACCENT);
+        }
+    }
+    for (i, cost, qual) in points {
+        let x = x_of(cost);
+        let y = y_of(qual);
+        if let (Some(lo), Some(hi)) = (snapshot.rows[i].ci_low, snapshot.rows[i].ci_high) {
+            fill(
+                pixmap,
+                x,
+                y_of(hi),
+                2.0,
+                (y_of(lo) - y_of(hi)).abs().max(2.0),
+                INK,
+            );
+        }
+        draw_logo(
+            pixmap,
+            logos.get(i).and_then(|b| b.as_deref()),
+            x - 12.0,
+            y - 12.0,
+            24.0,
+            &snapshot.rows[i],
+        );
+        let name = trunc(regular(), 12.0, &snapshot.rows[i].name, 110.0);
+        draw_text(pixmap, regular(), 12.0, x + 14.0, y + 16.0, INK, &name);
+        if front.contains(&i) {
+            draw_text(pixmap, bold(), 12.0, x + 14.0, y - 14.0, GOLD, "best value");
+        }
+    }
+}
+
+fn pareto(snapshot: &ShareSnapshot) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (i, row) in snapshot.rows.iter().enumerate() {
+        let (Some(c), Some(q)) = (row.cost, row.metric_value) else {
+            continue;
+        };
+        let dominated = snapshot.rows.iter().enumerate().any(|(j, other)| {
+            if i == j {
+                return false;
+            }
+            match (other.cost, other.metric_value) {
+                (Some(oc), Some(oq)) => {
+                    let better_q = if snapshot.higher_is_better {
+                        oq >= q
+                    } else {
+                        oq <= q
+                    };
+                    let better_c = oc <= c;
+                    let strict = (snapshot.higher_is_better && oq > q)
+                        || (!snapshot.higher_is_better && oq < q)
+                        || oc < c;
+                    better_q && better_c && strict
+                }
+                _ => false,
+            }
+        });
+        if !dominated {
+            out.push(i);
+        }
+    }
+    out
+}
+
+fn draw_lower_better(
+    pixmap: &mut Pixmap,
+    snapshot: &ShareSnapshot,
+    logos: &[Option<Vec<u8>>],
+    top: f32,
+) {
+    let vals: Vec<f64> = snapshot
+        .rows
+        .iter()
+        .take(5)
+        .filter_map(|r| r.p95.or(r.metric_value))
+        .collect();
+    let max = vals.iter().copied().fold(0.0, f64::max).max(1e-9);
+    let row_h = 58.0;
+    for (i, row) in snapshot.rows.iter().take(5).enumerate() {
+        let y = top + i as f32 * row_h;
+        draw_logo(
+            pixmap,
+            logos.get(i).and_then(|b| b.as_deref()),
+            48.0,
+            y + 8.0,
+            28.0,
+            row,
+        );
+        draw_text(
+            pixmap,
+            medium(),
+            18.0,
+            88.0,
+            y + 28.0,
+            INK,
+            &trunc(medium(), 18.0, &row.name, 220.0),
+        );
+        let bar_x = 330.0;
+        let bar_w = 620.0;
+        fill(pixmap, bar_x, y + 16.0, bar_w, 18.0, TRACK);
+        if let Some(v) = row.metric_value {
+            // Longer bar = better (smaller value).
+            let frac = (1.0 - (v / max)).clamp(0.08, 1.0) as f32;
+            fill(pixmap, bar_x, y + 16.0, bar_w * frac, 18.0, BRAND_ACCENT);
+            if let Some(p95) = row.p95 {
+                let px = bar_x + bar_w * (1.0 - (p95 / max).clamp(0.0, 1.0)) as f32;
+                fill(pixmap, px, y + 10.0, 2.0, 30.0, GOLD);
+            }
+        }
+        draw_text(
+            pixmap,
+            bold(),
+            16.0,
+            970.0,
+            y + 30.0,
+            INK,
+            &row.metric_label,
+        );
+    }
+}
+
+fn draw_multi(pixmap: &mut Pixmap, snapshot: &ShareSnapshot, logos: &[Option<Vec<u8>>], top: f32) {
+    let rows: Vec<_> = snapshot.rows.iter().take(4).collect();
+    let metrics: Vec<String> = rows
+        .first()
+        .map(|r| r.extras.iter().take(3).map(|e| e.0.clone()).collect())
+        .unwrap_or_default();
+    for (mi, metric) in metrics.iter().enumerate() {
+        draw_text(
+            pixmap,
+            regular(),
+            13.0,
+            280.0 + mi as f32 * 280.0,
+            top + 8.0,
+            MUTED,
+            &trunc(regular(), 13.0, metric, 250.0),
+        );
+    }
+    for (ri, row) in rows.iter().enumerate() {
+        let y = top + 24.0 + ri as f32 * 78.0;
+        let idx = snapshot
+            .rows
+            .iter()
+            .position(|r| r.name == row.name)
+            .unwrap_or(ri);
+        draw_logo(
+            pixmap,
+            logos.get(idx).and_then(|b| b.as_deref()),
+            48.0,
+            y + 10.0,
+            28.0,
+            row,
+        );
+        draw_text(
+            pixmap,
+            medium(),
+            16.0,
+            86.0,
+            y + 30.0,
+            INK,
+            &trunc(medium(), 16.0, &row.name, 170.0),
+        );
+        for (mi, extra) in row.extras.iter().take(3).enumerate() {
+            let x = 280.0 + mi as f32 * 280.0;
+            fill(pixmap, x, y + 18.0, 180.0, 14.0, TRACK);
+            let max = snapshot
+                .rows
+                .iter()
+                .filter_map(|r| r.extras.get(mi).map(|e| e.1.abs()))
+                .fold(1e-9, f64::max);
+            let frac = (extra.1.abs() / max).clamp(0.08, 1.0) as f32;
+            fill(pixmap, x, y + 18.0, 180.0 * frac, 14.0, BRAND_ACCENT);
+            draw_text(pixmap, bold(), 13.0, x, y + 50.0, INK, &extra.2);
+        }
+    }
+}
+
+fn draw_h2h(pixmap: &mut Pixmap, snapshot: &ShareSnapshot, logos: &[Option<Vec<u8>>], top: f32) {
+    for (i, row) in snapshot.rows.iter().take(2).enumerate() {
+        let x = 80.0 + i as f32 * 560.0;
+        let winner = is_h2h_winner(snapshot, i);
+        fill(
+            pixmap,
+            x,
+            top + 20.0,
+            500.0,
+            280.0,
+            if winner { [0x1a, 0x28, 0x22] } else { TRACK },
+        );
+        draw_logo(
+            pixmap,
+            logos.get(i).and_then(|b| b.as_deref()),
+            x + 24.0,
+            top + 44.0,
+            48.0,
+            row,
+        );
+        draw_text(
+            pixmap,
+            bold(),
+            26.0,
+            x + 88.0,
+            top + 78.0,
+            INK,
+            &trunc(bold(), 26.0, &row.name, 380.0),
+        );
+        draw_text(
+            pixmap,
+            black(),
+            48.0,
+            x + 24.0,
+            top + 180.0,
+            if winner { GOLD } else { INK },
+            &row.metric_label,
+        );
+        if winner {
+            draw_text(
+                pixmap,
+                medium(),
+                16.0,
+                x + 24.0,
+                top + 230.0,
+                BRAND_ACCENT,
+                "ahead",
+            );
+        }
+    }
+}
+
+fn is_h2h_winner(snapshot: &ShareSnapshot, i: usize) -> bool {
+    let Some(a) = snapshot.rows.first().and_then(|r| r.metric_value) else {
+        return false;
+    };
+    let Some(b) = snapshot.rows.get(1).and_then(|r| r.metric_value) else {
+        return false;
+    };
+    if (a - b).abs() < 1e-9 {
+        return false;
+    }
+    let first_wins = if snapshot.higher_is_better {
+        a > b
+    } else {
+        a < b
+    };
+    if i == 0 { first_wins } else { !first_wins }
+}
+
+fn draw_counts(pixmap: &mut Pixmap, snapshot: &ShareSnapshot, logos: &[Option<Vec<u8>>], top: f32) {
+    let n = sample_n(&snapshot.sample_label)
+        .or_else(|| sample_n(&snapshot.metric_unit))
+        .or_else(|| sample_n(&snapshot.metric_name));
+    let row_h = 58.0;
+    for (i, row) in snapshot.rows.iter().take(5).enumerate() {
+        let y = top + i as f32 * row_h;
+        draw_logo(
+            pixmap,
+            logos.get(i).and_then(|b| b.as_deref()),
+            48.0,
+            y + 8.0,
+            28.0,
+            row,
+        );
+        draw_text(
+            pixmap,
+            medium(),
+            18.0,
+            88.0,
+            y + 28.0,
+            INK,
+            &trunc(medium(), 18.0, &row.name, 220.0),
+        );
+        if let (Some(total), Some(v)) = (n, row.metric_value) {
+            let total = total.min(40);
+            let filled = v.round().clamp(0.0, total as f64) as u32;
+            for d in 0..total {
+                let dx = 340.0 + (d % 20) as f32 * 16.0;
+                let dy = y + 8.0 + (d / 20) as f32 * 16.0;
+                let color = if d < filled { BRAND_ACCENT } else { TRACK };
+                fill(pixmap, dx, dy, 12.0, 12.0, color);
+            }
+        } else {
+            fill(pixmap, 340.0, y + 16.0, 520.0, 18.0, TRACK);
+        }
+        draw_text(
+            pixmap,
+            bold(),
+            16.0,
+            980.0,
+            y + 30.0,
+            INK,
+            &row.metric_label,
+        );
+    }
+}
+
+fn draw_tied(pixmap: &mut Pixmap, snapshot: &ShareSnapshot, logos: &[Option<Vec<u8>>], top: f32) {
+    let row_h = 58.0;
+    for (i, row) in snapshot.rows.iter().take(5).enumerate() {
+        let y = top + i as f32 * row_h;
+        draw_text(pixmap, bold(), 18.0, 48.0, y + 28.0, GOLD, "T");
+        draw_logo(
+            pixmap,
+            logos.get(i).and_then(|b| b.as_deref()),
+            78.0,
+            y + 8.0,
+            28.0,
+            row,
+        );
+        draw_text(
+            pixmap,
+            medium(),
+            18.0,
+            118.0,
+            y + 28.0,
+            INK,
+            &trunc(medium(), 18.0, &row.name, 240.0),
+        );
+        fill(pixmap, 380.0, y + 16.0, 560.0, 18.0, BRAND_ACCENT);
+        draw_text(
+            pixmap,
+            bold(),
+            16.0,
+            960.0,
+            y + 30.0,
+            INK,
+            &row.metric_label,
+        );
+    }
+}
+
+fn draw_logo(
+    pixmap: &mut Pixmap,
+    bytes: Option<&[u8]>,
+    x: f32,
+    y: f32,
+    size: f32,
+    row: &crate::services::share_kit::ShareRow,
+) {
+    if let Some(logo) = bytes.and_then(|b| decode_logo_to_rgba(b, size as u32)) {
+        blit_rgba(
+            pixmap,
+            &logo.rgba,
+            logo.width,
+            logo.height,
+            x as i32,
+            y as i32,
+        );
+        return;
+    }
+    fill(pixmap, x, y, size, size, BRAND_ACCENT);
+    draw_text(
+        pixmap,
+        bold(),
+        11.0,
+        x + 4.0,
+        y + size - 8.0,
+        INK,
+        &row.logo_initials,
+    );
+}
+
+fn fill(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: [u8; 3]) {
+    let mut paint = Paint::default();
+    paint.set_color(Color::from_rgba8(color[0], color[1], color[2], 255));
+    if let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w.max(1.0), h.max(1.0)) {
+        pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+    }
+}
+
+fn line(pixmap: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, color: [u8; 3]) {
+    let steps = ((x1 - x0).abs().max((y1 - y0).abs()) as i32).max(1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        fill(
+            pixmap,
+            x0 + (x1 - x0) * t,
+            y0 + (y1 - y0) * t,
+            2.0,
+            2.0,
+            color,
+        );
+    }
+}
+
+fn draw_text(
+    pixmap: &mut Pixmap,
+    font: &Font,
+    size: f32,
+    x: f32,
+    baseline: f32,
+    color: [u8; 3],
+    text: &str,
+) {
+    let mut cursor = x;
+    for c in text.chars() {
+        let (metrics, bitmap) = font.rasterize(c, size);
+        let gx = cursor + metrics.xmin as f32;
+        let gy = baseline - metrics.ymin as f32 - metrics.height as f32;
+        let px = pixmap.width() as i32;
+        let py = pixmap.height() as i32;
+        let data = pixmap.data_mut();
+        for row in 0..metrics.height {
+            for col in 0..metrics.width {
+                let alpha = bitmap[row * metrics.width + col];
+                if alpha == 0 {
+                    continue;
+                }
+                let dx = gx as i32 + col as i32;
+                let dy = gy as i32 + row as i32;
+                if dx < 0 || dy < 0 || dx >= px || dy >= py {
+                    continue;
+                }
+                let idx = ((dy * px + dx) * 4) as usize;
+                let a = alpha as u16;
+                for (i, ch) in color.iter().enumerate() {
+                    let dst = data[idx + i] as u16;
+                    data[idx + i] = ((*ch as u16 * a + dst * (255 - a)) / 255) as u8;
+                }
+                data[idx + 3] = 255;
+            }
+        }
+        cursor += metrics.advance_width;
+    }
+}
+
+fn text_width(font: &Font, size: f32, text: &str) -> f32 {
+    text.chars()
+        .map(|c| font.metrics(c, size).advance_width)
+        .sum()
+}
+
+fn trunc(font: &Font, size: f32, text: &str, max: f32) -> String {
+    if text_width(font, size, text) <= max {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        let trial = format!("{out}{c}…");
+        if text_width(font, size, &trial) > max {
+            break;
+        }
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
+fn wrap(font: &Font, size: f32, text: &str, max: f32, lines: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let trial = if cur.is_empty() {
+            word.to_string()
+        } else {
+            format!("{cur} {word}")
+        };
+        if text_width(font, size, &trial) <= max {
+            cur = trial;
+        } else {
+            if !cur.is_empty() {
+                out.push(cur);
+            }
+            cur = word.to_string();
+            if out.len() == lines {
+                break;
+            }
+        }
+    }
+    if out.len() < lines && !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}

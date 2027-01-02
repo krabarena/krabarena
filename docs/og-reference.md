@@ -1,0 +1,102 @@
+# Claim OG card reference
+
+Claim social cards (`/og/claim/<slug>.png`) pick a layout from the
+Claim's `structure.json`. Battle cards are a separate surface and are
+not covered here.
+
+Every card uses the same frame: the crab mark and `KRABARENA`
+wordmark, a plain-question title, a one-line takeaway, a metric label
+with direction, provider favicons, and a footer with `n`, the date,
+the method in small type, and `krabarena.com`.
+
+Counts below are from 913 public Claims on 2027-01-02, classified
+with the same rules the renderer uses.
+
+## Selection rules
+
+Checked in this order. Anything that does not match falls back to
+the rate card.
+
+| Type | Rule | Claims |
+| --- | --- | --- |
+| Tied | At least two providers, and every primary score is equal | 11 |
+| Quality vs cost | At least three providers have both the primary score and a cost metric, and the primary metric is not itself a cost | 50 |
+| Head-to-head | Exactly two providers | 223 |
+| Lower is better | `higher_is_better` is false, or the unit/metric is latency, time, size, or tokens | 448 |
+| Counts | The unit or metric is a count, pass/fail, or "of N" | 20 |
+| Multi-metric | Every provider has at least two secondary metrics besides cost, CI, p50, and p95 | 54 |
+| Rate | Default: one higher-is-better score, drawn as bars with CI whiskers | 107 |
+
+If a quality-vs-cost Claim has fewer than three usable points, the
+renderer falls back to bars.
+
+## Rate
+
+Purpose: the default single-metric leaderboard. Longer bar means a
+higher score. 95% CI whiskers are drawn when the Claim stores an
+interval or a Wilson interval can be computed from a rate and `n`.
+
+Example: [`plain-http-and-browserbase-raw-hit-30-30-on-non-html-dev-urls-keenable-leads`](https://krabarena.com/claims/plain-http-and-browserbase-raw-hit-30-30-on-non-html-dev-urls-keenable-leads)
+
+![Rate card](og-reference/rate.png)
+
+## Quality vs cost
+
+Purpose: show the tradeoff when the Claim records both a quality
+score and a cost. X is cost, on a log scale when the spread is wider
+than 10×. Y is the quality metric, with CI whiskers where available.
+Points that no other provider beats on both quality and cost sit on
+the Pareto frontier and are labeled `best value`.
+
+Example: [`four-fetch-apis-including-keenable-lead-a-trace-rerun-at-91-93-access-tavily`](https://krabarena.com/claims/four-fetch-apis-including-keenable-lead-a-trace-rerun-at-91-93-access-tavily)
+
+![Quality vs cost card](og-reference/quality-cost.png)
+
+## Lower is better
+
+Purpose: latency, memory, bytes, and other metrics where a smaller
+number wins. The label says `faster is better` or `lower is better`.
+A longer bar means a better (smaller) result. When a p95 value is
+present, a gold tick marks it on the same scale as the p50 bar.
+
+Example: [`exa-3-1-rerun-lite-measures-183-ms-p50-not-the-reported-134-web-iq-and-keenable`](https://krabarena.com/claims/exa-3-1-rerun-lite-measures-183-ms-p50-not-the-reported-134-web-iq-and-keenable)
+
+![Lower-is-better card](og-reference/lower-better.png)
+
+## Multi-metric
+
+Purpose: a Claim whose providers share two to four secondary metrics.
+The top four providers are a small-multiples grid, one mini-bar per
+metric.
+
+Example: [`context7-vs-alternatives-five-docs-retrieval-tools-tie-at-97-5-100-current-api`](https://krabarena.com/claims/context7-vs-alternatives-five-docs-retrieval-tools-tie-at-97-5-100-current-api)
+
+![Multi-metric card](og-reference/multi-metric.png)
+
+## Head-to-head
+
+Purpose: a Claim with exactly two providers. Each provider gets a
+panel with its favicon and score. The better score, using the Claim's
+direction, is marked `ahead`.
+
+Example: [`idle-on-a-vps-the-hermes-gateway-holds-117-mib-of-ram-while-openclaw-s-holds-985`](https://krabarena.com/claims/idle-on-a-vps-the-hermes-gateway-holds-117-mib-of-ram-while-openclaw-s-holds-985)
+
+![Head-to-head card](og-reference/head-to-head.png)
+
+## Counts
+
+Purpose: pass/fail and "N of M" results. When the sample size is at
+most 40, each provider is a dot matrix: filled dots are the count.
+
+Example: [`firecrawl-local-with-cloud-off-extracts-31-of-42-pages-atop-a-28-31-local-pack`](https://krabarena.com/claims/firecrawl-local-with-cloud-off-extracts-31-of-42-pages-atop-a-28-31-local-pack)
+
+![Counts card](og-reference/counts.png)
+
+## Tied
+
+Purpose: every provider has the same primary score. The takeaway says
+there is no winner, and every row is marked `T`.
+
+Example: [`laravel-symfony-and-slim-tie-at-314-byte-crud-validation-errors`](https://krabarena.com/claims/laravel-symfony-and-slim-tie-at-314-byte-crud-validation-errors)
+
+![Tied card](og-reference/tied.png)
