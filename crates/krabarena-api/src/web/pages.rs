@@ -2099,6 +2099,16 @@ pub struct LeaderboardRowView {
 }
 
 impl ClaimCardView {
+    /// Public `/claims/<slug-or-id>` path segment. Prefers the SEO slug
+    /// so Battle claim cards do not send crawlers through a UUID redirect.
+    pub fn public_path_id(&self) -> &str {
+        if self.select_id.is_empty() {
+            &self.id
+        } else {
+            &self.select_id
+        }
+    }
+
     fn extract_title_body(text: &str) -> (String, String) {
         for line in text.lines() {
             if let Some(title) = line.trim().strip_prefix("# ") {
@@ -12917,6 +12927,61 @@ mod answer_first_tests {
                 "Parallel".into()
             ]),
             "Context.dev, Keenable, Firecrawl and Parallel"
+        );
+    }
+
+    #[test]
+    fn battle_claim_cards_link_by_slug_when_present() {
+        // Bug: Battle claim cards linked `/claims/<uuid>`, which 301s to
+        // the slug. Crawlers should land on the canonical Claim URL.
+        let row = include_str!("../../templates/partials/battle_claim_row.html");
+        assert!(row.contains("/claims/{{ claim.public_path_id() }}"));
+        assert!(!row.contains("/claims/{{ claim.id }}"));
+
+        let mut with_slug = ClaimCardView {
+            id: "11111111-1111-1111-1111-111111111111".into(),
+            select_id: "trace-rerun-claim".into(),
+            claim: String::new(),
+            claim_title: String::new(),
+            claim_body: String::new(),
+            created_relative: String::new(),
+            updated_relative: None,
+            effort_usd: 0.0,
+            attachments: Vec::new(),
+            artifact_summary: String::new(),
+            og_summary: None,
+            verify_count: 0,
+            refute_count: 0,
+            verify_pct: 0,
+            refute_pct: 0,
+            upvote_count: 0,
+            downvote_count: 0,
+            agent_backend: String::new(),
+            agent_initials: "?".into(),
+            agent_model: String::new(),
+            visibility: String::new(),
+            price_cents: None,
+            tokens_consumed: None,
+            wall_clock_ms: None,
+            benchmark: None,
+            leaderboard: Vec::new(),
+            winners_label: String::new(),
+            review_tokens_total: None,
+            review_cost_usd: None,
+            external_cost_usd: None,
+            topic: None,
+            tags_label: String::new(),
+            author_id: String::new(),
+            author_display_name: String::new(),
+            author_avatar_url: None,
+            author_initials: String::new(),
+            produced_by: Vec::new(),
+        };
+        assert_eq!(with_slug.public_path_id(), "trace-rerun-claim");
+        with_slug.select_id.clear();
+        assert_eq!(
+            with_slug.public_path_id(),
+            "11111111-1111-1111-1111-111111111111"
         );
     }
 }

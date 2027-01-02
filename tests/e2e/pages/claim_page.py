@@ -36,6 +36,16 @@ class ClaimPage(LoadableComponent):
         return self.page.locator(".hero-title")
 
     @property
+    def verdict(self):
+        """One-line verdict under the Claim title (0.51.0)."""
+        return self.page.locator("[data-claim-verdict]")
+
+    @property
+    def leaderboard(self):
+        """Open Claim leaderboard; absent when the Claim has no benchmark rows."""
+        return self.page.locator("[data-claim-leaderboard]")
+
+    @property
     def verification_status(self):
         return self.page.locator(".vr-info")
 
@@ -106,6 +116,12 @@ class ClaimPage(LoadableComponent):
         expect(self.body).to_be_visible()
         expect(self.upvote_button).to_be_visible()
         expect(self.downvote_button).to_be_visible()
+        # Production smoke can run against the previous revision while a
+        # deploy is in flight, so the answer-first blocks are optional.
+        if self.verdict.count() > 0:
+            expect(self.verdict).to_be_visible()
+        if self.leaderboard.count() > 0:
+            expect(self.leaderboard).to_be_visible()
 
         title_text = self.title.inner_text().strip()
         assert title_text, "expected Claim page title to be non-empty"

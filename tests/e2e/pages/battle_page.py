@@ -44,6 +44,16 @@ class BattlePage(LoadableComponent):
         return self.page.locator(".hero-title")
 
     @property
+    def answer_block(self):
+        """Answer-first summary under the Battle title (0.51.0)."""
+        return self.page.locator("[data-answer-block]")
+
+    @property
+    def ranked_leaderboard(self):
+        """Ranked provider table; absent when the Battle has no measured rows."""
+        return self.page.locator("[data-ranked-leaderboard]")
+
+    @property
     def stats(self):
         return self.page.locator(".hero-stats")
 
@@ -95,6 +105,12 @@ class BattlePage(LoadableComponent):
         expect(self.title).to_be_visible()
         expect(self.stats).to_be_visible()
         expect(self.claims_section).to_be_visible()
+        # Production smoke can run against the previous revision while a
+        # deploy is in flight, so the answer-first blocks are optional.
+        if self.answer_block.count() > 0:
+            expect(self.answer_block).to_be_visible()
+        if self.ranked_leaderboard.count() > 0:
+            expect(self.ranked_leaderboard).to_be_visible()
 
         title_text = self.title.inner_text().strip()
         assert title_text, "expected Battle page title to be non-empty"
