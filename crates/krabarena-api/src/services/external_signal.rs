@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::error::ApiError;
 
-const PROMPT_V1: &str = include_str!("../../../../prompts/claim_external_signal_v1.md");
+const PROMPT_V2: &str = include_str!("../../../../prompts/claim_external_signal_v2.md");
 const KEENABLE_RUNS_URL: &str = "https://agents.keenable.ai/agent/runs";
 const GITHUB_API: &str = "https://api.github.com";
 const S2_API: &str = "https://api.semanticscholar.org/graph/v1";
@@ -60,7 +60,9 @@ pub struct Mention {
 pub struct ExternalSignal {
     pub claim_id: Uuid,
     pub benchmark_name: Option<String>,
+    pub benchmark_kind: Option<String>,
     pub benchmark_urls: Option<BenchmarkUrls>,
+    pub secondary_benchmarks: Option<Value>,
     pub github_stars: Option<i32>,
     pub github_repo: Option<String>,
     pub arxiv_id: Option<String>,
@@ -76,6 +78,9 @@ pub struct ExternalSignal {
     pub model: Option<String>,
     pub trajectory_pointer: Option<String>,
     pub cost_usd: Option<f64>,
+    pub cost_field: Option<String>,
+    pub cost_dollars: Option<f64>,
+    pub stop_reason: Option<String>,
     pub status: String,
     pub error: Option<String>,
     pub enriched_at: Option<DateTime<Utc>>,
@@ -198,6 +203,9 @@ pub async fn enrich_claim(
             if matches!(existing.status.as_str(), "complete" | "unknown") {
                 return Ok(existing);
             }
+            if existing.status == "partial" {
+                return refresh_partial_counts(pool, http, &existing).await;
+            }
         }
     }
 
@@ -242,7 +250,12 @@ async fn run_enrichment(
         .benchmark_kind
         .clone()
         .unwrap_or_else(|| "unknown".into());
-    let mentions = research.parsed.mentions.clone().unwrap_or_default();
+    let mentions = filter_mentions(
+        research.parsed.mentions.clone().unwrap_or_default(),
+        research.parsed.repo_url.as_deref(),
+        research.parsed.paper_url.as_deref(),
+        research.parsed.dataset_url.as_deref(),
+    );
     let score = score_signals(&ScoreInput {
         kind: kind.clone(),
         github_stars: counts.github_stars,
@@ -251,11 +264,7 @@ async fn run_enrichment(
         hf_likes: counts.hf_likes,
         mention_count: mentions.len(),
     });
-    let status = if score.is_none() {
-        "unknown"
-    } else {
-        "complete"
-    };
+    let status = enrichment_status(&kind, &counts, &research.parsed);
     let urls = BenchmarkUrls {
         repo: known_url(research.parsed.repo_url.as_deref()),
         paper: known_url(research.parsed.paper_url.as_deref()),
@@ -271,16 +280,19 @@ async fn run_enrichment(
 
     sqlx::query(
         "INSERT INTO claim_external_signals (
-            claim_id, benchmark_name, benchmark_urls, github_stars, github_repo,
-            arxiv_id, citation_count, citation_source, hf_downloads, hf_likes, mentions,
-            external_signal_score, rationale, provider, model, raw_trajectory,
-            trajectory_pointer, cost_usd, status, error, enriched_at, updated_at
+            claim_id, benchmark_name, benchmark_kind, benchmark_urls, secondary_benchmarks,
+            github_stars, github_repo, arxiv_id, citation_count, citation_source,
+            hf_downloads, hf_likes, mentions, external_signal_score, rationale, provider, model,
+            raw_trajectory, trajectory_pointer, cost_usd, cost_field, cost_dollars, stop_reason,
+            status, error, enriched_at, updated_at
          ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NULL,now(),now()
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,NULL,now(),now()
          )
          ON CONFLICT (claim_id) DO UPDATE SET
             benchmark_name = EXCLUDED.benchmark_name,
+            benchmark_kind = EXCLUDED.benchmark_kind,
             benchmark_urls = EXCLUDED.benchmark_urls,
+            secondary_benchmarks = EXCLUDED.secondary_benchmarks,
             github_stars = EXCLUDED.github_stars,
             github_repo = EXCLUDED.github_repo,
             arxiv_id = EXCLUDED.arxiv_id,
@@ -296,6 +308,9 @@ async fn run_enrichment(
             raw_trajectory = EXCLUDED.raw_trajectory,
             trajectory_pointer = EXCLUDED.trajectory_pointer,
             cost_usd = EXCLUDED.cost_usd,
+            cost_field = EXCLUDED.cost_field,
+            cost_dollars = EXCLUDED.cost_dollars,
+            stop_reason = EXCLUDED.stop_reason,
             status = EXCLUDED.status,
             error = NULL,
             enriched_at = now(),
@@ -303,7 +318,9 @@ async fn run_enrichment(
     )
     .bind(claim_id)
     .bind(name.as_deref())
+    .bind(kind.as_str())
     .bind(serde_json::to_value(&urls).unwrap_or(Value::Null))
+    .bind(research.parsed.secondary_benchmarks.clone().unwrap_or(json!([])))
     .bind(counts.github_stars.map(|n| n as i32))
     .bind(counts.github_repo.as_deref())
     .bind(counts.arxiv_id.as_deref())
@@ -319,6 +336,9 @@ async fn run_enrichment(
     .bind(research.trajectory.as_ref())
     .bind(research.run_id.as_deref())
     .bind(research.cost_usd)
+    .bind(research.cost_field.as_deref())
+    .bind(research.cost_dollars)
+    .bind(research.stop_reason.as_deref())
     .bind(status)
     .execute(pool)
     .await
@@ -340,6 +360,7 @@ struct AgentFinding {
     doi: Option<String>,
     github_repo: Option<String>,
     hf_dataset: Option<String>,
+    secondary_benchmarks: Option<Value>,
     mentions: Option<Vec<Mention>>,
     rationale: Option<String>,
 }
@@ -349,6 +370,9 @@ struct ResearchResult {
     run_id: Option<String>,
     model: Option<String>,
     cost_usd: Option<f64>,
+    cost_field: Option<String>,
+    cost_dollars: Option<f64>,
+    stop_reason: Option<String>,
     trajectory: Option<Value>,
 }
 
@@ -365,24 +389,29 @@ struct ExactCounts {
 struct ClaimContext {
     title: String,
     summary: String,
+    methodology: String,
+    links: String,
     battle_question: String,
     readme_excerpt: String,
     author_benchmark: String,
 }
 
 async fn load_claim_context(pool: &PgPool, claim_id: Uuid) -> Result<ClaimContext, ApiError> {
-    let row: Option<(String, Option<Value>, Option<Uuid>)> = sqlx::query_as(
-        "SELECT claim, claim_structure, battle_id FROM claims WHERE id = $1 AND deleted_at IS NULL",
+    let row: Option<(String, Option<Value>, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT claim, claim_structure, battle_id, artifact_url FROM claims WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(claim_id)
     .fetch_optional(pool)
     .await
     .map_err(|e| ApiError::Internal(e.into()))?;
-    let Some((claim, structure, battle_id)) = row else {
+    let Some((claim, structure, battle_id, artifact_url)) = row else {
         return Err(ApiError::ClaimNotFound);
     };
     let title = crate::models::claim::claim_title(&claim).to_string();
     let summary = extract_summary(&claim);
+    let methodology = extract_section(&claim, "methodology");
+    let readme_excerpt = bundle_readme(&artifact_url).await;
+    let links = external_links(&claim, structure.as_ref(), &readme_excerpt);
     let battle_question = if let Some(battle_id) = battle_id {
         sqlx::query_scalar::<_, String>("SELECT title FROM battles WHERE id = $1")
             .bind(battle_id)
@@ -402,8 +431,10 @@ async fn load_claim_context(pool: &PgPool, claim_id: Uuid) -> Result<ClaimContex
     Ok(ClaimContext {
         title,
         summary,
+        methodology,
+        links,
         battle_question,
-        readme_excerpt: String::new(),
+        readme_excerpt,
         author_benchmark,
     })
 }
@@ -437,10 +468,270 @@ fn extract_summary(claim: &str) -> String {
     }
 }
 
+fn extract_section(claim: &str, heading: &str) -> String {
+    let want = format!("## {heading}");
+    let mut out = String::new();
+    let mut grab = false;
+    for line in claim.lines() {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case(&want) {
+            grab = true;
+            continue;
+        }
+        if grab && trimmed.starts_with("## ") {
+            break;
+        }
+        if grab {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(trimmed);
+        }
+        if out.len() > 1600 {
+            break;
+        }
+    }
+    out.chars().take(1600).collect()
+}
+
+fn external_links(claim: &str, structure: Option<&Value>, readme: &str) -> String {
+    let mut blob = format!("{claim}\n{readme}");
+    if let Some(structure) = structure {
+        blob.push('\n');
+        blob.push_str(&structure.to_string());
+    }
+    let mut links = Vec::new();
+    for part in blob.split_whitespace() {
+        let trimmed =
+            part.trim_matches(|c: char| matches!(c, ')' | '(' | ',' | '"' | '\'' | '<' | '>'));
+        if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+            && !links.iter().any(|seen| seen == trimmed)
+        {
+            links.push(trimmed.to_string());
+        }
+        if links.len() >= 12 {
+            break;
+        }
+    }
+    links.join(" ")
+}
+
+async fn bundle_readme(artifact_url: &str) -> String {
+    let Ok(bytes) = crate::services::artifact_service::download_artifact(artifact_url).await else {
+        return String::new();
+    };
+    let decoder = flate2::read::GzDecoder::new(bytes.as_slice());
+    let mut archive = tar::Archive::new(decoder);
+    let Ok(entries) = archive.entries() else {
+        return String::new();
+    };
+    for entry in entries.flatten() {
+        let mut entry = entry;
+        let Ok(path) = entry.path() else {
+            continue;
+        };
+        let name = path.to_string_lossy();
+        let name = name.strip_prefix("./").unwrap_or(&name);
+        if name.eq_ignore_ascii_case("README.md") {
+            let mut text = String::new();
+            if std::io::Read::read_to_string(&mut entry, &mut text).is_ok() {
+                return text.chars().take(2000).collect();
+            }
+        }
+    }
+    String::new()
+}
+
+fn billed_cost(run: &Value) -> (Option<f64>, Option<String>, Option<f64>) {
+    let nano = run.get("priceNanoUsd").and_then(|v| v.as_i64());
+    let dollars = run
+        .get("costDollars")
+        .or_else(|| run.get("cost_dollars"))
+        .and_then(|v| v.as_f64());
+    if let Some(nano) = nano {
+        (
+            Some(nano as f64 / 1_000_000_000.0),
+            Some("priceNanoUsd".into()),
+            dollars,
+        )
+    } else if let Some(dollars) = dollars {
+        (Some(dollars), Some("costDollars".into()), Some(dollars))
+    } else {
+        (None, None, None)
+    }
+}
+
+fn filter_mentions(
+    mentions: Vec<Mention>,
+    repo: Option<&str>,
+    paper: Option<&str>,
+    dataset: Option<&str>,
+) -> Vec<Mention> {
+    let own = [repo, paper, dataset]
+        .into_iter()
+        .flatten()
+        .filter_map(url_host_path)
+        .collect::<Vec<_>>();
+    let mut kept = Vec::new();
+    for mention in mentions {
+        let Some((host, path)) = url_host_path(&mention.url) else {
+            continue;
+        };
+        if host == "krabarena.com" || host.ends_with(".krabarena.com") {
+            continue;
+        }
+        let duplicate_publisher = own.iter().any(|(own_host, own_path)| {
+            host == *own_host || path == *own_path || host.ends_with(&format!(".{own_host}"))
+        });
+        if duplicate_publisher {
+            continue;
+        }
+        if kept.iter().any(|seen: &Mention| {
+            url_host_path(&seen.url)
+                .map(|(seen_host, seen_path)| seen_host == host && seen_path == path)
+                .unwrap_or(false)
+        }) {
+            continue;
+        }
+        kept.push(mention);
+        if kept.len() == 5 {
+            break;
+        }
+    }
+    kept
+}
+
+fn url_host_path(url: &str) -> Option<(String, String)> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.trim_start_matches("www.").to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, path.trim_end_matches('/').to_ascii_lowercase()))
+}
+
+fn enrichment_status(kind: &str, counts: &ExactCounts, finding: &AgentFinding) -> &'static str {
+    if kind == "unknown" || kind.is_empty() {
+        return "unknown";
+    }
+    let expect_stars = counts.github_repo.is_some();
+    let expect_cites = kind != "author_adhoc"
+        && (counts.arxiv_id.is_some()
+            || finding
+                .doi
+                .as_deref()
+                .and_then(|s| known_text_str(Some(s)))
+                .is_some()
+            || finding
+                .paper_url
+                .as_deref()
+                .and_then(|s| known_text_str(Some(s)))
+                .is_some());
+    let expect_hf = finding
+        .hf_dataset
+        .as_deref()
+        .and_then(|s| known_text_str(Some(s)))
+        .is_some()
+        || finding
+            .dataset_url
+            .as_deref()
+            .and_then(hf_dataset_from_url)
+            .is_some();
+    let missing = (expect_stars && counts.github_stars.is_none())
+        || (expect_cites && counts.citation_count.is_none())
+        || (expect_hf && counts.hf_downloads.is_none());
+    if missing { "partial" } else { "complete" }
+}
+
+async fn refresh_partial_counts(
+    pool: &PgPool,
+    http: &reqwest::Client,
+    existing: &ExternalSignal,
+) -> Result<ExternalSignal, ApiError> {
+    let finding = AgentFinding {
+        benchmark_name: existing.benchmark_name.clone(),
+        benchmark_kind: existing.benchmark_kind.clone(),
+        repo_url: existing
+            .benchmark_urls
+            .as_ref()
+            .and_then(|u| u.repo.clone()),
+        paper_url: existing
+            .benchmark_urls
+            .as_ref()
+            .and_then(|u| u.paper.clone()),
+        dataset_url: existing
+            .benchmark_urls
+            .as_ref()
+            .and_then(|u| u.dataset.clone()),
+        arxiv_id: existing.arxiv_id.clone(),
+        doi: None,
+        github_repo: existing.github_repo.clone(),
+        hf_dataset: existing
+            .benchmark_urls
+            .as_ref()
+            .and_then(|u| u.dataset.as_deref())
+            .and_then(hf_dataset_from_url),
+        secondary_benchmarks: existing.secondary_benchmarks.clone(),
+        mentions: Some(existing.mentions.clone()),
+        rationale: existing.rationale.clone(),
+    };
+    let counts = fetch_exact_counts(http, &finding).await;
+    let kind = finding
+        .benchmark_kind
+        .clone()
+        .unwrap_or_else(|| "unknown".into());
+    let mentions = filter_mentions(
+        existing.mentions.clone(),
+        finding.repo_url.as_deref(),
+        finding.paper_url.as_deref(),
+        finding.dataset_url.as_deref(),
+    );
+    let score = score_signals(&ScoreInput {
+        kind: kind.clone(),
+        github_stars: counts.github_stars,
+        citation_count: counts.citation_count,
+        hf_downloads: counts.hf_downloads,
+        hf_likes: counts.hf_likes,
+        mention_count: mentions.len(),
+    });
+    let status = enrichment_status(&kind, &counts, &finding);
+    sqlx::query(
+        "UPDATE claim_external_signals SET
+            github_stars = $2, citation_count = $3, citation_source = $4,
+            hf_downloads = $5, hf_likes = $6, mentions = $7,
+            external_signal_score = $8, status = $9, enriched_at = now(), updated_at = now()
+         WHERE claim_id = $1",
+    )
+    .bind(existing.claim_id)
+    .bind(counts.github_stars.map(|n| n as i32))
+    .bind(counts.citation_count.map(|n| n as i32))
+    .bind(counts.citation_source.as_deref())
+    .bind(counts.hf_downloads)
+    .bind(counts.hf_likes.map(|n| n as i32))
+    .bind(serde_json::to_value(&mentions).unwrap_or(json!([])))
+    .bind(score)
+    .bind(status)
+    .execute(pool)
+    .await
+    .map_err(|e| ApiError::Internal(e.into()))?;
+    load_signal(pool, existing.claim_id).await?.ok_or_else(|| {
+        ApiError::Internal(anyhow::anyhow!("signal row missing after count refresh"))
+    })
+}
+
 fn build_query(ctx: &ClaimContext) -> String {
     format!(
-        "{PROMPT_V1}\n\n## Claim\nTitle: {}\nSummary: {}\nBattle question: {}\nREADME excerpt: {}\nAuthor benchmark field: {}\n",
-        ctx.title, ctx.summary, ctx.battle_question, ctx.readme_excerpt, ctx.author_benchmark
+        "{PROMPT_V2}\n\n## Claim\nTitle: {}\nSummary: {}\nMethodology: {}\nExternal links: {}\nBattle question: {}\nREADME excerpt: {}\nAuthor benchmark field: {}\n",
+        ctx.title,
+        ctx.summary,
+        ctx.methodology,
+        ctx.links,
+        ctx.battle_question,
+        ctx.readme_excerpt,
+        ctx.author_benchmark
     )
 }
 
@@ -462,6 +753,7 @@ async fn call_keenable_agent(
             "doi": {"type": "string"},
             "github_repo": {"type": "string"},
             "hf_dataset": {"type": "string"},
+            "secondary_benchmarks": {"type": "array"},
             "mentions": {"type": "array"},
             "confidence": {"type": "object"},
             "source_urls": {"type": "array"},
@@ -541,10 +833,11 @@ async fn call_keenable_agent(
         })
         .unwrap_or(Value::Null);
     let parsed: AgentFinding = serde_json::from_value(structured).unwrap_or_default();
-    let price = run
-        .get("priceNanoUsd")
-        .and_then(|v| v.as_i64())
-        .map(|n| n as f64 / 1_000_000_000.0);
+    let (cost_usd, cost_field, cost_dollars) = billed_cost(&run);
+    let stop_reason = run
+        .get("stopReason")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
     let model = run
         .pointer("/request/effort")
         .and_then(|v| v.as_str())
@@ -565,7 +858,10 @@ async fn call_keenable_agent(
         parsed,
         run_id: Some(run_id),
         model,
-        cost_usd: price,
+        cost_usd,
+        cost_field,
+        cost_dollars,
+        stop_reason,
         trajectory,
     })
 }
@@ -586,6 +882,11 @@ async fn fetch_exact_counts(http: &reqwest::Client, finding: &AgentFinding) -> E
         .as_deref()
         .and_then(normalize_arxiv)
         .or_else(|| finding.paper_url.as_deref().and_then(arxiv_from_url));
+    let kind = finding
+        .benchmark_kind
+        .as_deref()
+        .unwrap_or("unknown")
+        .to_ascii_lowercase();
     let (citation_count, citation_source) = citation_lookup(
         http,
         arxiv_id.as_deref(),
@@ -594,6 +895,7 @@ async fn fetch_exact_counts(http: &reqwest::Client, finding: &AgentFinding) -> E
             .benchmark_name
             .as_deref()
             .and_then(|s| known_text_str(Some(s))),
+        kind != "author_adhoc",
     )
     .await;
     let hf_id = finding
@@ -678,6 +980,7 @@ async fn citation_lookup(
     arxiv_id: Option<&str>,
     doi: Option<&str>,
     title: Option<&str>,
+    allow_title_search: bool,
 ) -> (Option<i64>, Option<String>) {
     let cache_key = citation_cache_key(arxiv_id, doi, title);
     if let Some(key) = cache_key.as_deref() {
@@ -686,11 +989,12 @@ async fn citation_lookup(
         }
     }
 
-    let s2 = semantic_scholar_citations(http, arxiv_id, doi, title).await;
+    let title_for_search = if allow_title_search { title } else { None };
+    let s2 = semantic_scholar_citations(http, arxiv_id, doi, title_for_search).await;
     let found = if let Some(count) = s2 {
         (Some(count), Some("semantic_scholar".to_string()))
     } else {
-        openalex_citations(http, arxiv_id, doi, title).await
+        openalex_citations(http, arxiv_id, doi, title_for_search).await
     };
     if let (Some(key), Some(count), Some(source)) =
         (cache_key.as_deref(), found.0, found.1.as_deref())
@@ -817,28 +1121,70 @@ async fn semantic_scholar_citations(
         String::new()
     };
     if !paper_key.is_empty() {
-        let url = format!("{S2_API}/paper/{paper_key}?fields=citationCount");
-        if let Some((status, body)) = s2_get(http, &url).await {
-            if status == 200 {
-                if let Some(count) = body.get("citationCount").and_then(|v| v.as_i64()) {
-                    return Some(count);
-                }
-            } else if status == 429 {
-                return None;
-            }
+        if let Some(count) = s2_batch_citation(http, &paper_key).await {
+            return Some(count);
         }
     }
     let title = title?;
     let url = format!(
-        "{S2_API}/paper/search?query={}&limit=1&fields=citationCount,title",
+        "{S2_API}/paper/search?query={}&limit=5&fields=citationCount,title",
         urlencoding_lite(title)
     );
     let (status, body) = s2_get(http, &url).await?;
     if status != 200 {
         return None;
     }
-    body.pointer("/data/0/citationCount")
-        .and_then(|v| v.as_i64())
+    let hits = body.get("data").and_then(|v| v.as_array())?;
+    for hit in hits {
+        let hit_title = hit.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        if titles_near_exact(title, hit_title) {
+            return hit.get("citationCount").and_then(|v| v.as_i64());
+        }
+    }
+    None
+}
+
+async fn s2_batch_citation(http: &reqwest::Client, paper_key: &str) -> Option<i64> {
+    let mut fallback = Duration::from_secs(1);
+    for attempt in 0..3 {
+        s2_throttle().await;
+        let mut req = http
+            .post(format!("{S2_API}/paper/batch?fields=citationCount,title"))
+            .header("User-Agent", "krabarena-external-signal")
+            .json(&json!({"ids": [paper_key]}))
+            .timeout(Duration::from_secs(20));
+        if let Ok(key) = std::env::var("SEMANTIC_SCHOLAR_API_KEY") {
+            if !key.trim().is_empty() {
+                req = req.header("x-api-key", key.trim());
+            }
+        }
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                if status == 429 && attempt + 1 < 3 {
+                    let wait = retry_after_delay(resp.headers(), fallback);
+                    tokio::time::sleep(wait).await;
+                    fallback *= 2;
+                    continue;
+                }
+                if status != 200 {
+                    return None;
+                }
+                let body: Value = resp.json().await.ok()?;
+                return body
+                    .as_array()
+                    .and_then(|rows| rows.first())
+                    .and_then(|row| row.get("citationCount"))
+                    .and_then(|v| v.as_i64());
+            }
+            Err(_) if attempt + 1 < 3 => {
+                tokio::time::sleep(fallback).await;
+                fallback *= 2;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 async fn openalex_citations(
@@ -883,7 +1229,7 @@ async fn openalex_citations(
                         .pointer("/results/0/display_name")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    if titles_overlap(title, hit_title) {
+                    if titles_near_exact(title, hit_title) {
                         if let Some(count) = body
                             .pointer("/results/0/cited_by_count")
                             .and_then(|v| v.as_i64())
@@ -944,6 +1290,33 @@ async fn arxiv_doi(http: &reqwest::Client, arxiv_id: &str) -> Option<String> {
     }
 }
 
+fn titles_near_exact(want: &str, got: &str) -> bool {
+    let norm = |s: &str| {
+        s.to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let a = norm(want);
+    let b = norm(got);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let (short, long) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    short.len() >= 12 && long.contains(short) && short.len() * 5 >= long.len() * 4
+}
+
+#[allow(dead_code)]
 fn titles_overlap(want: &str, got: &str) -> bool {
     let tokens = |s: &str| {
         s.to_ascii_lowercase()
@@ -987,10 +1360,11 @@ pub async fn load_signal(
     claim_id: Uuid,
 ) -> Result<Option<ExternalSignal>, ApiError> {
     let row = sqlx::query_as::<_, SignalRow>(
-        "SELECT claim_id, benchmark_name, benchmark_urls, github_stars, github_repo,
-                arxiv_id, citation_count, citation_source, hf_downloads, hf_likes, mentions,
-                external_signal_score, rationale, provider, model, trajectory_pointer,
-                cost_usd, status, error, enriched_at
+        "SELECT claim_id, benchmark_name, benchmark_kind, benchmark_urls, secondary_benchmarks,
+                github_stars, github_repo, arxiv_id, citation_count, citation_source,
+                hf_downloads, hf_likes, mentions, external_signal_score, rationale, provider, model,
+                trajectory_pointer, cost_usd, cost_field, cost_dollars, stop_reason,
+                status, error, enriched_at
          FROM claim_external_signals WHERE claim_id = $1",
     )
     .bind(claim_id)
@@ -1009,10 +1383,11 @@ pub async fn load_signals(
         return Ok(std::collections::HashMap::new());
     }
     let rows = sqlx::query_as::<_, SignalRow>(
-        "SELECT claim_id, benchmark_name, benchmark_urls, github_stars, github_repo,
-                arxiv_id, citation_count, citation_source, hf_downloads, hf_likes, mentions,
-                external_signal_score, rationale, provider, model, trajectory_pointer,
-                cost_usd, status, error, enriched_at
+        "SELECT claim_id, benchmark_name, benchmark_kind, benchmark_urls, secondary_benchmarks,
+                github_stars, github_repo, arxiv_id, citation_count, citation_source,
+                hf_downloads, hf_likes, mentions, external_signal_score, rationale, provider, model,
+                trajectory_pointer, cost_usd, cost_field, cost_dollars, stop_reason,
+                status, error, enriched_at
          FROM claim_external_signals WHERE claim_id = ANY($1)",
     )
     .bind(claim_ids)
@@ -1180,7 +1555,9 @@ async fn mark_status(
 struct SignalRow {
     claim_id: Uuid,
     benchmark_name: Option<String>,
+    benchmark_kind: Option<String>,
     benchmark_urls: Option<Value>,
+    secondary_benchmarks: Option<Value>,
     github_stars: Option<i32>,
     github_repo: Option<String>,
     arxiv_id: Option<String>,
@@ -1195,6 +1572,9 @@ struct SignalRow {
     model: Option<String>,
     trajectory_pointer: Option<String>,
     cost_usd: Option<f64>,
+    cost_field: Option<String>,
+    cost_dollars: Option<f64>,
+    stop_reason: Option<String>,
     status: String,
     error: Option<String>,
     enriched_at: Option<DateTime<Utc>>,
@@ -1212,7 +1592,9 @@ impl From<SignalRow> for ExternalSignal {
         Self {
             claim_id: row.claim_id,
             benchmark_name: row.benchmark_name,
+            benchmark_kind: row.benchmark_kind,
             benchmark_urls,
+            secondary_benchmarks: row.secondary_benchmarks,
             github_stars: row.github_stars,
             github_repo: row.github_repo,
             arxiv_id: row.arxiv_id,
@@ -1227,6 +1609,9 @@ impl From<SignalRow> for ExternalSignal {
             model: row.model,
             trajectory_pointer: row.trajectory_pointer,
             cost_usd: row.cost_usd,
+            cost_field: row.cost_field,
+            cost_dollars: row.cost_dollars,
+            stop_reason: row.stop_reason,
             status: row.status,
             error: row.error,
             enriched_at: row.enriched_at,
@@ -1417,6 +1802,15 @@ mod tests {
     }
 
     #[test]
+    fn near_exact_title_rejects_unrelated_paper() {
+        assert!(titles_near_exact("FRAMES", "FRAMES"));
+        assert!(!titles_near_exact(
+            "goose long options",
+            "International implementation of the Buurtzorg Model"
+        ));
+    }
+
+    #[test]
     fn citation_cache_key_prefers_arxiv_then_doi_then_title() {
         assert_eq!(
             citation_cache_key(Some("2401.12345"), Some("10.1/x"), Some("Title")),
@@ -1454,7 +1848,9 @@ mod tests {
         let signal = ExternalSignal {
             claim_id: Uuid::nil(),
             benchmark_name: Some("FinanceBench".into()),
+            benchmark_kind: Some("public_benchmark".into()),
             benchmark_urls: None,
+            secondary_benchmarks: None,
             github_stars: Some(2100),
             github_repo: Some("patronus-ai/financebench".into()),
             arxiv_id: None,
@@ -1469,6 +1865,9 @@ mod tests {
             model: None,
             trajectory_pointer: None,
             cost_usd: None,
+            cost_field: None,
+            cost_dollars: None,
+            stop_reason: None,
             status: "complete".into(),
             error: None,
             enriched_at: None,

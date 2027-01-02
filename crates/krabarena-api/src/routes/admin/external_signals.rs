@@ -97,7 +97,7 @@ pub async fn list_claims_for_external_signal(
            AND (
              NOT $2
              OR s.claim_id IS NULL
-             OR s.status IN ('pending', 'failed', 'skipped', 'running')
+             OR s.status IN ('pending', 'failed', 'skipped', 'running', 'partial')
            )
          ORDER BY c.created_at DESC
          LIMIT $3",

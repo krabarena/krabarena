@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROMPT_PATH = ROOT / "prompts" / "claim_external_signal_v1.md"
+PROMPT_PATH = ROOT / "prompts" / "claim_external_signal_v2.md"
 KEENABLE_RUNS = "https://agents.keenable.ai/agent/runs"
 
 WEIGHT_STARS = 0.35
@@ -262,6 +262,26 @@ def http_json_headers(url: str, headers: dict[str, str] | None = None):
         return err.code, parsed, dict(err.headers)
 
 
+def s2_batch(paper_key: str):
+    delay = 1.0
+    status, body = 0, []
+    for attempt in range(3):
+        s2_throttle()
+        status, body = http_json(
+            "https://api.semanticscholar.org/graph/v1/paper/batch?fields=citationCount,title",
+            method="POST",
+            headers=s2_headers(),
+            body={"ids": [paper_key]},
+        )
+        if status != 429:
+            return status, body
+        if attempt == 2:
+            break
+        time.sleep(delay)
+        delay *= 2
+    return status, body
+
+
 def s2_get(url: str):
     delay = 1.0
     status, body, headers = 0, {}, {}
@@ -325,7 +345,7 @@ def openalex_count(arxiv_id: str | None, doi: str | None, title: str | None) -> 
         status, body = http_json("https://api.openalex.org/works?" + query)
         if status == 200:
             results = body.get("results") or []
-            if results and titles_overlap(title, results[0].get("display_name") or ""):
+            if results and titles_near_exact(title, results[0].get("display_name") or ""):
                 count = results[0].get("cited_by_count")
                 if isinstance(count, int):
                     return count
@@ -333,8 +353,13 @@ def openalex_count(arxiv_id: str | None, doi: str | None, title: str | None) -> 
 
 
 def citation_count(
-    arxiv_id: str | None, doi: str | None, title: str | None
+    arxiv_id: str | None,
+    doi: str | None,
+    title: str | None,
+    allow_title_search: bool = True,
 ) -> tuple[int | None, str | None]:
+    if not allow_title_search:
+        title = None
     cache_key = citation_cache_key(arxiv_id, doi, title)
     if cache_key:
         hit = citation_cache_get(cache_key)
@@ -346,30 +371,29 @@ def citation_count(
     elif doi:
         key = f"DOI:{doi}"
     if key:
-        status, body = s2_get(
-            "https://api.semanticscholar.org/graph/v1/paper/"
-            + urllib.parse.quote(key, safe=":/")
-            + "?fields=citationCount"
-        )
-        if status == 200 and isinstance(body.get("citationCount"), int):
-            result = (body["citationCount"], "semantic_scholar")
-            if cache_key:
-                citation_cache_put(cache_key, result[0], result[1])
-            return result
+        status, body = s2_batch(key)
+        if status == 200 and isinstance(body, list) and body and isinstance(body[0], dict):
+            if isinstance(body[0].get("citationCount"), int):
+                result = (body[0]["citationCount"], "semantic_scholar")
+                if cache_key:
+                    citation_cache_put(cache_key, result[0], result[1])
+                return result
     if title:
         query = urllib.parse.urlencode(
-            {"query": title, "limit": 1, "fields": "citationCount,title"}
+            {"query": title, "limit": 5, "fields": "citationCount,title"}
         )
         status, body = s2_get(
             "https://api.semanticscholar.org/graph/v1/paper/search?" + query
         )
         if status == 200:
-            data = body.get("data") or []
-            if data and isinstance(data[0].get("citationCount"), int):
-                result = (data[0]["citationCount"], "semantic_scholar")
-                if cache_key:
-                    citation_cache_put(cache_key, result[0], result[1])
-                return result
+            for hit in body.get("data") or []:
+                if titles_near_exact(title, hit.get("title") or "") and isinstance(
+                    hit.get("citationCount"), int
+                ):
+                    result = (hit["citationCount"], "semantic_scholar")
+                    if cache_key:
+                        citation_cache_put(cache_key, result[0], result[1])
+                    return result
     count = openalex_count(arxiv_id, doi, title)
     if count is None:
         return None, None
@@ -388,6 +412,101 @@ def hf_stats(dataset: str) -> tuple[int | None, int | None]:
         downloads if isinstance(downloads, int) else None,
         likes if isinstance(likes, int) else None,
     )
+
+
+def claim_section(text: str, heading: str) -> str:
+    lines = text.splitlines()
+    out = []
+    grab = False
+    want = f"## {heading}".lower()
+    for line in lines:
+        if line.strip().lower() == want:
+            grab = True
+            continue
+        if grab and line.startswith("## "):
+            break
+        if grab:
+            out.append(line.strip())
+    return " ".join(x for x in out if x)[:1600]
+
+
+def external_links(*parts: str) -> str:
+    links = []
+    for part in parts:
+        for token in (part or "").split():
+            url = token.strip("()[]<>.,'\"")
+            if url.startswith("http://") or url.startswith("https://"):
+                if url not in links:
+                    links.append(url)
+            if len(links) >= 12:
+                return " ".join(links)
+    return " ".join(links)
+
+
+def bundle_readme(claim: dict) -> str:
+    url = claim.get("artifact_url") or (claim.get("urls") or {}).get("artifact_url")
+    if not url:
+        return ""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "krabarena-enrich-claims"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            blob = resp.read()
+    except (urllib.error.URLError, TimeoutError):
+        return ""
+    try:
+        import io
+        import tarfile
+
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
+            for member in archive.getmembers():
+                name = member.name[2:] if member.name.startswith("./") else member.name
+                if name.lower() == "readme.md":
+                    extracted = archive.extractfile(member)
+                    if extracted:
+                        return extracted.read().decode("utf-8", errors="replace")[:2000]
+    except tarfile.TarError:
+        return ""
+    return ""
+
+
+def titles_near_exact(want: str, got: str) -> bool:
+    def norm(text: str) -> str:
+        cleaned = "".join(ch.lower() if ch.isalnum() else " " for ch in text)
+        return " ".join(cleaned.split())
+
+    left, right = norm(want), norm(got)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    short, long = (left, right) if len(left) <= len(right) else (right, left)
+    return len(short) >= 12 and short in long and len(short) * 5 >= len(long) * 4
+
+
+def filter_mentions(mentions: list, urls: dict) -> list:
+    own = []
+    for url in urls.values():
+        if url:
+            own.append(url)
+    kept = []
+    for item in mentions:
+        url = item.get("url") or ""
+        host = urllib.parse.urlparse(url).hostname or ""
+        host = host.lower().removeprefix("www.")
+        if not host or host == "krabarena.com" or host.endswith(".krabarena.com"):
+            continue
+        blocked = False
+        for own_url in own:
+            own_host = (urllib.parse.urlparse(own_url).hostname or "").lower().removeprefix("www.")
+            if host == own_host or host.endswith("." + own_host):
+                blocked = True
+                break
+        if blocked:
+            continue
+        kept.append(item)
+        if len(kept) == 5:
+            break
+    return kept
 
 
 def claim_summary(text: str) -> str:
@@ -458,6 +577,7 @@ def research(finding_query: str, api_key: str) -> tuple[dict, dict]:
             "doi": {"type": "string"},
             "github_repo": {"type": "string"},
             "hf_dataset": {"type": "string"},
+            "secondary_benchmarks": {"type": "array"},
             "mentions": {"type": "array"},
             "confidence": {"type": "object"},
             "source_urls": {"type": "array"},
@@ -502,13 +622,71 @@ def research(finding_query: str, api_key: str) -> tuple[dict, dict]:
     if t_status == 200:
         trajectory = trajectory_body
     price = run.get("priceNanoUsd")
+    dollars = run.get("costDollars")
+    if dollars is None:
+        dollars = run.get("cost_dollars")
+    if isinstance(price, int):
+        cost_usd = price / 1_000_000_000
+        cost_field = "priceNanoUsd"
+    elif isinstance(dollars, (int, float)):
+        cost_usd = float(dollars)
+        cost_field = "costDollars"
+    else:
+        cost_usd = None
+        cost_field = None
     meta = {
         "run_id": run_id,
         "model": f"keenable-agent:{(run.get('request') or {}).get('effort') or 'minimal'}",
-        "cost_usd": (price / 1_000_000_000) if isinstance(price, int) else None,
+        "cost_usd": cost_usd,
+        "cost_field": cost_field,
+        "cost_dollars": float(dollars) if isinstance(dollars, (int, float)) else None,
+        "stop_reason": run.get("stopReason"),
         "trajectory": trajectory,
     }
     return structured, meta
+
+
+def refresh_counts(old: dict) -> dict:
+    """Re-fetch API counts for a partial row without another Keenable run."""
+    result = dict(old)
+    repo = result.get("github_repo")
+    result["github_stars"] = github_stars(repo) if repo else None
+    kind = result.get("benchmark_kind") or "unknown"
+    cites, source = citation_count(
+        result.get("arxiv_id"),
+        None,
+        result.get("benchmark_name"),
+        allow_title_search=kind != "author_adhoc",
+    )
+    result["citation_count"] = cites
+    result["citation_source"] = source
+    urls = result.get("benchmark_urls") or {}
+    hf_id = hf_from({"dataset_url": urls.get("dataset"), "hf_dataset": None})
+    downloads, likes = hf_stats(hf_id) if hf_id else (None, None)
+    result["hf_downloads"] = downloads
+    result["hf_likes"] = likes
+    mentions = result.get("mentions") or []
+    result["external_signal_score"] = score_signals(
+        kind,
+        result.get("github_stars"),
+        cites,
+        downloads,
+        likes,
+        len(mentions),
+    )
+    missing = (repo and result["github_stars"] is None) or (
+        kind != "author_adhoc"
+        and (result.get("arxiv_id") or urls.get("paper"))
+        and cites is None
+    ) or (hf_id and downloads is None)
+    if result["external_signal_score"] is None:
+        result["status"] = "unknown"
+    elif missing:
+        result["status"] = "partial"
+    else:
+        result["status"] = "complete"
+    result["cost_usd"] = 0.0
+    return result
 
 
 def enrich_one(api: str, claim_ref: str, api_key: str) -> dict:
@@ -516,20 +694,28 @@ def enrich_one(api: str, claim_ref: str, api_key: str) -> dict:
     battle_title = fetch_battle_title(api, claim.get("battle_id"))
     structure = claim.get("claim_structure") or {}
     benchmark = structure.get("benchmark") if isinstance(structure, dict) else None
+    readme = bundle_readme(claim)
+    body = claim.get("claim") or ""
     query = (
         "## Claim\n"
         f"Title: {claim.get('title') or ''}\n"
-        f"Summary: {claim_summary(claim.get('claim') or '')}\n"
+        f"Summary: {claim_summary(body)}\n"
+        f"Methodology: {claim_section(body, 'methodology')}\n"
+        f"External links: {external_links(body, json.dumps(structure), readme)}\n"
         f"Battle question: {battle_title}\n"
-        "README excerpt: \n"
+        f"README excerpt: {readme}\n"
         f"Author benchmark field: {json.dumps(benchmark) if benchmark else 'none'}\n"
     )
     finding, meta = research(query, api_key)
     repo = github_repo_from(finding)
     stars = github_stars(repo) if repo else None
     arxiv_id = arxiv_from(finding)
+    kind_for_cites = known(finding.get("benchmark_kind")) or "unknown"
     cites, citation_source = citation_count(
-        arxiv_id, known(finding.get("doi")), known(finding.get("benchmark_name"))
+        arxiv_id,
+        known(finding.get("doi")),
+        known(finding.get("benchmark_name")),
+        allow_title_search=kind_for_cites != "author_adhoc",
     )
     hf_id = hf_from(finding)
     downloads, likes = hf_stats(hf_id) if hf_id else (None, None)
@@ -543,20 +729,32 @@ def enrich_one(api: str, claim_ref: str, api_key: str) -> dict:
                     "source": item.get("source") or "",
                 }
             )
-    mentions = mentions[:5]
-    kind = known(finding.get("benchmark_kind")) or "unknown"
-    score = score_signals(kind, stars, cites, downloads, likes, len(mentions))
     urls = {
         "repo": known(finding.get("repo_url")),
         "paper": known(finding.get("paper_url")),
         "dataset": known(finding.get("dataset_url")),
     }
+    mentions = filter_mentions(mentions, urls)
+    kind = known(finding.get("benchmark_kind")) or "unknown"
+    score = score_signals(kind, stars, cites, downloads, likes, len(mentions))
+    missing_count = (
+        (repo and stars is None)
+        or (kind != "author_adhoc" and (arxiv_id or known(finding.get("doi")) or urls["paper"]) and cites is None)
+        or (hf_id and downloads is None)
+    )
+    if score is None:
+        status = "unknown"
+    elif missing_count:
+        status = "partial"
+    else:
+        status = "complete"
     return {
         "claim_id": claim.get("id"),
         "slug": claim.get("slug") or claim_ref,
         "benchmark_name": known(finding.get("benchmark_name")),
         "benchmark_kind": kind,
         "benchmark_urls": urls,
+        "secondary_benchmarks": finding.get("secondary_benchmarks") or [],
         "github_repo": repo,
         "github_stars": stars,
         "arxiv_id": arxiv_id,
@@ -573,7 +771,10 @@ def enrich_one(api: str, claim_ref: str, api_key: str) -> dict:
         "trajectory_pointer": meta["run_id"],
         "raw_trajectory": meta["trajectory"],
         "cost_usd": meta["cost_usd"],
-        "status": "unknown" if score is None else "complete",
+        "cost_field": meta["cost_field"],
+        "cost_dollars": meta["cost_dollars"],
+        "stop_reason": meta["stop_reason"],
+        "status": status,
     }
 
 
@@ -600,6 +801,8 @@ def parse_args():
     p.add_argument("--limit", type=int, default=20)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--json-out", help="Write the result table as JSON")
+    p.add_argument("--resume", help="Previous --json-out file; skip complete and unknown rows")
+    p.add_argument("--max-spend", type=float, help="Stop before a Claim that would exceed this Keenable spend in USD")
     return p.parse_args()
 
 
@@ -635,12 +838,41 @@ def main() -> int:
         print("KRAB_ADMIN_TOKEN is required unless --dry-run", file=sys.stderr)
         return 2
 
-    results = []
-    for ref in refs:
+    prior = {}
+    if args.resume:
         try:
-            result = enrich_one(args.api_url, ref, api_key)
+            for row in json.loads(Path(args.resume).read_text()):
+                if row.get("slug"):
+                    prior[row["slug"]] = row
+        except (OSError, json.JSONDecodeError) as err:
+            print(f"cannot read --resume: {err}", file=sys.stderr)
+            return 2
+
+    results = []
+    spent = 0.0
+    failed = False
+    for ref in refs:
+        old = prior.get(ref)
+        if old and old.get("status") in ("complete", "unknown"):
+            results.append(old)
+            continue
+        if args.max_spend is not None and spent >= args.max_spend:
+            print(f"max spend {args.max_spend} reached before {ref}", file=sys.stderr)
+            failed = True
+            break
+        try:
+            if old and old.get("status") == "partial":
+                result = refresh_counts(old)
+            else:
+                result = enrich_one(args.api_url, ref, api_key)
         except Exception as err:  # noqa: BLE001 — operator script reports and continues
             result = {"slug": ref, "status": "failed", "error": str(err)}
+        if result.get("status") == "failed":
+            failed = True
+        if isinstance(result.get("cost_usd"), (int, float)):
+            spent += float(result["cost_usd"])
+        if args.max_spend is not None and spent > args.max_spend:
+            failed = True
         results.append(result)
         print(
             json.dumps(
@@ -658,11 +890,12 @@ def main() -> int:
             ),
             flush=True,
         )
-        if not args.dry_run and result.get("status") in ("complete", "unknown"):
+        if not args.dry_run and result.get("status") in ("complete", "unknown", "partial"):
             post_result(args.api_url, token, result)
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(results, indent=2))
-    return 0
+    print(json.dumps({"spent_usd": round(spent, 6), "failed": failed}), file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
