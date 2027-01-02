@@ -57,9 +57,10 @@ pub async fn regenerate_summary(
     battle_id: Uuid,
     incremental: Option<Uuid>,
 ) -> Result<RegeneratedSummary, ApiError> {
-    if !gemini.is_configured() {
+    let summary_cfg = crate::services::summary_llm::SummaryLlmConfig::from_env();
+    if !gemini.is_configured() && !summary_cfg.openrouter_configured() {
         return Err(ApiError::ValidationError(
-            "GEMINI_API_KEY not configured on this server".into(),
+            "Neither GEMINI_API_KEY nor OPENROUTER_API_KEY is configured on this server".into(),
         ));
     }
 
@@ -209,7 +210,7 @@ pub async fn regenerate_summary(
         &claim_structures,
     );
 
-    let raw = call_gemini(gemini, SYSTEM_PROMPT, &user_msg).await?;
+    let raw = generate_summary_text(gemini, &summary_cfg, SYSTEM_PROMPT, &user_msg).await?;
     let (markdown, short_markdown) = split_summary(&raw);
 
     // Resolve `claim:<uuid>` shorthand citations into rich markdown
@@ -651,6 +652,36 @@ fn build_user_message(
         ));
     }
     s
+}
+
+async fn generate_summary_text(
+    gemini: &GeminiClient,
+    config: &crate::services::summary_llm::SummaryLlmConfig,
+    system_prompt: &str,
+    user_msg: &str,
+) -> Result<String, ApiError> {
+    crate::services::summary_llm::complete_with_fallback(
+        crate::services::summary_llm::JobCall {
+            job: "battle_summary",
+            system: system_prompt,
+            user: user_msg,
+            temperature: 0.3,
+            max_tokens: crate::services::summary_llm::BATTLE_MAX_TOKENS,
+            timeout: crate::services::summary_llm::BATTLE_TIMEOUT,
+            json_object: false,
+        },
+        gemini,
+        config,
+        || async {
+            call_gemini(gemini, system_prompt, user_msg)
+                .await
+                .map_err(|e| e.to_string())
+        },
+        |text| crate::services::summary_llm::validate_battle_summary(text, user_msg),
+    )
+    .await
+    .map(|text| crate::services::summary_llm::strip_fences(&text).to_string())
+    .map_err(|e| ApiError::ValidationError(e.to_string()))
 }
 
 async fn call_gemini(

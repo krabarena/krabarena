@@ -78,7 +78,7 @@ jobs:
           BOOTSTRAP: ${{ github.event.inputs.bootstrap_migrations == 'true' && 'true' || 'false' }}
         run: |
           IMAGE="${{ env.REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.REPO }}/krabarena-api:${{ steps.tag.outputs.tag }}"
-          BASE_REMOVE="RECAPTCHA_ENTERPRISE_API_KEY,REDIS_URL,DISCORD_MONITOR_BOT_TOKEN,DISCORD_MONITOR_CHANNEL_ID,KRABSCOUT_WEBHOOK_SECRET,KRABSCOUT_WEBHOOK_URL,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY"
+          BASE_REMOVE="RECAPTCHA_ENTERPRISE_API_KEY,REDIS_URL,DISCORD_MONITOR_BOT_TOKEN,DISCORD_MONITOR_CHANNEL_ID,KRABSCOUT_WEBHOOK_SECRET,KRABSCOUT_WEBHOOK_URL,KEENABLE_API_KEY,GITHUB_TOKEN,SEMANTIC_SCHOLAR_API_KEY,OPENROUTER_API_KEY"
           if [ "$BOOTSTRAP" = "true" ]; then
             REMOVE_VARS="$BASE_REMOVE"
             MIGRATE_VARS=",BOOTSTRAP_SQLX_MIGRATIONS=true,SQLX_AUTO_MIGRATE=true"
@@ -104,6 +104,12 @@ jobs:
             echo "Mounting SEMANTIC_SCHOLAR_API_KEY from Secret Manager secret semantic-scholar-api-key"
           else
             echo "Secret semantic-scholar-api-key is absent; Semantic Scholar lookups stay unauthenticated"
+          fi
+          if gcloud secrets describe openrouter-api-key --project "${{ vars.GCP_PROJECT_ID }}" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},OPENROUTER_API_KEY=openrouter-api-key:latest"
+            echo "Mounting OPENROUTER_API_KEY from Secret Manager secret openrouter-api-key"
+          else
+            echo "Secret openrouter-api-key is absent; Battle/Claim summaries stay on Gemini"
           fi
           gcloud run deploy ${{ env.SERVICE }} \
             --image "${IMAGE}" \

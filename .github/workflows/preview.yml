@@ -133,6 +133,9 @@ jobs:
           if gcloud secrets describe semantic-scholar-api-key --project "$TEST_PROJECT" >/dev/null 2>&1; then
             SECRETS="${SECRETS},SEMANTIC_SCHOLAR_API_KEY=semantic-scholar-api-key:latest"
           fi
+          if gcloud secrets describe openrouter-api-key --project "$TEST_PROJECT" >/dev/null 2>&1; then
+            SECRETS="${SECRETS},OPENROUTER_API_KEY=openrouter-api-key:latest"
+          fi
           gcloud run deploy "pv-$SLUG" \
             --image "$REGISTRY/krabarena-api:$SHA" \
             --region "$REGION" \
