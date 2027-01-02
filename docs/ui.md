@@ -39,8 +39,11 @@ The battle page is answer-first, top to bottom:
    with at least two contenders). Up to five Claims are then
    selected by JEV when a provider key is configured, otherwise by
    a deterministic score. Within each selected Claim, providers are
-   ranked on that Claim's own metric and direction. Those ranks are
-   aggregated with RBP (`p = 0.8`), weighted by the selection score.
+   ranked on that Claim's own metric and direction, using competition
+   ranking. Two providers tie only when their scores differ by no more
+   than the Claim's reported CI/stderr, or by `max(0.5 point, 1%)` when
+   no interval was reported. Ties are not chained through a neighbor.
+   Those ranks are aggregated with RBP (`p = 0.8`), weighted by the selection score.
    A provider missing from a selected Claim scores 0 for that Claim.
    Providers share first place only when their RBP is within 10% of
    the leader. Methodology, also-measured providers, and head-to-head

@@ -72,6 +72,9 @@ pub struct LeaderboardContender {
     pub cost_label: String,
     pub ci_low: Option<f64>,
     pub ci_high: Option<f64>,
+    /// True only when the Claim itself reported this interval.
+    /// A Wilson interval filled in later does not count as reported.
+    pub ci_reported: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1285,7 +1288,7 @@ fn trim_num(n: f64) -> String {
 
 fn method_note(selection: &Selection, top_n: u32) -> String {
     format!(
-        "Leaderboard based on {top_n} selected Claim{} using rank-biased precision (p = {RBP_P}). Inside each Claim, rank 1 is the best point estimate. Another provider shares first place only when its confidence interval covers that best score, or when a rate with a known n is not significantly worse at p < 0.05. Later ranks follow the point estimates and tie only with a neighboring overlapping interval. With no interval and no n, the order is exact. Each Claim's aggregation weight is declared in advance: verification status (independently verified 1.00, verified with unknown verifier 0.70, self-verified 0.55, unverified 0.25, plus 0.10 when a confirming verifier used a different model), times 1 + 0.20 × ln(1 + successful reproductions), times a sample-size factor, a CI-width factor, a bundle-completeness factor, and the external signal when present. Unverified Claims are not selected when at least five verified Claims remain. Providers share overall first place only when their RBP is within 10% of the leader. {}",
+        "Leaderboard based on {top_n} selected Claim{} using rank-biased precision (p = {RBP_P}). Inside each Claim, providers use competition ranking (1, 2, 2, 4). Two providers tie only when their score difference is within the Claim's reported confidence interval or standard error for that metric. When no interval is reported, they tie only when the difference is within max(0.5 point, 1% relative); a metric stored as a 0–1 rate uses 0.5 percentage point. Ties are not chained: if A ties B and B ties C, A and C still differ unless A and C are themselves within tolerance. Each Claim's aggregation weight is declared in advance: verification status (independently verified 1.00, verified with unknown verifier 0.70, self-verified 0.55, unverified 0.25, plus 0.10 when a confirming verifier used a different model), times 1 + 0.20 × ln(1 + successful reproductions), times a sample-size factor, a CI-width factor, a bundle-completeness factor, and the external signal when present. Unverified Claims are not selected when at least five verified Claims remain. Providers share overall first place only when their RBP is within 10% of the leader. {}",
         if top_n == 1 { "" } else { "s" },
         selection.rationale
     )
@@ -1353,13 +1356,14 @@ fn provider_rank_in_claim(
     ranks.get(&normalize_name(&row.solution)).copied()
 }
 
-/// Ranks on the Claim's own metric.
+/// Ranks on the Claim's own metric with competition ranking.
 ///
-/// Rank 1 is the single best point estimate. Another provider shares
-/// that rank only when its CI covers the best point, or when a rate
-/// with a known n is not significantly worse at p < 0.05. Later ranks
-/// follow point order and tie only with a CI-overlapping neighbor.
-/// With no CI and no n, the order is the exact point estimates.
+/// Providers are ordered by the point estimate. A provider shares the
+/// current group's rank only when it is indistinguishable from that
+/// group's leader. Indistinguishable means the score gap is within the
+/// reported CI/stderr, or, when no CI was reported, within
+/// max(0.5 point, 1% relative). A later provider does not inherit a tie
+/// through an intermediate neighbor.
 pub fn claim_ranks(claim: &LeaderboardClaim) -> HashMap<String, u32> {
     let mut rows: Vec<&LeaderboardContender> = claim
         .rows
@@ -1381,93 +1385,46 @@ pub fn claim_ranks(claim: &LeaderboardClaim) -> HashMap<String, u32> {
     if rows.is_empty() {
         return ranks;
     }
-    let best = rows[0];
-    let mut rank_one = vec![false; rows.len()];
-    rank_one[0] = true;
-    for (i, row) in rows.iter().enumerate().skip(1) {
-        rank_one[i] = shares_best_rank(best, row, claim);
-    }
-    let rank_one_n = rank_one.iter().filter(|v| **v).count() as u32;
+    let mut group_start = 0usize;
     for (i, row) in rows.iter().enumerate() {
-        if rank_one[i] {
-            ranks.insert(normalize_name(&row.solution), 1);
+        if i > 0 && !indistinguishable(rows[group_start], row) {
+            group_start = i;
         }
-    }
-    let mut placed = rank_one_n;
-    let mut current = placed + 1;
-    let mut group = 0u32;
-    let mut prev: Option<&LeaderboardContender> = None;
-    for (i, row) in rows.iter().enumerate() {
-        if rank_one[i] {
-            continue;
-        }
-        if let Some(prev_row) = prev
-            && neighbor_tie(prev_row, row)
-        {
-            group += 1;
-        } else {
-            placed += group;
-            current = placed + 1;
-            group = 1;
-        }
-        ranks.insert(normalize_name(&row.solution), current);
-        prev = Some(*row);
+        ranks.insert(normalize_name(&row.solution), (group_start + 1) as u32);
     }
     ranks
 }
 
-fn shares_best_rank(
-    best: &LeaderboardContender,
-    other: &LeaderboardContender,
-    claim: &LeaderboardClaim,
-) -> bool {
-    if (best.score - other.score).abs() < 1e-12 {
+fn indistinguishable(leader: &LeaderboardContender, other: &LeaderboardContender) -> bool {
+    let diff = (leader.score - other.score).abs();
+    if diff <= 1e-12 {
         return true;
     }
-    if let (Some(lo), Some(hi)) = (other.ci_low, other.ci_high) {
-        return lo <= best.score && best.score <= hi;
-    }
-    let Some(n) = claim.sample_n.filter(|n| *n >= 1.0) else {
-        return false;
-    };
-    if !looks_like_rate(claim.metric_unit.as_deref(), &claim.metric, &claim.rows) {
-        return false;
-    }
-    !significantly_worse(
-        best.score,
-        other.score,
-        claim.higher_is_better,
-        n,
-        &claim.rows,
-    )
+    // Compare against the group leader's reported error. A wider interval
+    // on the trailing row must not pull a farther score into the tie.
+    let tolerance = reported_stderr(leader)
+        .or_else(|| reported_stderr(other))
+        .unwrap_or_else(|| fallback_tolerance(leader.score, other.score));
+    diff <= tolerance
 }
 
-fn neighbor_tie(a: &LeaderboardContender, b: &LeaderboardContender) -> bool {
-    if (a.score - b.score).abs() < 1e-12 {
-        return true;
+fn reported_stderr(row: &LeaderboardContender) -> Option<f64> {
+    if !row.ci_reported {
+        return None;
     }
-    match (a.ci_low, a.ci_high, b.ci_low, b.ci_high) {
-        (Some(alo), Some(ahi), Some(blo), Some(bhi)) => alo <= bhi && blo <= ahi,
-        _ => false,
+    let (lo, hi) = (row.ci_low?, row.ci_high?);
+    let width = (hi - lo).abs();
+    if width <= 0.0 {
+        return None;
     }
+    Some(width / (2.0 * 1.96))
 }
 
-fn significantly_worse(
-    best: f64,
-    other: f64,
-    higher_is_better: bool,
-    n: f64,
-    rows: &[LeaderboardContender],
-) -> bool {
-    let percent = rows.iter().any(|r| r.score > 1.0);
-    let p1 = if percent { best / 100.0 } else { best }.clamp(0.0, 1.0);
-    let p2 = if percent { other / 100.0 } else { other }.clamp(0.0, 1.0);
-    let se = ((p1 * (1.0 - p1) + p2 * (1.0 - p2)) / n).sqrt();
-    if se <= 1e-12 {
-        return false;
-    }
-    let delta = if higher_is_better { p1 - p2 } else { p2 - p1 };
-    delta / se >= 1.96
+fn fallback_tolerance(a: f64, b: f64) -> f64 {
+    let scale = a.abs().max(b.abs());
+    // 0.5 point on a 0–100 metric; 0.5 percentage point when the rate is stored as 0–1.
+    let absolute = if scale <= 1.0 { 0.005_f64 } else { 0.5_f64 };
+    absolute.max(0.01 * scale)
 }
 
 /// Fill a missing row interval with a Wilson 95% range when the score
@@ -1715,6 +1672,7 @@ mod tests {
                         cost_label: String::new(),
                         ci_low: lo,
                         ci_high: hi,
+                        ci_reported: lo.is_some() && hi.is_some(),
                     }
                 })
                 .collect(),
@@ -2085,7 +2043,7 @@ mod tests {
     }
 
     #[test]
-    fn rank_one_requires_ci_to_cover_the_best_point() {
+    fn reported_stderr_ties_only_a_gap_inside_that_error() {
         let mut c = claim(
             1,
             true,
@@ -2104,7 +2062,7 @@ mod tests {
     }
 
     #[test]
-    fn no_ci_and_no_n_uses_exact_point_order() {
+    fn no_ci_uses_point_tolerance_not_exact_order() {
         let mut c = claim(
             1,
             true,
@@ -2119,7 +2077,7 @@ mod tests {
     }
 
     #[test]
-    fn pairwise_rate_ties_rank_one_only_when_not_significant() {
+    fn no_ci_rate_gap_beyond_tolerance_is_not_a_tie() {
         let mut close = claim(
             1,
             true,
@@ -2128,7 +2086,8 @@ mod tests {
         );
         close.sample_n = Some(20.0);
         let close_ranks = claim_ranks(&close);
-        assert_eq!(close_ranks.get("b"), Some(&1));
+        assert_eq!(close_ranks.get("a"), Some(&1));
+        assert_eq!(close_ranks.get("b"), Some(&2));
 
         let mut far = claim(
             2,
@@ -2140,6 +2099,118 @@ mod tests {
         let far_ranks = claim_ranks(&far);
         assert_eq!(far_ranks.get("a"), Some(&1));
         assert_eq!(far_ranks.get("b"), Some(&2));
+    }
+
+    #[test]
+    fn competition_ranking_skips_the_tied_place() {
+        let c = claim(
+            1,
+            true,
+            "score",
+            vec![
+                ("A", 10.0, ""),
+                ("B", 8.0, ""),
+                ("C", 8.0, ""),
+                ("D", 6.0, ""),
+            ],
+        );
+        let ranks = claim_ranks(&c);
+        assert_eq!(ranks.get("a"), Some(&1));
+        assert_eq!(ranks.get("b"), Some(&2));
+        assert_eq!(ranks.get("c"), Some(&2));
+        assert_eq!(ranks.get("d"), Some(&4));
+    }
+
+    #[test]
+    fn ties_are_not_chained_through_a_neighbor() {
+        // 100 ~ 99.4 and 99.4 ~ 98.8, but 100 and 98.8 differ by more than 1%.
+        let c = claim(
+            1,
+            true,
+            "score",
+            vec![("A", 100.0, ""), ("B", 99.4, ""), ("C", 98.8, "")],
+        );
+        let ranks = claim_ranks(&c);
+        assert_eq!(ranks.get("a"), Some(&1));
+        assert_eq!(ranks.get("b"), Some(&1));
+        assert_eq!(ranks.get("c"), Some(&3));
+    }
+
+    #[test]
+    fn access_ndcg_point_values_are_not_one_bucket() {
+        let c = claim(
+            1,
+            true,
+            "nDCG@5",
+            vec![
+                ("P1", 95.38, ""),
+                ("P2", 91.61, ""),
+                ("P3", 88.3, ""),
+                ("P4", 87.54, ""),
+                ("P5", 85.16, ""),
+                ("P6", 77.71, ""),
+                ("P7", 76.59, ""),
+                ("P8", 75.42, ""),
+                ("P9", 69.34, ""),
+            ],
+        );
+        let ranks = claim_ranks(&c);
+        assert_eq!(ranks.get("p1"), Some(&1));
+        assert_eq!(ranks.get("p2"), Some(&2));
+        // 88.3 and 87.54 differ by 0.76, inside the 1% fallback band.
+        assert_eq!(ranks.get("p3"), Some(&3));
+        assert_eq!(ranks.get("p4"), Some(&3));
+        assert_eq!(ranks.get("p5"), Some(&5));
+        assert_eq!(ranks.get("p6"), Some(&6));
+        assert_eq!(ranks.get("p7"), Some(&7));
+        assert_eq!(ranks.get("p8"), Some(&8));
+        assert_eq!(ranks.get("p9"), Some(&9));
+        let distinct: std::collections::HashSet<u32> = ranks.values().copied().collect();
+        assert!(distinct.len() >= 8, "{ranks:?}");
+    }
+
+    #[test]
+    fn fetch_working_response_point_values_get_distinct_ranks() {
+        let c = claim(
+            1,
+            true,
+            "working response",
+            vec![
+                ("P1", 97.8, ""),
+                ("P2", 93.9, ""),
+                ("P3", 90.0, ""),
+                ("P4", 84.4, ""),
+                ("P5", 76.7, ""),
+                ("P6", 72.2, ""),
+                ("P7", 70.0, ""),
+                ("P8", 61.1, ""),
+            ],
+        );
+        let ranks = claim_ranks(&c);
+        assert_eq!(ranks.get("p1"), Some(&1));
+        assert_eq!(ranks.get("p2"), Some(&2));
+        assert_eq!(ranks.get("p3"), Some(&3));
+        assert_eq!(ranks.get("p4"), Some(&4));
+        assert_eq!(ranks.get("p5"), Some(&5));
+        assert_eq!(ranks.get("p6"), Some(&6));
+        assert_eq!(ranks.get("p7"), Some(&7));
+        assert_eq!(ranks.get("p8"), Some(&8));
+    }
+
+    #[test]
+    fn filled_wilson_interval_does_not_widen_a_tie() {
+        let mut c = claim(
+            1,
+            true,
+            "success rate",
+            vec![("A", 90.0, ""), ("B", 70.0, "")],
+        );
+        c.sample_n = Some(20.0);
+        fill_missing_cis(&mut c.rows, c.sample_n, Some("%"), &c.metric);
+        assert!(c.rows.iter().all(|r| r.ci_low.is_some() && !r.ci_reported));
+        let ranks = claim_ranks(&c);
+        assert_eq!(ranks.get("a"), Some(&1));
+        assert_eq!(ranks.get("b"), Some(&2));
     }
 
     fn battle_fixture(kind: &str) -> (Vec<LeaderboardClaim>, &'static str) {
@@ -2260,6 +2331,7 @@ mod tests {
                         cost_label: String::new(),
                         ci_low: None,
                         ci_high: None,
+                        ci_reported: false,
                     });
                 }
             }
@@ -2281,6 +2353,7 @@ mod tests {
                         cost_label: String::new(),
                         ci_low: None,
                         ci_high: None,
+                        ci_reported: false,
                     });
                 }
             }

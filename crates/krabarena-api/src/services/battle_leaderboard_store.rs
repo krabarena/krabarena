@@ -304,6 +304,7 @@ pub fn claim_from_parts(
                     score_label: score.to_string(),
                     notes,
                     cost_label: String::new(),
+                    ci_reported: lo.is_some() && hi.is_some(),
                     ci_low: lo,
                     ci_high: hi,
                 });

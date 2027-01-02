@@ -4830,6 +4830,15 @@ fn candidate_pool_view(
     let eligible = crate::services::battle_leaderboard::eligible_claims(claims);
     let board = crate::services::battle_leaderboard::board_providers(&eligible);
     let core = crate::services::battle_leaderboard::core_contenders(&eligible);
+    let pool =
+        crate::services::battle_leaderboard::selection_pool_for(&eligible, &core, battle_title);
+    let verified_pool = crate::services::battle_leaderboard::prefer_verified(pool.clone());
+    let verified_held = verified_pool.len() >= 5 && verified_pool.len() < pool.len();
+    let selected_families: Vec<&str> = eligible
+        .iter()
+        .filter(|claim| selection.claim_ids.contains(&claim.id))
+        .map(|claim| crate::services::battle_leaderboard::metric_family(claim))
+        .collect();
     let mut rows: Vec<CandidateClaimView> = eligible
         .iter()
         .map(|claim| {
@@ -4840,13 +4849,33 @@ fn candidate_pool_view(
                 &core,
             );
             let picked = selection.claim_ids.contains(&claim.id);
+            let coverage = crate::services::battle_leaderboard::core_coverage(claim, &core);
+            let family = crate::services::battle_leaderboard::metric_family(claim);
+            let in_pool = pool.iter().any(|c| c.id == claim.id);
+            let why = if picked {
+                format!(
+                    "selected: covers {:.0}% of core contenders, {family}, {}",
+                    coverage * 100.0,
+                    crate::services::battle_leaderboard::verification_status(claim)
+                )
+            } else if verified_held
+                && !crate::services::battle_leaderboard::verified_for_selection(claim)
+            {
+                "rejected: unverified while at least five verified Claims remain".into()
+            } else if !in_pool {
+                format!(
+                    "rejected: covers {:.0}% of core contenders or misses the Battle question",
+                    coverage * 100.0
+                )
+            } else if selected_families.iter().filter(|f| **f == family).count() >= 2 {
+                format!("rejected: {family} already has two selected Claims")
+            } else {
+                "rejected: lower selection score than the selected Claims".into()
+            };
             CandidateClaimView {
                 title: claim.title.clone(),
-                coverage: format!(
-                    "{:.0}%",
-                    crate::services::battle_leaderboard::core_coverage(claim, &core) * 100.0
-                ),
-                family: crate::services::battle_leaderboard::metric_family(claim).to_string(),
+                coverage: format!("{:.0}%", coverage * 100.0),
+                family: family.to_string(),
                 verification: crate::services::battle_leaderboard::verification_status(claim)
                     .to_string(),
                 sample: claim
@@ -4855,13 +4884,7 @@ fn candidate_pool_view(
                     .unwrap_or_else(|| "—".into()),
                 score: format!("{score:.2}"),
                 picked,
-                why: if picked {
-                    "selected".into()
-                } else if !crate::services::battle_leaderboard::verified_for_selection(claim) {
-                    "unverified".into()
-                } else {
-                    "not selected".into()
-                },
+                why,
             }
         })
         .collect();

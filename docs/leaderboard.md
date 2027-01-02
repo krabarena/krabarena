@@ -59,15 +59,16 @@ precision (`p = 0.8`), weighted by the selection score. A provider
 missing from a selected Claim scores 0 for that Claim. The table shows
 how many of the selected Claims each provider appears in.
 
-Inside each Claim, rank 1 is the best point estimate. Another provider
-shares that rank only when its confidence interval covers the best
-score, or when a rate with a known sample size is not significantly
-worse at p < 0.05. A missing interval uses a Wilson 95% range when the
-score is a rate and the sample size is known. Later ranks follow the
-point estimates and tie only with a neighboring overlapping interval.
-With no interval and no sample size, the order is exact. Providers
-share overall first place only when their RBP is within 10% of the
-leader, and the answer says they are tied for first.
+Inside each Claim, providers use competition ranking (`1, 2, 2, 4`) on
+that Claim's own metric and direction. Two providers tie only when
+their score difference is within the Claim's reported confidence
+interval or standard error. A Wilson interval filled in for display
+does not count as a reported interval. When no interval is reported,
+they tie only when the difference is within `max(0.5 point, 1%
+relative)`. A metric stored as a 0–1 rate uses 0.5 percentage point.
+Ties are not chained: A tying B and B tying C does not make A tie C.
+Providers share overall first place only when their RBP is within 10%
+of the leader, and the answer says they are tied for first.
 
 The Battle page shows a top-3 podium, then a heatmap matrix: top
 providers as rows, the selected Claims as columns, each cell colored
